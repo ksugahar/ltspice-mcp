@@ -1,0 +1,86 @@
+# Provenance of lab/
+
+Source: https://github.com/ksugahar/Radia at
+`150c3decbe8425f401e2ee2e900ee8648df7dd01` (origin/main, 2026-11-29). Radia
+held 273 tracked files whose path contains `ltspice`. 235 moved here; 38 did
+not. `PROVENANCE.tsv` maps each moved file to its source path.
+
+Radia's history was rewritten on 2026-11-29 to remove LTspice. `150c3dec`
+is the rewritten form of the original source commit `cfa777ab`. None of the
+235 source paths in `PROVENANCE.tsv` exist in Radia's history any more; they
+are kept here as a historical record.
+
+## What moved
+
+| Source at 150c3dec | Here |
+|---|---|
+| `packages/radia-simulink/src/radia_simulink/ltspice/**` (56) | `src/ltspice_lab/**`, licence as `LICENSE-MIT` |
+| `packages/radia-simulink/tests/ltspice/**` (123) | `tests/**` |
+| `packages/radia-simulink/matlab/+radia/+ltspice/**` (30 of 32) | `matlab/+ltspice/**` |
+| `packages/radia-simulink/matlab/pyltspice_api_compatibility.json` | `matlab/` |
+| `packages/radia-simulink/matlab/samples/ltspice_*.cir` (2) | `matlab/samples/` |
+| `tests/matlab/fixtures/ltspice_*` (13) | `matlab/tests/fixtures/` |
+| `tests/matlab/test_ltspice_data_safety.m`, `test_ltspice_state_contract.m` | `matlab/tests/` |
+| `validation_test/ltspice/*` (2) | `matlab/validation/` |
+| `tests/test_pyltspice_matlab_parity_manifest.py` | `tests/` |
+| `docs/ltspice/**` (4), `docs/api_inventory/PYLTSPICE_MATLAB_PARITY_2026-08-03.md` | `docs/` |
+
+## What changed in the moved files
+
+- Python namespace `radia_simulink.ltspice` became `ltspice_lab`. The package
+  version comes from its own metadata instead of `radia_simulink`.
+- MATLAB package `radia.ltspice` became `ltspice`; error identifiers
+  `radia:ltspice:*` became `ltspice:*`.
+- JSON schema identifiers `radia-spice-lab.*` / `radia-spice-*` became
+  `ltspice-lab.*` / `ltspice-lab-*`; `radia.ltspice.*` became `ltspice.*`.
+- The CLI `radia-ltspice` became `ltspice-lab`; `spice-circuit-lab` and
+  `ltspice-convert` remain aliases.
+- Hard-coded `C:\temp` defaults in MATLAB became `tempdir`.
+- Test path wiring now points into `lab/`. The standalone-import test also
+  rejects `radia_simulink`, `radia_mcp` and `ltspice_mcp`.
+- `validate_interval_state_handoff.m` no longer reads the host name (it was
+  unused). Its recorded result JSON is byte-identical to the source and keeps
+  the old schema string.
+- Fixture circuits are byte-identical to the source, including title comments
+  that mention Radia, so recorded baselines stay valid.
+
+Results after the move (2026-11-29, Python 3.12, MATLAB R2026a):
+`pytest` 388 passed; MATLAB `test_ltspice_data_safety` and
+`test_ltspice_state_contract` 18 passed; all 33 MATLAB files free of syntax
+errors.
+
+## What did not move (38 files)
+
+These depend on Radia packages (`radia.simulink`, `radia.optuna`,
+`radia.kicad`, `radia.python`, `radia.peec`, `radia.urn`, `radia_simulink`
+ports) or on Radia's own CI, so they cannot run standalone here. They remain
+retrievable from the source commit.
+
+- MATLAB `+radia/+ltspice`: `rlcResonanceObjective.m`,
+  `runRLCResonanceOptimizationDemo.m` (radia.optuna, radia.simulink).
+- MATLAB `+radia/+kicad`: `buildLTspiceBlock.m`, `prepareLTspice.m`.
+- MATLAB `+radia/+python`: `ltspiceConversion.m`, `ltspiceGate.m`.
+- MATLAB `+radia/+simulink`: `buildHystereticLTspiceBlock.m`,
+  `buildLTspiceBlock.m`, `buildLTspicePIDOptunaExample.m`,
+  `hystereticLTspiceSFunction.m`, `ltspicePIDObjective.m`,
+  `ltspiceSFunction.m`, `runHystereticLTspiceInterval.m`, `runLTspice.m`,
+  `runLTspiceClosedLoop.m`, `runLTspiceInterval.m`.
+- MATLAB top level: `radia_hysteretic_ltspice_sfun.m`, `radia_ltspice_sfun.m`,
+  `radia_ltspice_pid_optuna.slx`, `radia_ltspice_pid_plant.slx`.
+- MATLAB tests: `test_kicad_ltspice_workflow.m`,
+  `test_ltspice_hysteresis_coupling.m`, `test_ltspice_pid_optuna_example.m`,
+  `test_ltspice_rlc_resonance_optimization.m`,
+  `test_ltspice_simulink_coupling.m`, `test_ltspice_workflow.m`, fixture
+  `kicad_ltspice_bridge.kicad_sch`.
+- Validation: `validation_test/optimization/*ltspice*` (7 files),
+  `validation_test/radia_simulink/test_prima_laplace_ltspice.py`,
+  `validation_test/universal_relaxation_network/run_ltspice_verification.py`.
+- Radia CI: `.github/workflows/ltspice-data-safety.yml`,
+  `tests/test_ltspice_ci_scope.py`.
+
+## Other sources looked at
+
+- `ksugahar/spice-circuit-lab` already holds only a migration README; its code
+  had moved into Radia and arrives here through the commit above.
+- Material built from LTspice's bundled examples or other sources that may
+  not be redistributed was not copied.
