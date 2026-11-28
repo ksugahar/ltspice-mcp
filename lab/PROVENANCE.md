@@ -53,8 +53,9 @@ errors.
 
 These depend on Radia packages (`radia.simulink`, `radia.optuna`,
 `radia.kicad`, `radia.python`, `radia.peec`, `radia.urn`, `radia_simulink`
-ports) or on Radia's own CI, so they cannot run standalone here. They remain
-retrievable from the source commit.
+ports) or on Radia's own CI, so they cannot run standalone here. Radia deletes
+them without a replacement; they remain retrievable from the source commit. A
+Radia-free equivalent, if one is wanted, would be new work in this fork.
 
 - MATLAB `+radia/+ltspice`: `rlcResonanceObjective.m`,
   `runRLCResonanceOptimizationDemo.m` (radia.optuna, radia.simulink).
