@@ -17,6 +17,12 @@ Public API
 - summarize_measure_log(log_text) -> dict
 - summarize_stepped_measure_log(log_text) -> dict
 
+- circuit_explain_operation / circuit_explain_operation_blocks (CIR, JSON)
+- circuit_explain_asc_operation / circuit_explain_asc_operation_blocks (ASC, JSON)
+- circuit_compare_operation_blocks_to_known_families
+- circuit_check_operation_probe_coverage
+- circuit_check_operation_waveform_shape
+
 CLI
 ---
 - ltspice-lab                    (conversion and inspection CLI)
@@ -50,7 +56,24 @@ from .three_phase_delta_gate import balanced_three_phase_delta_rl_gate
 from .ideal_transformer_gate import ideal_transformer_identity_gate
 from .ltspice_v44_gates import validate_ltspice_v44_public_identity
 
+from .operation_reading import (
+    circuit_compare_operation_blocks_to_known_families,
+    circuit_check_operation_probe_coverage,
+    circuit_check_operation_waveform_shape,
+    circuit_explain_operation,
+    circuit_explain_operation_blocks,
+    circuit_explain_asc_operation,
+    circuit_explain_asc_operation_blocks,
+)
+
 __all__ = [
+    "circuit_compare_operation_blocks_to_known_families",
+    "circuit_check_operation_probe_coverage",
+    "circuit_check_operation_waveform_shape",
+    "circuit_explain_operation",
+    "circuit_explain_operation_blocks",
+    "circuit_explain_asc_operation",
+    "circuit_explain_asc_operation_blocks",
     "netlist_to_schemdraw",
     "schemdraw_to_netlist",
     "netlist_to_asc",

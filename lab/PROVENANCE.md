@@ -85,3 +85,24 @@ Radia-free equivalent, if one is wanted, would be new work in this fork.
   had moved into Radia and arrives here through the commit above.
 - Material built from LTspice's bundled examples or other sources that may
   not be redistributed was not copied.
+
+## Circuit operation reading
+
+Source: the author's own unpublished LTspice tool code (`circuit/operation_reading.py`).
+On 2026-11-29 the author approved its redistribution here under MIT, together
+with the author-made cases of its operation-reading and block-decomposition
+checks. The MIT notice is in `LICENSE-MIT`.
+
+The four `circuit_explain_*` entry points and their parser, recognizers and
+block helpers moved to `src/ltspice_lab/operation_reading.py`. ASC reading uses
+the offline extractor. The same module carries the family scoring and probe
+coverage checks. The family catalog starts with the synthetic loaded RC case.
+The waveform check retains the source AC band-ratio criteria for RC filters and
+takes synthetic or externally supplied magnitude arrays.
+
+`tests/test_operation_reading.py` traces to `rc_lowpass_1khz`,
+`blocks_loaded_rc_lowpass_divider_bypass` and
+`blocks_output_node_selected_internal_filter_boundary`. Additional cases vary
+connections, probes or analytic RC response samples independently of the code
+under test. Third-party references, check reports and waveform recordings
+were excluded.
