@@ -4,7 +4,7 @@ classdef SimCommander < ltspice.SpiceEditor
     methods
         function obj=SimCommander(path,options)
             arguments,path (1,1) string {mustBeFile};options.OutputFolder (1,1) string=string(fullfile(tempdir,"ltspice_lab_runs"));end
-            obj@ltspice.SpiceEditor(path);obj.Runner=ltspice.SimRunner(OutputFolder=options.OutputFolder);
+            obj.loadFile(path);obj.Runner=ltspice.SimRunner(OutputFolder=options.OutputFolder);
         end
         function task=run(obj,varargin),temporary=fullfile(obj.Runner.OutputFolder,"simcommander.cir");obj.saveAs(temporary);task=obj.Runner.run(temporary,varargin{:});end
         function answer=wait_completion(obj,varargin),answer=obj.Runner.waitCompletion(varargin{:});end

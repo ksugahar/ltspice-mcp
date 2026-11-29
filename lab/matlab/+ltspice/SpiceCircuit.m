@@ -1,8 +1,4 @@
 classdef SpiceCircuit < ltspice.SpiceEditor
     %SPICECIRCUIT Editable SPICE circuit compatibility facade.
-    methods
-        function obj = SpiceCircuit(path)
-            obj@ltspice.SpiceEditor(path);
-        end
-    end
+    % No constructor: MATLAB's implicit one passes the arguments to ltspice.SpiceEditor.
 end

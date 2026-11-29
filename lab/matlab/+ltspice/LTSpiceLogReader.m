@@ -1,8 +1,4 @@
 classdef LTSpiceLogReader < ltspice.LogReader
     %LTSPICELOGREADER PyLTSpice-compatible log-reader name.
-    methods
-        function obj = LTSpiceLogReader(path)
-            obj@ltspice.LogReader(path);
-        end
-    end
+    % No constructor: MATLAB's implicit one passes the arguments to ltspice.LogReader.
 end

@@ -9,9 +9,18 @@ classdef SpiceEditor < handle
     end
     methods
         function obj=SpiceEditor(path)
-            arguments, path (1,1) string {mustBeFile}, end
+            arguments, path (1,1) string="", end
+            % A subclass may construct an empty editor and call loadFile itself.
+            if strlength(path)>0, obj.loadFile(path); end
+        end
+    end
+    methods (Access=protected)
+        function loadFile(obj,path)
+            arguments, obj, path (1,1) string {mustBeFile}, end
             obj.SourcePath=path; raw=fileread(path); obj.Text=string(raw); obj.LineEnding=obj.detectLineEnding(raw);[~,obj.CircuitName]=fileparts(path);
         end
+    end
+    methods
         function setParameter(obj,name,value)
             arguments, obj; name (1,1) string; value, end
             v=ltspice.SpiceEditor.formatValue(value);
