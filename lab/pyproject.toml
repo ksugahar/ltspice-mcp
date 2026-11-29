@@ -15,7 +15,8 @@ dependencies = []
 
 [project.optional-dependencies]
 schemdraw = ["schemdraw>=0.18"]
-test = ["pytest>=8", "schemdraw>=0.18"]
+numeric = ["numpy>=1.24"]
+test = ["pytest>=8", "schemdraw>=0.18", "numpy>=1.24"]
 
 [project.scripts]
 ltspice-lab = "ltspice_lab.cli:main"
