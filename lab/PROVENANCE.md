@@ -106,3 +106,36 @@ takes synthetic or externally supplied magnitude arrays.
 connections, probes or analytic RC response samples independently of the code
 under test. Third-party references, check reports and waveform recordings
 were excluded.
+
+## Other code from the same source
+
+On 2026-11-29 the author also approved moving the rest of their own code from
+the same unpublished tool, under MIT. Only offline parts moved: nothing here
+launches LTspice, reads the tool's learning store or experience memory, or
+uses its reference-book or magazine indexes. Material derived from LTspice's
+bundled examples or vendor examples was left out.
+
+| Source module | Here |
+|---|---|
+| `circuit/ltspice_v43_review.py` … `ltspice_v59_review.py`, `ltspice_startup_device_review.py`, `ltspice_behavioral_pwl_review.py`, `rotation_source_gate.py`, `result_contract.py` | `src/ltspice_lab/replay/` (same file names) |
+| `circuit/forge.py`, parts of `circuit/invention.py` | `src/ltspice_lab/forge.py`, `src/ltspice_lab/_forge_helpers.py` |
+| `circuit/ltspice_dialect.py` | `src/ltspice_lab/ltspice_dialect.py` |
+| `circuit/simulator_principles.py`, `circuit/static_theory.py` | `src/ltspice_lab/simulator_theory.py` |
+| `circuit/image_symbolic.py` (symbolic analysis only) | `src/ltspice_lab/symbolic.py` |
+| `circuit/static_ltspice.py`, `circuit/static_schemdraw.py` | `docs/ltspice_format_guide.md`, `docs/schemdraw_guide.md` |
+
+Changes on the way:
+
+- Drills that ran LTspice became plans (`*_drill_plan()`) or checkers that take
+  traces, logs or summaries from the caller. Prior-art search became a
+  caller-supplied `prior_art_notes` list. Reports go to an optional
+  `save_dir` instead of a fixed data folder.
+- Function names lost the `circuit_` tool prefix where the module returns
+  dicts; JSON wrappers remain where noted in the module.
+- Schema ids were renamed to `ltspice-lab.*`, `ltspice.replay.*` and
+  `ltspice.run-result.v1`.
+- Book citations and third-party API text were dropped from the theory and
+  guide text. The Shockley equation lost a stray `+ I_s`, and the Schemdraw
+  guide now states the direction mapping the converter actually uses.
+- Tests are new or adapted, with small author-made inline fixtures. The forge
+  boost seed is a design-equation seed, not the source's tuned builder.
