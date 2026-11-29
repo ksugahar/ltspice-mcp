@@ -48,7 +48,6 @@ GPL-3.0 (`../LICENSE`).
 
 ## Origin
 
-The code came from Radia at commit
-`150c3decbe8425f401e2ee2e900ee8648df7dd01`. `PROVENANCE.md` lists what moved,
-what was renamed and what stayed behind; `PROVENANCE.tsv` maps every moved
-file to its source path.
+The code came from the author's own Radia repository (November 2026), which
+no longer contains it. `PROVENANCE.md` lists what moved, what was renamed and
+what stayed behind.

@@ -1,4 +1,4 @@
-* Radia MATLAB LTspice integration fixture
+* MATLAB LTspice integration fixture
 .param Rval=1000
 .param Cval=1u
 V1 in 0 PULSE(0 1 0 1u 1u 5m 10m)

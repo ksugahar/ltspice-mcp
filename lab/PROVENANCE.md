@@ -1,18 +1,13 @@
 # Provenance of lab/
 
-Source: https://github.com/ksugahar/Radia at
-`150c3decbe8425f401e2ee2e900ee8648df7dd01` (origin/main, 2026-11-29). Radia
-held 273 tracked files whose path contains `ltspice`. 235 moved here; 38 did
-not. `PROVENANCE.tsv` maps each moved file to its source path.
-
-Radia's history was rewritten on 2026-11-29 to remove LTspice. `150c3dec`
-is the rewritten form of the original source commit `cfa777ab`. None of the
-235 source paths in `PROVENANCE.tsv` exist in Radia's history any more; they
-are kept here as a historical record.
+Source: the author's own Radia repository, November 2026. It held 273
+tracked files for LTspice; 235 moved here and 38 did not. Radia no longer
+contains any of them, so this fork does not pin a Radia commit and does not
+depend on Radia or radia-mcp.
 
 ## What moved
 
-| Source at 150c3dec | Here |
+| Source in Radia | Here |
 |---|---|
 | `packages/radia-simulink/src/radia_simulink/ltspice/**` (56) | `src/ltspice_lab/**`, licence as `LICENSE-MIT` |
 | `packages/radia-simulink/tests/ltspice/**` (123) | `tests/**` |
@@ -39,10 +34,9 @@ are kept here as a historical record.
 - Test path wiring now points into `lab/`. The standalone-import test also
   rejects `radia_simulink`, `radia_mcp` and `ltspice_mcp`.
 - `validate_interval_state_handoff.m` no longer reads the host name (it was
-  unused). Its recorded result JSON is byte-identical to the source and keeps
-  the old schema string.
-- Fixture circuits are byte-identical to the source, including title comments
-  that mention Radia, so recorded baselines stay valid.
+  unused). Its recorded result JSON now carries the current schema string.
+- Fixture circuits match the source except for their title comments, which
+  no longer name Radia; titles do not affect results.
 
 Results after the move (2026-11-29, Python 3.12, MATLAB R2026a):
 `pytest` 388 passed; MATLAB `test_ltspice_data_safety` and

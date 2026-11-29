@@ -1,4 +1,4 @@
-* Radia stepped RAW fixture
+* Stepped RAW fixture
 .param Rval=1000
 V1 in 0 PULSE(0 1 0 1u 1u 5m 10m)
 R1 in out {Rval}

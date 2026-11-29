@@ -4,7 +4,7 @@
 LTspice executable file version: 26.0.2.1 (product version 26.0.1.1).
 Two copies of the same netlist were run with `-Run -b`, adding `-ascii` for
 the text reference. Both owned processes exited with code zero before files
-were collected. No Radia RAW parser was used to generate the expectations.
+were collected. No RAW parser from this repository was used to generate the expectations.
 
 The MATLAB test compares all names and values in binary and ASCII output with
 relative tolerance 1e-12 and absolute tolerance 1e-15. It also requires the

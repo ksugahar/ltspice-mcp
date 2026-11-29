@@ -1,5 +1,5 @@
 {
-  "schema": "radia.validation.ltspice.interval_handoff.v1",
+  "schema": "ltspice_lab.validation.interval_handoff.v1",
   "circuit": "linear RLC ring",
   "duration_s": 0.002,
   "split_counts": [

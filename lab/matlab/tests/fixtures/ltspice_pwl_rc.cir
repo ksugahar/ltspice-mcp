@@ -1,4 +1,4 @@
-* Radia Simulink-to-LTspice PWL fixture
+* Simulink-to-LTspice PWL fixture
 .param Rval=1000
 .param Tstop=20u
 V1 in 0 PWL FILE="${gate_PWL}"
