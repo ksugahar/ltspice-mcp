@@ -290,30 +290,16 @@ def circuit_compare_operation_blocks_to_drill_families(
 ) -> str:
     """Compare a circuit's block signature to the block-drill families.
 
-    Same scoring as ``circuit_compare_operation_blocks_to_known_families``,
-    but the reference catalog is every case of the operation-block drill
-    (expected topology, required blocks and their components).  This is a
-    novelty filter only, not a patentability decision.
+    Kept for callers of the earlier name: it is now the same as
+    ``circuit_compare_operation_blocks_to_known_families``, whose reference
+    catalog is every case of the operation-block drill.  This is a novelty
+    filter only, not a patentability decision.
     """
     base = json.loads(circuit_compare_operation_blocks_to_known_families(
         netlist,
         assumed_output_node=assumed_output_node,
-        top_k=1,
+        top_k=top_k,
     ))
-    target_signature = base.get("target_signature", {})
-    matches = [
-        _score_operation_block_family_match(target_signature, candidate)
-        for candidate in _drill_family_signatures()
-    ]
-    matches.sort(key=lambda item: item["score"], reverse=True)
-    top_matches = matches[:max(1, min(int(top_k), 12))]
-    best = top_matches[0] if top_matches else {}
-    base.update({
-        "catalog": "operation_block_drill_cases",
-        "verdict": _known_operation_block_verdict(best),
-        "best_match": best,
-        "top_matches": top_matches,
-    })
     return json.dumps(base, ensure_ascii=False, indent=2)
 
 

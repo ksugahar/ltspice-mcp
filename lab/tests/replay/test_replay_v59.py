@@ -22,6 +22,7 @@ def _summary(*, compressed: bool = False) -> dict[str, object]:
         "storage_mode": "ltspice_compressed" if compressed else "uncompressed",
         "raw_options": {"plotwinsize": "default", "numdgt": "default"} if compressed else {"plotwinsize": 0, "numdgt": 15},
         "decoder": {"name": "spicelib.RawRead", "version": "1.6.3", "supports_compressed_raw": True},
+        # Synthetic sizes (4001 points x 32-byte records), not from any real run.
         "raw_header_points": 4001,
         "decoded_points": 4001,
         "raw_bytes": 96024 if compressed else 128032,

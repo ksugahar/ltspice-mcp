@@ -140,7 +140,7 @@ bundled examples or vendor examples was left out.
 
 | Source module | Here |
 |---|---|
-| `circuit/ltspice_v43_review.py` … `ltspice_v59_review.py`, `ltspice_startup_device_review.py`, `ltspice_behavioral_pwl_review.py`, `rotation_source_gate.py`, `result_contract.py` | `src/ltspice_lab/replay/` (same file names) |
+| `circuit/ltspice_v43_review.py` … `ltspice_v59_review.py`, `ltspice_startup_device_review.py`, `ltspice_behavioral_pwl_review.py`, `result_contract.py` | `src/ltspice_lab/replay/` (same file names) |
 | `circuit/forge.py`, parts of `circuit/invention.py` | `src/ltspice_lab/forge.py`, `src/ltspice_lab/_forge_helpers.py` |
 | `circuit/ltspice_dialect.py` | `src/ltspice_lab/ltspice_dialect.py` |
 | `circuit/simulator_principles.py`, `circuit/static_theory.py` | `src/ltspice_lab/simulator_theory.py` |
@@ -162,3 +162,27 @@ Changes on the way:
   guide now states the direction mapping the converter actually uses.
 - Tests are new or adapted, with small author-made inline fixtures. The forge
   boost seed is a design-equation seed, not the source's tuned builder.
+- `rotation_source_gate.py` did not move: it pinned digests of files from
+  unpublished runs, which say nothing without those files.
+- `forge_history.py` (SQLite store of finished forge trials) is new code, not
+  from the source.
+
+Fixes after review (2026-11-29), which change behaviour from the source:
+
+- A circuit with no topology-specific shape check now returns `ok: false` with
+  `verdict: "unchecked"` instead of passing.
+- The binary RAW reader checks the payload size against `No. Points` and
+  `No. Variables`, reads `double` files, and rejects `fastaccess` and unknown
+  flags instead of reading a truncated or misread payload.
+- In both waveform-shape drills, a case counts as a negative control only
+  when its failure came from readable evidence. Unreadable RAW, missing
+  `.measure` results or an unchecked topology give `status:
+  "invalid_evidence"` or `"unchecked"` and fail the drill.
+- The diode-clamper timing check wraps the pulse-to-extreme delay by the
+  input period, so extremes in different cycles no longer fail it.
+- `circuit_compare_operation_blocks_to_known_families` now scores against the
+  whole operation-block drill catalog; `circuit_compare_operation_blocks_to_drill_families`
+  is kept as the same function.
+- The synthetic emitter-degenerated common-emitter case passed only because
+  its netlist was not recognized; it now drives the base through a resistor
+  and is checked.

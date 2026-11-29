@@ -7,7 +7,7 @@ added by the fork lives under `lab/`, so rebasing on upstream stays cheap.
 | Part | Path | What it is |
 |---|---|---|
 | Python library | `src/ltspice_lab/` | ASC / CIR / Schemdraw conversion, node-rename-invariant topology identity, `.measure` log summaries, circuit-quality gates, design seeds |
-| Python tests | `tests/` | 589 offline tests with small author-made fixtures |
+| Python tests | `tests/` | 601 offline tests with small author-made fixtures |
 | MATLAB client | `matlab/+ltspice/` | Native MATLAB RAW/log readers, netlist and ASC editors, LTspice runners, transient-state handoff |
 | MATLAB tests | `matlab/tests/` | RAW data-safety and transient-state contract tests |
 | Validation | `matlab/validation/` | Interval-handoff error growth study and its recorded result |

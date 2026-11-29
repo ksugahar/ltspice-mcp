@@ -10850,6 +10850,7 @@ def circuit_compare_operation_blocks_to_known_families(
     verdict = _known_operation_block_verdict(best)
     return json.dumps({
         "ok": True,
+        "catalog": "operation_block_drill_cases",
         "recognized_topology": report.get("recognized_topology", ""),
         "primary_output_node": report.get("primary_output_node", ""),
         "verdict": verdict,
@@ -12152,6 +12153,20 @@ def _collect_trace_names(data: Any, names: set[str]) -> None:
 
 
 def _known_operation_block_family_signatures() -> list[dict[str, Any]]:
+    """Return the reference catalog: every operation-block drill case.
+
+    The fixed loaded-RC entry is kept only if the drill catalog has no
+    loaded-RC family, so both entry points score against one catalog.
+    """
+    from .operation_drills import _drill_family_signatures
+
+    signatures = _drill_family_signatures()
+    if any(item.get("topology") == "loaded_rc_lowpass" for item in signatures):
+        return signatures
+    return signatures + _fixed_loaded_rc_family_signature()
+
+
+def _fixed_loaded_rc_family_signature() -> list[dict[str, Any]]:
     # Fixed reference from the synthetic loaded-RC block case.
     blocks = ["excitation", "input_conditioning", "energy_storage", "output_load"]
     return [{

@@ -247,3 +247,79 @@ def test_raw_drill_reads_binary_raw_and_log_files(tmp_path):
     row = report["results"][0]
     assert report["ok"] and row["waveform_source"].endswith(".raw"), row
     assert list((tmp_path / "out").glob("raw_waveform_shape_drill_*.json"))
+
+
+# ------------------------------------------------- evidence (review 2026-11-29)
+
+
+def _write_raw_with(path, t, traces, *, flags="real forward", points=None, drop_bytes=0):
+    _write_binary_raw(path, t, traces)
+    data = path.read_bytes()
+    data = data.replace("Flags: real forward".encode("utf-16-le"), f"Flags: {flags}".encode("utf-16-le"))
+    if points is not None:
+        data = data.replace(f"No. Points: {t.size}".encode("utf-16-le"), f"No. Points: {points}".encode("utf-16-le"))
+    path.write_bytes(data[:len(data) - drop_bytes] if drop_bytes else data)
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    ({"drop_bytes": 32}, "raw payload is"),
+    ({"points": 10}, "raw payload is"),
+    ({"flags": "real forward fastaccess"}, "unsupported raw flags: fastaccess"),
+])
+def test_raw_reader_rejects_header_payload_mismatch(tmp_path, kwargs, message):
+    t, traces = _inverting_amp()
+    path = tmp_path / "bad.raw"
+    _write_raw_with(path, t, traces, **kwargs)
+    report = json.loads(check_operation_waveform_shape(CASES["raw_inverting_amp_phase"]["netlist"], raw_file=str(path)))
+    assert not report["ok"] and report["verdict"] == "invalid_evidence"
+    assert message in report["error"], report["error"]
+
+
+def test_raw_reader_accepts_exact_payload(tmp_path):
+    t, traces = _inverting_amp()
+    path = tmp_path / "good.raw"
+    _write_raw_with(path, t, traces)
+    report = json.loads(check_operation_waveform_shape(CASES["raw_inverting_amp_phase"]["netlist"], raw_file=str(path)))
+    assert report["ok"] and report["verdict"] == "passed", report["failed_checks"]
+
+
+def test_unrecognized_topology_is_unchecked_not_passed():
+    netlist = "V1 a 0 1\nR1 a 0 1k\n.tran 1m\n.end\n"
+    t = np.linspace(0.0, 1e-3, 50)
+    report = json.loads(circuit_check_operation_waveform_shape(netlist, _payload(t, {"V(random)": np.sin(t)})))
+    assert report["recognized_topology"] == "unclassified"
+    assert not report["ok"] and report["verdict"] == "unchecked"
+
+
+def _negative_raw_case():
+    return next(case for case in raw_waveform_shape_drill_cases()
+                if not case.get("expected_ok", True) and case.get("measure_gates"))
+
+
+def test_negative_control_needs_readable_evidence(tmp_path):
+    case = _negative_raw_case()
+    t, traces = _inverting_amp()
+    _write_raw_with(tmp_path / f"{case['name']}.raw", t, traces, drop_bytes=32)
+    report = json.loads(circuit_run_raw_waveform_shape_drill(
+        max_cases=1, start_index=_drill_index(case["name"]), raw_dir=str(tmp_path)))
+    row = report["results"][0]
+    assert row["expected_ok"] is False and row["actual_ok"] is False
+    assert row["status"] == "invalid_evidence" and not row["ok"] and not report["ok"]
+    assert report["invalid_evidence"] == 1 and report["evaluated"] == 0
+
+
+def test_negative_control_with_missing_measures_is_invalid():
+    case = _negative_raw_case()
+    waveforms = json.dumps({case["name"]: json.loads(_payload(*_inverting_amp()))})
+    report = json.loads(circuit_run_raw_waveform_shape_drill(
+        max_cases=1, start_index=_drill_index(case["name"]), waveforms_json=waveforms))
+    row = report["results"][0]
+    assert row["status"] in {"invalid_evidence", "unchecked"} and not row["ok"], row["status"]
+
+
+def test_clamper_timing_wraps_by_period():
+    from ltspice_lab.operation_waveforms import _wrapped_period_fraction
+
+    assert _wrapped_period_fraction(0.95e-3, 1e-3) == pytest.approx(0.05)
+    assert _wrapped_period_fraction(3.02e-3, 1e-3) == pytest.approx(0.02)
+    assert _wrapped_period_fraction(0.5e-3, 1e-3) == pytest.approx(0.5)

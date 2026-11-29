@@ -1,5 +1,8 @@
 import json
 import math
+import sqlite3
+
+import pytest
 
 from ltspice_lab import forge
 from ltspice_lab._forge_helpers import (
@@ -253,3 +256,113 @@ def test_static_pipeline_stops_before_measured_and_human_gates():
         assert "netlist" not in candidate
         assert candidate["measured_gates"]["skipped"] is True
         assert candidate["human_review_gate"]["ok"] is False
+
+
+def test_trial_history_reuses_scored_synthetic_log(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    snubber, _, _, plan = _snubber_candidate()
+    netlist = snubber["netlist"]
+    database = tmp_path / "trials.sqlite"
+    history = forge.ForgeTrialHistory(database)
+    conditions = {"solver": "synthetic-v1", "analysis": "tran", "seed": 3}
+    params = {"r_snub": 10, "c_snub": 1e-9}
+    evaluate = forge.circuit_evaluate_mutation_trial
+    assert evaluate(history, netlist, params, conditions, plan) is None
+
+    values = {"max": 0.25, "min": -0.25, "pp": 0.5}
+    log = _log_for(plan, lambda probe, metric: values[metric])
+    artifacts = {"log": "synthetic/log-01", "raw": "synthetic/raw-01"}
+    first = evaluate(history, netlist, params, conditions, plan, log_text=log, artifacts=artifacts)
+    assert first["circuit_sha256"] == sha256(netlist.encode("utf-8")).hexdigest()
+    assert first["parameters"] == params
+    assert first["conditions"]["run"] == conditions
+    assert first["measurements"] == {
+        spec["id"]: values[spec["metric"]] for spec in plan["measure_specs"]
+    }
+    assert first["verdict"]["ok"]
+    assert first["verdict"] == forge.circuit_evaluate_mutation_measure_log(plan, log)
+    assert first["artifacts"] == artifacts
+
+    def unexpected_rescore(*args, **kwargs):
+        raise AssertionError("cache hit rescored the log")
+
+    monkeypatch.setattr(forge, "circuit_evaluate_mutation_measure_log", unexpected_rescore)
+    reopened = forge.ForgeTrialHistory(database)
+    assert evaluate(reopened, netlist, dict(reversed(list(params.items()))),
+                    conditions, plan, log_text=log) == first
+    assert evaluate(reopened, netlist + "\n", params, conditions, plan) is None
+    assert evaluate(reopened, netlist, {**params, "r_snub": 20}, conditions, plan) is None
+    assert evaluate(reopened, netlist, params, {**conditions, "seed": 4}, plan) is None
+    assert evaluate(reopened, netlist, params, conditions, {**plan, "measure_specs": []}) is None
+
+
+def test_trial_history_retains_first_passing_result_for_duplicate_keys(tmp_path):
+    history = forge.ForgeTrialHistory(tmp_path / "trials.sqlite")
+    condition = {"solver": "synthetic"}
+    rejected = history.record(
+        BOOST_FIXTURE, {}, condition, measurements={"vout": 0.0},
+        verdict={"ok": False}, artifacts={"log": "rejected"},
+    )
+    duplicate = history.record(
+        BOOST_FIXTURE, {}, condition, measurements={"vout": 24.0},
+        verdict={"ok": True}, artifacts={"log": "accepted"},
+    )
+    assert not rejected["verdict"]["ok"]
+    assert duplicate["verdict"]["ok"]
+    later = history.record(
+        BOOST_FIXTURE, {}, condition, measurements={"vout": 25.0},
+        verdict={"ok": True}, artifacts={"log": "later"},
+    )
+    assert later == duplicate == history.lookup(BOOST_FIXTURE, {}, condition)
+
+
+def test_trial_history_recovers_from_truncated_or_nonfinite_log(tmp_path):
+    snubber, _, _, plan = _snubber_candidate()
+    history = forge.ForgeTrialHistory(tmp_path / "trials.sqlite")
+    key = (history, snubber["netlist"], {}, {"solver": "synthetic"}, plan)
+    evaluate = forge.circuit_evaluate_mutation_trial
+    invalid = _log_for(plan, lambda probe, metric: 1e308).replace("1e+308", "1e+999")
+    failed = evaluate(*key, log_text=invalid)
+    assert failed["verdict"]["ok"] is False
+    assert failed["verdict"]["nonfinite_measurements"] is True
+    assert failed["measurements"] and all(v is None for v in failed["measurements"].values())
+    assert evaluate(*key) is None
+
+    # A syntactically valid log with just the first measurement is incomplete.
+    values = {"max": 0.25, "min": -0.25, "pp": 0.5}
+    good_log = _log_for(plan, lambda probe, metric: values[metric])
+    retry_key = (history, snubber["netlist"], {}, {"solver": "synthetic", "seed": 1}, plan)
+    truncated = evaluate(*retry_key, log_text=good_log.splitlines()[0])
+    assert not truncated["verdict"]["ok"]
+    assert evaluate(*retry_key) is None
+    for trial in (key, retry_key):
+        passed = evaluate(*trial, log_text=good_log)
+        assert passed["verdict"]["ok"]
+        assert evaluate(*trial) == passed
+
+
+def test_trial_history_rejects_unknown_database_schema(tmp_path):
+    path = tmp_path / "trials.sqlite"
+    forge.ForgeTrialHistory(path)
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        connection.execute("PRAGMA user_version = 99")
+    finally:
+        connection.close()
+    with pytest.raises(ValueError, match="schema version: 99"):
+        forge.ForgeTrialHistory(path)
+
+
+def test_trial_history_latest_failure_replaces_older_failure(tmp_path):
+    from ltspice_lab.forge_history import ForgeTrialHistory
+
+    history = ForgeTrialHistory(tmp_path / "trials.sqlite")
+    key = ("* net\nR1 a 0 1\n.end\n", {"r": 1}, {"seed": 1})
+    first = history.record(*key, measurements={"m": 1.0}, verdict={"ok": False, "why": "first"}, artifacts={})
+    second = history.record(*key, measurements={"m": 2.0}, verdict={"ok": False, "why": "second"}, artifacts={})
+    assert first["verdict"]["why"] == "first" and second["verdict"]["why"] == "second"
+    passed = history.record(*key, measurements={"m": 3.0}, verdict={"ok": True}, artifacts={})
+    later = history.record(*key, measurements={"m": 4.0}, verdict={"ok": False, "why": "late"}, artifacts={})
+    assert passed["verdict"] == later["verdict"] == {"ok": True} and later["measurements"] == {"m": 3.0}

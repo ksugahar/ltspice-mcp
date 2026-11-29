@@ -10176,7 +10176,8 @@ def _waveform_shape_drill_cases() -> list[dict[str, Any]]:
             "netlist": "\n".join([
                 "* NPN common-emitter amplifier with emitter degeneration",
                 "VCC vcc 0 DC 12",
-                "VIN base 0 AC 1",
+                "VIN in 0 SINE(0.72 0.01 1k)",
+                "RS in base 100",
                 "RC vcc out 4.7k",
                 "Q1 out base emit QNPN",
                 "RE emit 0 470",

@@ -87,6 +87,12 @@ def _load_waveform_data(raw_file: str = "", waveform_json: str = "") -> dict[str
     return {"ok": False, "error": "provide raw_file or waveform_json"}
 
 
+def _wrapped_period_fraction(delta: float, period: float) -> float:
+    """Return ``|delta|`` as a fraction of ``period``, wrapped into [0, 0.5]."""
+    frac = (abs(delta) / max(period, 1e-24)) % 1.0
+    return min(frac, 1.0 - frac)
+
+
 def _waveform_from_json(data: Any) -> dict[str, Any]:
     try:
         import numpy as np
@@ -117,6 +123,11 @@ def _waveform_from_json(data: Any) -> dict[str, Any]:
     return {"ok": True, "source": "waveform_json", "x": x, "x_name": axis, "traces": traces}
 
 
+# Flags this reader understands. ``fastaccess`` (column-major payload) and
+# anything unknown are rejected rather than misread.
+_RAW_SUPPORTED_FLAGS = frozenset({"real", "complex", "forward", "log", "double", "stepped"})
+
+
 def _waveform_from_raw(raw_path: Path) -> dict[str, Any]:
     if not raw_path.exists():
         return {"ok": False, "error": f"raw_file not found: {raw_path}"}
@@ -130,14 +141,34 @@ def _waveform_from_raw(raw_path: Path) -> dict[str, Any]:
         if not binary or not variables:
             return {"ok": False, "error": "raw file has no binary variables"}
         nvars = len(variables)
-        points = int(props.get("No. Points", "0") or 0)
+        declared_vars = props.get("No. Variables", "")
+        if declared_vars and int(declared_vars) != nvars:
+            return {"ok": False, "error": f"raw header declares {declared_vars} variables but lists {nvars}"}
+        points_text = props.get("No. Points", "")
+        if not points_text:
+            return {"ok": False, "error": "raw header has no 'No. Points'"}
+        points = int(points_text)
         flags = props.get("Flags", "").lower()
-        dtype = (
-            np.dtype([(f"v{i}", "<c16") for i in range(nvars)])
-            if "complex" in flags
-            else np.dtype([("v0", "<f8")] + [(f"v{i}", "<f4") for i in range(1, nvars)])
-        )
-        count = min(points, len(binary) // dtype.itemsize)
+        flag_set = set(flags.split())
+        unsupported = flag_set - _RAW_SUPPORTED_FLAGS
+        if unsupported:
+            return {"ok": False, "error": f"unsupported raw flags: {', '.join(sorted(unsupported))}"}
+        if "complex" in flag_set:
+            dtype = np.dtype([(f"v{i}", "<c16") for i in range(nvars)])
+        elif "double" in flag_set:
+            dtype = np.dtype([(f"v{i}", "<f8") for i in range(nvars)])
+        else:
+            dtype = np.dtype([("v0", "<f8")] + [(f"v{i}", "<f4") for i in range(1, nvars)])
+        expected_bytes = points * dtype.itemsize
+        if len(binary) != expected_bytes:
+            return {
+                "ok": False,
+                "error": (
+                    f"raw payload is {len(binary)} bytes but the header declares {points} points "
+                    f"x {dtype.itemsize} bytes = {expected_bytes} bytes"
+                ),
+            }
+        count = points
         if count <= 1:
             return {"ok": False, "error": "raw file has too few points"}
         arr = np.frombuffer(binary[: count * dtype.itemsize], dtype=dtype, count=count)
@@ -433,8 +464,9 @@ def _run_shape_checks(explanation: dict[str, Any], waveform: dict[str, Any]) -> 
     if not checks:
         checks.append({
             "name": "shape_check_available",
-            "ok": True,
-            "detail": f"No topology-specific shape check for {topology}; probe coverage still applies.",
+            "ok": False,
+            "evidence": "unchecked",
+            "reason": f"No topology-specific shape check for {topology}; the waveform was not checked.",
         })
     return checks
 
@@ -6042,8 +6074,12 @@ def _diode_clamper_shape_check(
                 diffs = diffs[np.isfinite(diffs) & (diffs > 0.0)]
                 if diffs.size:
                     period_estimate = float(np.nanmedian(diffs))
-                    pulse_to_input_extreme_period_fraction = pulse_to_input_extreme_time_delta / max(period_estimate, 1e-24)
-                    pulse_to_output_extreme_period_fraction = pulse_to_output_extreme_time_delta / max(period_estimate, 1e-24)
+                    # The global extremes can sit in different cycles; wrap
+                    # each delta to the nearest same-phase point.
+                    pulse_to_input_extreme_period_fraction = _wrapped_period_fraction(
+                        pulse_to_input_extreme_time_delta, period_estimate)
+                    pulse_to_output_extreme_period_fraction = _wrapped_period_fraction(
+                        pulse_to_output_extreme_time_delta, period_estimate)
         diode_pulse_timing_ok = (
             pulse_input_extreme_distance_ratio < 0.08
             and pulse_output_extreme_distance_ratio < 0.08
@@ -18187,6 +18223,7 @@ def _measure_gate_checks(
                 "name": "measure_gate",
                 "ok": False,
                 "measure": name,
+                "evidence": "missing",
                 "reason": "missing .measure result in LTspice log",
             })
             continue
@@ -18307,6 +18344,7 @@ def _measure_ratio_gate_checks(
                 "name": "measure_ratio_gate",
                 "ok": False,
                 "measure_ratio": f"{numerator_name}/{denominator_name}",
+                "evidence": "missing",
                 "reason": "missing .measure result(s): " + ", ".join(missing),
             })
             continue
@@ -18358,9 +18396,10 @@ def operation_waveform_shape_report(
     waveform = _load_waveform_data(raw_file=raw_file, waveform_json=waveform_json)
     if not waveform.get("ok"):
         error = waveform.get("error", "no waveform data")
-        check = {"name": "waveform_data", "ok": False, "reason": error}
+        check = {"name": "waveform_data", "ok": False, "evidence": "invalid", "reason": error}
         return {
             "ok": False,
+            "verdict": "invalid_evidence",
             "recognized_topology": explanation.get("recognized_topology"),
             "primary_output_node": explanation.get("primary_output_node"),
             "input_node": explanation.get("input_node"),
@@ -18373,6 +18412,7 @@ def operation_waveform_shape_report(
     failed = [check for check in checks if not check.get("ok")]
     return {
         "ok": not failed,
+        "verdict": _shape_verdict(checks),
         "recognized_topology": explanation.get("recognized_topology"),
         "primary_output_node": explanation.get("primary_output_node"),
         "input_node": explanation.get("input_node"),
@@ -18382,6 +18422,30 @@ def operation_waveform_shape_report(
         "failed_checks": failed,
         "expected_waveform_signatures": explanation.get("expected_waveform_signatures", []),
     }
+
+
+def _shape_verdict(checks: list[dict[str, Any]]) -> str:
+    """Classify shape checks as passed, failed, unchecked or invalid_evidence.
+
+    ``unchecked`` and ``invalid_evidence`` are not physics failures: no check
+    ran, or the evidence was missing or unreadable.  They must not count as
+    a successful negative control.
+    """
+    tags = {check.get("evidence") for check in checks if not check.get("ok")}
+    if "invalid" in tags or "missing" in tags:
+        return "invalid_evidence"
+    if checks and all(check.get("evidence") == "unchecked" for check in checks):
+        return "unchecked"
+    return "failed" if any(not check.get("ok") for check in checks) else "passed"
+
+
+def _drill_row_status(shape_report: dict[str, Any], measure_checks: list[dict[str, Any]]) -> str:
+    verdict = shape_report.get("verdict") or ("passed" if shape_report.get("ok") else "failed")
+    if verdict in {"invalid_evidence", "unchecked"}:
+        return verdict
+    if any(not check.get("ok") and check.get("evidence") in {"missing", "invalid"} for check in measure_checks):
+        return "invalid_evidence"
+    return "evaluated"
 
 
 def check_operation_waveform_shape(
@@ -18422,11 +18486,14 @@ def circuit_run_waveform_shape_drill(max_cases: int = 12, save_dir: str = "") ->
             assumed_output_node=case.get("assumed_output_node", ""),
         ))
         expected_ok = bool(case.get("expected_ok", True))
+        status = _drill_row_status(report, [])
         results.append({
             "name": case["name"],
+            "status": status,
             "expected_ok": expected_ok,
             "actual_ok": bool(report.get("ok")),
-            "ok": bool(report.get("ok")) == expected_ok,
+            "ok": status == "evaluated" and bool(report.get("ok")) == expected_ok,
+            "verdict": report.get("verdict"),
             "recognized_topology": report.get("recognized_topology"),
             "failed_checks": report.get("failed_checks", []),
         })
@@ -18520,12 +18587,16 @@ def circuit_run_raw_waveform_shape_drill(
         measure_ratio_checks = _measure_ratio_gate_checks(run_report, case.get("measure_ratio_gates", []))
         measure_failed = [check for check in [*measure_checks, *measure_ratio_checks] if not check.get("ok")]
         actual_ok = bool(shape_report.get("ok")) and not measure_failed
+        status = _drill_row_status(shape_report, [*measure_checks, *measure_ratio_checks])
         results.append({
             "name": name,
-            "status": "evaluated",
+            "status": status,
             "expected_ok": expected_ok,
             "actual_ok": actual_ok,
-            "ok": actual_ok == expected_ok,
+            # A failure counts as a negative control only when it came from
+            # readable evidence; unreadable RAW or missing measures do not.
+            "ok": status == "evaluated" and actual_ok == expected_ok,
+            "verdict": shape_report.get("verdict"),
             "recognized_topology": shape_report.get("recognized_topology"),
             "waveform_source": "waveforms_json" if waveform_text else raw_path,
             "failed_checks": shape_report.get("failed_checks", []),
@@ -18536,20 +18607,24 @@ def circuit_run_raw_waveform_shape_drill(
             "error": shape_report.get("error", ""),
         })
     evaluated = [row for row in results if row["status"] == "evaluated"]
+    invalid = [row for row in results if row["status"] in {"invalid_evidence", "unchecked"}]
     failed = [row for row in evaluated if not row["ok"]]
-    if not evaluated:
+    if invalid:
+        focus = ["Resupply the invalid_evidence/unchecked cases: unreadable RAW, missing .measure or no shape check."]
+    elif not evaluated:
         focus = ["Simulate the not_run netlists and supply their RAW and log files."]
     elif failed:
         focus = ["Repair RAW parsing, saved probes, or topology-specific shape thresholds."]
     else:
         focus = ["Add compensation, nonlinear headroom, bypass-pole, Miller-rolloff and resonance drills."]
     report = {
-        "ok": bool(evaluated) and not failed,
+        "ok": bool(evaluated) and not failed and not invalid,
         "case_count": len(results),
         "available_case_count": len(cases),
         "start_index": start,
         "evaluated": len(evaluated),
-        "not_run": len(results) - len(evaluated),
+        "invalid_evidence": len(invalid),
+        "not_run": len(results) - len(evaluated) - len(invalid),
         "passed": len(evaluated) - len(failed),
         "failed": len(failed),
         "results": results,

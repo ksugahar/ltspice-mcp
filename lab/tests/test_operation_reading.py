@@ -160,3 +160,13 @@ def test_ac_shape_rejects_invalid_evidence(frequency, magnitude):
     payload = {"frequency": frequency, "traces": {"V(out)": magnitude}}
     report = json.loads(circuit_check_operation_waveform_shape(RC, json.dumps(payload)))
     assert not report["ok"] and report["failed_checks"]
+
+
+def test_family_match_uses_the_drill_catalog():
+    from ltspice_lab import operation_drills
+
+    known = json.loads(circuit_compare_operation_blocks_to_known_families(LOADED_RC))
+    drill = json.loads(operation_drills.circuit_compare_operation_blocks_to_drill_families(LOADED_RC))
+    assert known["catalog"] == drill["catalog"] == "operation_block_drill_cases"
+    assert known["best_match"] == drill["best_match"] and known["verdict"] == drill["verdict"]
+    assert len(known["top_matches"]) > 1

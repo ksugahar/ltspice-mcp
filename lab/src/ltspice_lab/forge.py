@@ -36,6 +36,7 @@ from ._forge_helpers import (
     _validate_operation_block_plan,
 )
 
+from .forge_history import ForgeTrialHistory
 
 # ---------------------------------------------------------------------------
 # Seed templates
@@ -781,6 +782,49 @@ def circuit_evaluate_mutation_measure_log(
         "mutation_measure_family_consistency": consistency,
         "log_warnings": summary.get("warnings", []),
     }
+
+
+# Bump this when mutation-log scoring semantics change.
+_MUTATION_LOG_EVALUATOR = "mutation_measure_log/v1"
+
+
+def circuit_evaluate_mutation_trial(
+    history: ForgeTrialHistory,
+    netlist: str,
+    parameters: dict[str, Any],
+    conditions: dict[str, Any],
+    raw_validation_plan: dict[str, Any],
+    *,
+    log_text: str | None = None,
+    artifacts: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Reuse a trial or score and save a caller-supplied measurement log.
+
+    Call without a log before running the simulator. A missing or failed
+    result returns None. Supply the finished log and solver/model provenance
+    in conditions. A passing retry can replace a failed result.
+    """
+    identity_conditions = {
+        "evaluator": _MUTATION_LOG_EVALUATOR,
+        "run": conditions,
+        "validation_plan": raw_validation_plan,
+    }
+    cached = history.lookup(netlist, parameters, identity_conditions)
+    if cached is not None and cached["verdict"].get("ok") is True:
+        return cached
+    if log_text is None:
+        return None
+    if not log_text.strip():
+        raise ValueError("completed trial requires a non-empty measurement log")
+    verdict = circuit_evaluate_mutation_measure_log(raw_validation_plan, log_text)
+    measurements = {
+        row["id"]: row["value"]
+        for row in verdict["mutation_measure_results"].get("measures", [])
+    }
+    return history.record(
+        netlist, parameters, identity_conditions,
+        measurements=measurements, verdict=verdict, artifacts=artifacts or {},
+    )
 
 
 def circuit_mutation_sweep_plan(

@@ -33,7 +33,6 @@ from .result_contract import (
     build_ltspice_run_result,
     detect_solver_version,
 )
-from .rotation_source_gate import review_rotation_source, rotation_source_gate_json
 
 __all__ = [
     "artifact_record",
@@ -44,8 +43,6 @@ __all__ = [
     "raw_binary_identity_ok",
     "review_ltspice_raw_provenance",
     "review_ltspice_raw_provenance_json",
-    "review_rotation_source",
-    "rotation_source_gate_json",
     "validate_ltspice_v44_run",
     "validate_ltspice_v45_run",
     "validate_ltspice_v46_run",
