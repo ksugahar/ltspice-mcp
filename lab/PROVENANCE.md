@@ -107,6 +107,29 @@ connections, probes or analytic RC response samples independently of the code
 under test. Third-party references, check reports and waveform recordings
 were excluded.
 
+### The rest of `circuit/operation_reading.py`
+
+The remaining parts of the same source file moved in a second step, as offline
+code:
+
+| Source part | Here |
+|---|---|
+| waveform shape checks, `_run_shape_checks`, the synthetic and RAW-backed waveform-shape drills and their case tables | `src/ltspice_lab/operation_waveforms.py`, `src/ltspice_lab/_waveform_drill_cases.py` |
+| operation-reading, block, block-interaction and known-family drills, invention triage, prior-art and RAW-validation summary checks, and their case tables | `src/ltspice_lab/operation_drills.py`, `src/ltspice_lab/_operation_drill_cases.py` |
+| operation review packets and EDA handoff packets, their validator and drills | `src/ltspice_lab/eda_handoff.py` |
+
+`circuit_check_operation_waveform_shape` keeps its RC AC criteria and now
+dispatches every other circuit family, time-axis payloads and RAW files to the
+moved checks. The RAW-backed drill never simulates: it takes waveforms, RAW
+files or logs from the caller and lists the cases it could not evaluate. A
+minimal binary RAW header reader replaces the source's. The known-family drill
+and triage compare against signatures built from the block-drill cases
+(`circuit_compare_operation_blocks_to_drill_families`), as the source did.
+Drill reports are written only to an optional `save_dir`. One review-packet
+case used a block-drill netlist and now uses a small loaded RC circuit. All case
+tables are author-made synthetic circuits. Tests are new, with waveforms built
+from circuit equations in the test rather than from the code under test.
+
 ## Other code from the same source
 
 On 2026-11-29 the author also approved moving the rest of their own code from

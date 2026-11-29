@@ -12171,11 +12171,17 @@ def circuit_check_operation_waveform_shape(
     netlist: str,
     waveform_json: str = "",
     assumed_output_node: str = "",
+    raw_file: str = "",
 ) -> str:
-    """Check RC AC response shape against sampled voltage magnitudes.
+    """Check operation-reading expectations against sampled waveforms.
 
-    Supply a positive, increasing frequency axis and the output magnitude
-    trace. Unsupported topologies or evidence return a failed check.
+    RC filters with a frequency-axis payload use the strict AC band-ratio
+    check below: supply a positive, increasing frequency axis and the output
+    magnitude trace. Every other case (RC step responses, amplifiers,
+    rectifiers, clamps, comparators, switching converters and the other
+    families) dispatches to :mod:`ltspice_lab.operation_waveforms`, which
+    also reads an LTspice binary ``raw_file``. Unsupported evidence returns
+    a failed check.
     """
     explanation = json.loads(circuit_explain_operation(
         netlist, assumed_output_node=assumed_output_node,
@@ -12183,9 +12189,20 @@ def circuit_check_operation_waveform_shape(
     topology = explanation["recognized_topology"]
     output = explanation["primary_output_node"]
     trace = f"V({output})"
+    rc_topologies = {"rc_lowpass", "loaded_rc_lowpass", "rc_highpass"}
     try:
-        if topology not in {"rc_lowpass", "loaded_rc_lowpass", "rc_highpass"}:
-            raise ValueError("no AC shape check for this topology")
+        payload = json.loads(waveform_json) if waveform_json.strip() else None
+    except ValueError:
+        payload = None
+    time_domain = isinstance(payload, dict) and "frequency" not in payload
+    if topology not in rc_topologies or raw_file or time_domain:
+        from .operation_waveforms import _json_default, operation_waveform_shape_report
+
+        report = operation_waveform_shape_report(
+            explanation, raw_file=raw_file, waveform_json=waveform_json,
+        )
+        return json.dumps(report, ensure_ascii=False, indent=2, default=_json_default)
+    try:
         data = json.loads(waveform_json)
         axis = data["frequency"]
         traces = {name.casefold(): values for name, values in data["traces"].items()}
