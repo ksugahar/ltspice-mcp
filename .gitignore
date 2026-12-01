@@ -50,3 +50,6 @@ worktrees/
 
 # The small-run benchmark baseline is the machine's own
 .benchmark_small_runs.json
+
+# Private tools and data that are not published (own local git).
+/internal/

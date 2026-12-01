@@ -151,9 +151,9 @@ ENVELOPE_TOOLS: tuple[str, ...] = (
 
 # Every registered tool: the six, the plot widget (registered, but it predates
 # the envelope, so it joins surface-wide checks such as the size pins and stays
-# out of the envelope contract matrix), and run_code. Also a literal: this is
-# the pin on what the registry holds.
-REGISTERED_TOOLS: tuple[str, ...] = (*ENVELOPE_TOOLS, "plot_waveform", "run_code")
+# out of the envelope contract matrix), the knowhow ops, and run_code. Also a
+# literal: this is the pin on what the registry holds.
+REGISTERED_TOOLS: tuple[str, ...] = (*ENVELOPE_TOOLS, "plot_waveform", "knowhow", "run_code")
 
 # run_code is registered always, so its contract is gated with the rest, and
 # served only while [tools] run_code is true. This is what a session that turned

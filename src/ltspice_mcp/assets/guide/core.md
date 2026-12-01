@@ -44,11 +44,11 @@ heading is refused, listing the section's headings.
 
 Both run the same code on the same job records, so either one can read a
 job the other started, by its `job_id`. Among the tools, `run_experiments`
-runs decks, sweeps and corners; `jobs` follows, waits on and cancels them;
-`analyze_results` measures finished runs; `inspect` reads circuits, symbols,
+runs decks, sweeps and corners; `jobs` waits on and cancels them;
+`analyze_results` measures runs; `inspect` reads circuits, symbols,
 libraries and this guide; `edit_schematic` edits `.asc` sheets;
-`verify_circuit` checks and compares circuits; `plot_waveform` draws a chart;
-`run_code` runs Python.
+`verify_circuit` checks and compares circuits; `plot_waveform` charts;
+`knowhow` has offline ops; `run_code` runs code.
 
 | | Python (`run_code`, or `ltspice_mcp.api`) | Tools |
 |-|-|-|

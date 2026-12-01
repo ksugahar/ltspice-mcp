@@ -451,4 +451,5 @@ class TestCatalogueMatchesTheRegistry:
         assert {tool.name for tool in tool_defs} - set(_reference.op_names()) == {
             "plot_waveform",
             "run_code",
+            "knowhow",
         }

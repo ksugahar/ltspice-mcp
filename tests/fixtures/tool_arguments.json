@@ -207,6 +207,10 @@
       "wait_for",
       "wait_s"
     ],
+    "knowhow": [
+      "args",
+      "op"
+    ],
     "plot_waveform": [
       "annotate",
       "attach_plot",

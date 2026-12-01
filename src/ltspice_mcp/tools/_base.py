@@ -1310,6 +1310,14 @@ ALWAYS_PRESENT: dict[str, dict[str, Kept]] = {
     "run_code": {
         "status": Kept("The snippet's outcome (ok, error, timeout, busy, reset); never empty."),
     },
+    "knowhow": {
+        "result": Kept(
+            "The op's own answer, sent as the op returned it: an empty list or a "
+            "false inside it is part of that answer.",
+            data=True,
+        ),
+        "ops": Kept("op='list': how many ops the private folder gave; 0 is the news."),
+    },
 }
 
 #: Every tool's kept fields together: what a reply built outside any tool's

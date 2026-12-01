@@ -1484,6 +1484,7 @@ async def test_reference_without_a_query_returns_the_table_of_contents(
         # Every tool's own arguments are listed too, plot_waveform included.
         "plot_waveform",
         "run_code",
+        "knowhow",
     }
     assert {group["family"] for group in data["contents"]} >= {"argument"}
     listed = sum(len(group["branches"]) for group in data["contents"])

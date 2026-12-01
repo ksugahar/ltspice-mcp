@@ -249,6 +249,9 @@ _TOOL_REVERSAL: dict[str, str] = {
     # with the caller's file tools, jobs with cancel); the worker itself is
     # replaced with reset. Served only when the operator turned it on.
     "run_code": "the snippet's own effects; worker replaced by reset:true",
+    # Ops work on their arguments; an internal op that writes a file writes
+    # only the path the caller named, regenerable by calling it again.
+    "knowhow": "derived output; inputs untouched, regenerable by repeating the call",
 }
 
 
@@ -616,6 +619,7 @@ class TestAdvertisedOrderIsStable:
             "inspect",
             "edit_schematic",
             "verify_circuit",
+            "knowhow",
             "run_code",
         ]
 

@@ -543,6 +543,7 @@ FROZEN_ERROR_CODES = (
     "kill_attempt_failed",
     "kill_unconfirmed",
     "kill_unconfirmed_capacity",
+    "knowhow_op",
     "late_simulator_exit",
     "lf_integrator",
     "library_error",

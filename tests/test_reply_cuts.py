@@ -328,6 +328,7 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
         and (handler, path) != ("run_code.handle_run_code", "observations")
     },
     ("analyze.handle_analyze_results", "results.*.warnings"): _UNBOUNDED,
+    ("knowhow.handle_knowhow", "warnings"): _UNBOUNDED,
     ("experiments.handle_run_experiments", "analysis.observations"): _UNBOUNDED,
     ("jobs.handle_jobs", "analysis.observations"): _UNBOUNDED,
     ("inspect_tools.handle_inspect", "results[].data.observations"): _UNBOUNDED,

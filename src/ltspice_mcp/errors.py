@@ -486,6 +486,15 @@ class InvalidCursorError(LTSpiceMCPError):
     code = "invalid_cursor"
 
 
+class KnowhowOpError(LTSpiceMCPError):
+    """A ``knowhow`` call naming no op it has, or arguments its op does not take.
+
+    Resending the same call fails the same way, so it is never retryable.
+    """
+
+    code = "knowhow_op"
+
+
 # Error type → the recovery step every surface that reports it gives. Hints name
 # only tools the consolidated surface exposes (the only profile since 0.6.0).
 # PathSecurityError is handled separately: its hint is the session's sandbox
@@ -516,6 +525,10 @@ ERROR_HINTS: dict[type[LTSpiceMCPError], str] = {
     RecipeInvalidError: (
         "Correct the recipe and send the call again; inspect(kind='reference', "
         "query='<metric>') lists each recipe's fields."
+    ),
+    KnowhowOpError: (
+        "Call knowhow with op='list' for every op and its arguments, then send "
+        "the op with args as listed."
     ),
     InvalidCursorError: (
         "Send back, unchanged, the cursor this tool's own previous page returned "

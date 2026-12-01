@@ -1,0 +1,70 @@
+# Fork-only workflow: tests the know-how package (src/ltspice_knowhow, the
+# server's knowhow tool) and the MATLAB +ltspice client under knowhow/.
+# Upstream's checks.yml runs tests/ only, so without this file knowhow/tests
+# and the MATLAB tests are not run.
+#
+# Everything here runs offline: no LTspice executable, no secrets. The
+# LTspice-backend tests skip when LTspice.exe is absent, as they do locally.
+name: Knowhow
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "knowhow/**"
+      - "src/ltspice_knowhow/**"
+      - "src/ltspice_mcp/tools/knowhow.py"
+      - ".github/workflows/knowhow.yml"
+  pull_request:
+    branches: [master]
+    paths:
+      - "knowhow/**"
+      - "src/ltspice_knowhow/**"
+      - "src/ltspice_mcp/tools/knowhow.py"
+      - ".github/workflows/knowhow.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knowhow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.12" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the server with the knowhow extras
+        run: |
+          uv python pin "${{ matrix.python }}"
+          uv sync --extra schemdraw
+      - name: Run knowhow tests
+        run: uv run pytest knowhow/tests -q
+
+  matlab:
+    name: MATLAB +ltspice
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: matlab-actions/setup-matlab@v2
+      - name: Run MATLAB tests
+        uses: matlab-actions/run-tests@v2
+        with:
+          source-folder: knowhow/matlab
+          select-by-folder: knowhow/matlab/tests

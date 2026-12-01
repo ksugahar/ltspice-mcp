@@ -303,14 +303,15 @@ Config / state        config.py, state.py, errors.py
 
 ### The tool surface
 
-The server has 8 registered tools. Six of them form three pairs by purpose:
+The server has 9 registered tools. Six of them form three pairs by purpose:
 
 - **Execute**: `run_experiments` and `jobs`.
 - **Understand**: `analyze_results` and `inspect`.
 - **Author**: `edit_schematic` and `verify_circuit`.
 
-The other two are `plot_waveform`, the interactive waveform chart, and
-`run_code`, which runs a Python snippet in a separate Python process that the
+The other three are `plot_waveform`, the interactive waveform chart,
+`knowhow`, offline circuit know-how ops called by name (`op="list"` names
+them), and `run_code`, which runs a Python snippet in a separate Python process that the
 server starts on first use and keeps for the session, with the Python API already
 loaded (`[tools] run_code = false` removes it). Releases before 0.6.0 offered
 other tool sets with one tool per operation; a deployment that needs those

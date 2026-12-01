@@ -621,6 +621,7 @@ class TestOutputSchemaCoverage:
 _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # Three arguments and a flat reply; the description carries the namespace,
     # the caps and the authority statement, which is most of it.
+    "knowhow": 2600,
     "run_code": 2600,
     # Variations, attached analysis, and the receipt row shape. The attached
     # recipes advertise their metric names and a pointer, not a second copy of

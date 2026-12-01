@@ -1,0 +1,1 @@
+A `knowhow` tool calls the fork's offline circuit know-how by op: `op="list"` names every op, and the others convert between .asc, .cir and Schemdraw, compare topology, read circuit operation, run review gates and drills, and explain simulator theory.

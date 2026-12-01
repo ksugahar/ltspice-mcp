@@ -128,7 +128,7 @@ describes an LTspice setting you may want to change.
 
 ## Tools
 
-The server has 8 tools:
+The server has 9 tools:
 
 | Tool | What it does |
 |-|-|
@@ -140,6 +140,7 @@ The server has 8 tools:
 | `verify_circuit` | Check a circuit, compare a schematic with a netlist, draw a schematic |
 | `plot_waveform` | Interactive waveform chart, in the chat where the client supports it, otherwise in a browser |
 | `run_code` | Run a Python snippet that calls the server's Python API, for loops and calculations |
+| `knowhow` | Offline circuit know-how by op: format conversion, topology comparison, operation reading, review gates, simulator theory (this fork; see `knowhow/README.md`) |
 
 The assistant reads how to use them from `inspect(kind="guide")`, which
 covers the simulators and common tasks, and looks up any option with
