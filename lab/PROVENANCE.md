@@ -140,6 +140,7 @@ bundled examples or vendor examples was left out.
 | `circuit/simulator_principles.py`, `circuit/static_theory.py` | `src/ltspice_lab/simulator_theory.py` |
 | `circuit/image_symbolic.py` (symbolic analysis only) | `src/ltspice_lab/symbolic.py` |
 | `circuit/static_ltspice.py`, `circuit/static_schemdraw.py` | `docs/ltspice_format_guide.md`, `docs/schemdraw_guide.md` |
+| `circuit/__init__.py`, `circuit/stdio_server.py`, `circuit/case_dispatch.py` (the MCP layer, 2026-12-01) | `src/ltspice_lab/mcp_server.py`, `src/ltspice_lab/mcp_tools.py` (rewritten: registers the tools moved here, plus wrappers for conversion, lint, topology and theory; the drill switch is `LTSPICE_LAB_MCP_CASE_TOOLS`) |
 
 Changes on the way:
 

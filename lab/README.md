@@ -7,7 +7,8 @@ added by the fork lives under `lab/`, so rebasing on upstream stays cheap.
 | Part | Path | What it is |
 |---|---|---|
 | Python library | `src/ltspice_lab/` | ASC / CIR / Schemdraw conversion, node-rename-invariant topology identity, `.measure` log summaries, circuit-quality gates, design seeds |
-| Python tests | `tests/` | 601 offline tests with small author-made fixtures |
+| MCP server | `src/ltspice_lab/mcp_server.py` | `ltspice-lab-mcp`: the library as offline stdio MCP tools (no tool starts LTspice) |
+| Python tests | `tests/` | 610 offline tests with small author-made fixtures |
 | MATLAB client | `matlab/+ltspice/` | Native MATLAB RAW/log readers, netlist and ASC editors, LTspice runners, transient-state handoff |
 | MATLAB tests | `matlab/tests/` | RAW data-safety and transient-state contract tests |
 | Validation | `matlab/validation/` | Interval-handoff error growth study and its recorded result |
@@ -28,6 +29,17 @@ python -m pip install -e ".[test]"
 python -m pytest -q
 ltspice-lab --check --strict circuit.asc
 ```
+
+MCP server (needs the `mcp` extra). It runs beside the upstream server, which
+does the simulation:
+
+```bash
+python -m pip install -e ".[mcp]"
+ltspice-lab-mcp
+```
+
+Every tool works on text you pass in. `LTSPICE_LAB_MCP_CASE_TOOLS=0` lists the
+drills only through `circuit_case_list` and `circuit_case_check`.
 
 MATLAB:
 
