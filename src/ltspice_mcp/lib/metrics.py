@@ -2432,7 +2432,7 @@ async def stability(
     step: int,
     state: SessionState,
     *,
-    min_separation_decades: float = 0.1,
+    min_separation_decades: float = 0.0,
 ) -> MetricValue:
     """Loop-gain margins: unity-gain crossovers, phase margin, gain margin.
 

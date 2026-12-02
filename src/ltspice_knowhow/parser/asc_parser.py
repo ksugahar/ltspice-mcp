@@ -931,6 +931,36 @@ class AsyParser:
         cls._attr_cache[cache_key] = result
         return result
 
+    @classmethod
+    def get_symbol_rectangles(cls, symbol_path: str,
+                              search_dirs: Optional[List[Path]] = None
+                              ) -> List[Tuple[int, int, int, int]]:
+        """The rectangles the symbol draws, each as left, top, right, bottom."""
+        name = (symbol_path or '').replace('\\', '/').split('/')[-1]
+        texts = []
+        for folder in search_dirs or []:
+            path = Path(folder) / f'{name}.asy'
+            if path.is_file():
+                texts.append(path.read_bytes())
+                break
+        else:
+            zf = cls._get_zip()
+            for entry in zf.namelist() if zf is not None else []:
+                if entry.startswith('lib/sym/') and entry.lower().endswith(f'/{name.lower()}.asy'):
+                    texts.append(zf.read(entry))
+                    break
+        out = []
+        for text in texts:
+            for line in text.replace(b'\0', b'').decode('latin-1').splitlines():
+                words = line.split()
+                if len(words) >= 6 and words[0] == 'RECTANGLE':
+                    try:
+                        x0, y0, x1, y1 = (int(w) for w in words[2:6])
+                    except ValueError:
+                        continue
+                    out.append((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+        return out
+
     @staticmethod
     def _transform_point(x: int, y: int, rotation: str) -> Tuple[int, int]:
         """Transform a point by LTspice rotation/mirror.

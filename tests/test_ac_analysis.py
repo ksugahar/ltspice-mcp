@@ -1050,3 +1050,20 @@ class TestComputeReturnLoss:
         f, H = self._flat(50 + 0j)
         with pytest.raises(ValueError, match="z0"):
             compute_return_loss(f, H, z0=0.0, at_hz=1e7)
+
+
+def test_a_narrow_dip_below_minus_180_is_two_crossings() -> None:
+    """A voltage-mode buck loop with a type III compensator: the phase dips to
+    -182 degrees for less than 0.1 decade around the LC resonance, 23 dB above
+    unity, and the loop is stable with 68 degrees at crossover."""
+    f = np.logspace(2, 6, 1601)
+    s = 2j * np.pi * f
+    load = 1 / (1 / 3.3 + 1 / (0.02 + 1 / (s * 220e-6)))
+    plant = 12 * load / (s * 22e-6 + load)
+    zin = 1 / (1 / 10e3 + 1 / (300 + 1 / (s * 3.3e-9)))
+    zfb = 1 / (1 / (8.2e3 + 1 / (s * 4.7e-9)) + s * 47e-12)
+    found = compute_stability_metrics(f, plant * zfb / zin)
+    directions = [c["direction"] for c in found["phase_180_crossovers"]]
+    assert directions == ["falling", "rising"]
+    assert found["stability"] == "conditional"
+    assert found["phase_margin_worst_deg"] == pytest.approx(68.1, abs=0.3)

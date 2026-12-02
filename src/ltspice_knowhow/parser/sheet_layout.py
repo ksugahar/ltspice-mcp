@@ -720,7 +720,7 @@ def draw_sheet(parts: Sequence[Part]) -> Optional[Drawing]:
 def _draw(parts: Tuple[Part, ...]) -> Optional[Drawing]:
     best: Optional[Drawing] = None
     best_score = 0.0
-    for seed in range(8 if len(parts) <= 14 else 4):
+    for seed in range(8 if len(parts) <= 14 else 4 if len(parts) <= 40 else 2):
         if seed >= 3 and best is not None and not best.labelled and not best.crossings:
             break
         drawing = _attempt(parts, seed, gap=48 + 16 * (seed % 3))

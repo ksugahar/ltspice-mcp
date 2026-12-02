@@ -53,6 +53,11 @@ _UNWRAP_WARN_STEP_DEG = 90.0
 # the magnitude well past a few tenths of a dB within one sample.
 _UNITY_GAIN_DEADBAND_DB = 0.3
 
+# The same for the -180 degree search, in degrees: numerical chatter is far
+# smaller, and a real dip below -180 degrees of a conditionally stable loop can
+# be shallow and narrow.
+_PHASE_DEADBAND_DEG = 0.1
+
 # True half-power point: 20·log10(1/√2) = -3.0103 dB. Every "-3 dB" cutoff,
 # bandwidth and resonance flank is read at this level (not a rounded -3.0), so
 # the bode_filter recipe, the AC summary's bandwidth and a resonance's Q agree
@@ -1148,7 +1153,7 @@ def compute_stability_metrics(
     freqs: np.ndarray,
     H: np.ndarray,
     *,
-    min_separation_decades: float = 0.1,
+    min_separation_decades: float = 0.0,
 ) -> StabilityMetricsOutput:
     """Unity-gain and -180° crossovers with per-crossover margins.
 
@@ -1165,9 +1170,10 @@ def compute_stability_metrics(
     -180° crossing exists (and phase stays above -180°), gain margin is
     "infinite" (reported as ``None`` + ``stability: "unconditional"``).
 
-    ``min_separation_decades`` merges near-duplicate crossings from a
-    jittery near-zero-slope region (the magnitude graze near unity of a
-    heavily compensated amp is a classic source of spurious triplets).
+    Chatter at a level is held off by an amplitude deadband. Crossings close
+    in frequency are not merged by default: merging the two crossings of a
+    narrow dip below -180 degrees leaves one, and a stable loop is then called
+    unstable. ``min_separation_decades`` merges them where a caller asks.
     """
     mag_db = magnitude_db(H)
     phase_deg, phase_warnings = unwrap_phase_safe(H)
@@ -1205,6 +1211,7 @@ def compute_stability_metrics(
         -180.0,
         direction="any",
         min_separation_decades=min_separation_decades,
+        min_amplitude=_PHASE_DEADBAND_DEG,
     )
 
     phase_margins: list[PhaseMargin] = []

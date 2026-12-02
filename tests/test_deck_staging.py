@@ -810,3 +810,65 @@ def test_compact_filename_collision_refuses_overwrite(tmp_path, monkeypatch):
         )
     assert caught.value.code == "staging_collision"
     assert destination.read_bytes() == first.read_bytes()
+
+
+@pytest.mark.parametrize("head", [".lib", ".include"])
+@pytest.mark.parametrize("folder", ["sub", "cmp"])
+def test_a_bare_name_is_found_in_ltspices_own_library(tmp_path: Path, head: str, folder: str):
+    """LTspice reads ``.lib LTC.lib`` from its own lib folders."""
+    root = tmp_path / "root"
+    install = tmp_path / "LTspice" / "lib"
+    models = _write(install / folder / "Parts.lib", ".model DX D\n")
+    deck = _write(root / "deck.cir", f"* deck\n{head} Parts.lib\n.op\n.end\n")
+
+    staged = stage_deck(
+        deck,
+        tmp_path / "stage",
+        [root],
+        origin=deck,
+        dialect="ltspice",
+        simulator_roots=[install],
+    )
+
+    entry = next(item for item in staged.manifest if item.path == models.resolve())
+    assert entry.staged and str(entry.staged_path) in staged.text
+
+
+def test_a_file_beside_the_deck_comes_before_the_shipped_library(tmp_path: Path):
+    root = tmp_path / "root"
+    install = tmp_path / "LTspice" / "lib"
+    _write(install / "sub" / "Parts.lib", ".model DX D\n")
+    own = _write(root / "Parts.lib", ".model DX D(Is=1p)\n")
+    deck = _write(root / "deck.cir", "* deck\n.lib Parts.lib\n.op\n.end\n")
+
+    staged = stage_deck(
+        deck,
+        tmp_path / "stage",
+        [root],
+        origin=deck,
+        dialect="ltspice",
+        simulator_roots=[install],
+    )
+
+    assert own.resolve() in {item.path for item in staged.manifest}
+    assert (install / "sub" / "Parts.lib").resolve() not in {i.path for i in staged.manifest}
+
+
+@pytest.mark.parametrize(
+    ("name", "dialect"), [("sub/Parts.lib", "ltspice"), ("Parts.lib", "ngspice")]
+)
+def test_only_a_bare_name_read_by_ltspice_is_searched(tmp_path: Path, name: str, dialect: str):
+    root = tmp_path / "root"
+    install = tmp_path / "LTspice" / "lib"
+    _write(install / "sub" / "Parts.lib", ".model DX D\n")
+    deck = _write(root / "deck.cir", f"* deck\n.include {name}\n.op\n.end\n")
+
+    with pytest.raises(DeckStagingError):
+        stage_deck(
+            deck,
+            tmp_path / "stage",
+            [root],
+            origin=deck,
+            dialect=dialect,
+            simulator_roots=[install],
+        )

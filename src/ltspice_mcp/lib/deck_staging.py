@@ -343,7 +343,8 @@ def stage_deck(
     stands_at = authored.parent / source.name if exported else source
     confined = allowed_roots is not None
     allowed = _resolved_roots(allowed_roots) if confined else [stands_at.parent]
-    roots = allowed + _resolved_roots(simulator_roots)
+    shipped = _resolved_roots(simulator_roots)
+    roots = allowed + shipped
     # Authored files are checked against ``allowed`` alone — a prefix of
     # ``roots``, so the index means the same thing in both — which is what
     # keeps the simulator's library a place references may POINT, never a
@@ -461,6 +462,8 @@ def stage_deck(
             ):
                 target = resolve_reference(anchor.parent, reference.raw_path)
                 target_resolved = resolve_existing(target)
+                if target_resolved is None and dialect == "ltspice":
+                    target_resolved = _shipped_library(reference.raw_path, shipped)
                 target_root = None
                 if target_resolved is not None:
                     target_root = _containing_root(target_resolved, roots)
@@ -1573,6 +1576,23 @@ def resolve_reference(parent: Path, raw_path: str) -> Path:
             return Path("/") / Path(*windows.parts)
     normalized = _portable_relative(raw_path)
     return normalized if normalized.is_absolute() else parent / normalized
+
+
+def _shipped_library(raw_path: str, roots: Sequence[Path]) -> Path | None:
+    """The file of LTspice's own library a bare file name finds, if any.
+
+    Measured on LTspice 26.1.1: a name with no folder that is not beside the
+    deck is read from ``lib/sub`` or ``lib/cmp`` (``.lib LTC.lib``,
+    ``.include standard.bjt``); a name with a folder (``sub/LTC.lib``) is not.
+    """
+    if not raw_path or raw_path != PureWindowsPath(raw_path).name:
+        return None
+    for root in roots:
+        for folder in ("sub", "cmp"):
+            found = resolve_existing(root / folder / raw_path)
+            if found is not None and found.is_file() and found.is_relative_to(root):
+                return found
+    return None
 
 
 def resolve_existing(path: Path) -> Path | None:

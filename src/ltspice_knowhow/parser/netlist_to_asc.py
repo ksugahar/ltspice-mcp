@@ -1448,7 +1448,33 @@ class AscGenerator:
         return not offsets or len(offsets) < len(pins)
 
     # Parts a sheet may have and still be drawn by sheet_layout.
-    READABLE_LIMIT = 40
+    READABLE_LIMIT = 80
+
+    def _symbol_attr(self, comp: Component, attr: str) -> str:
+        from .asc_parser import AsyParser
+        return AsyParser.get_symbol_attr(comp.value, attr, self.asy_search_dirs or None)
+
+    def _subckt_shape(self, comp: Component) -> Optional[sheet_layout.Shape]:
+        """The library symbol of an X part, as the sheet layout places it."""
+        from .asc_parser import AsyParser
+        pins = self._subckt_terminal_offsets(comp, 'R0')
+        if not pins or len(pins) != len(self._subckt_pins(comp)):
+            return None
+        if any(x % 16 or y % 16 for x, y in pins):
+            return None
+        xs, ys = [x for x, _ in pins], [y for _, y in pins]
+        box = (min(xs), min(ys), max(xs), max(ys))
+        # Pins stand on the body or outside it; the body may reach past them.
+        for x0, y0, x1, y1 in AsyParser.get_symbol_rectangles(
+            comp.value, self.asy_search_dirs or None
+        ):
+            box = (min(box[0], x0), min(box[1], y0), max(box[2], x1), max(box[3], y1))
+        faces = ''
+        for x, y in pins:
+            side = min(((x - box[0], 0, 'L'), (box[2] - x, 1, 'R'),
+                        (y - box[1], 2, 'U'), (box[3] - y, 3, 'D')))
+            faces += side[2]
+        return sheet_layout.Shape(tuple(pins), faces, box, ('R0',))
 
     def _sheet_part(self, pc: PlacedComponent) -> Optional[sheet_layout.Part]:
         """``pc`` for the sheet layout, or None when its symbol is not known there."""
@@ -1459,9 +1485,14 @@ class AscGenerator:
         elif name.startswith(('lt1001', 'lt1028')):
             name = 'lt1001'
         shape = sheet_layout.SHAPES.get(name)
-        if shape is None or comp.comp_type == ComponentType.SUBCIRCUIT:
+        if comp.comp_type == ComponentType.SUBCIRCUIT:
+            shape = self._subckt_shape(comp)
+            if shape is None:
+                return None
+            nodes = tuple(self._subckt_pins(comp))
+        elif shape is None:
             return None
-        if comp.comp_type in (ComponentType.BJT, ComponentType.MOSFET, ComponentType.JFET):
+        elif comp.comp_type in (ComponentType.BJT, ComponentType.MOSFET, ComponentType.JFET):
             nodes = (comp.node_pos, comp.node_ctrl, comp.node_neg)
         else:
             nodes = tuple(n for n in (comp.node_pos, comp.node_neg, comp.node_ctrl,
@@ -1658,6 +1689,8 @@ class AscGenerator:
 
     def _symbol_name(self, comp: Component) -> str:
         """The LTspice symbol ``comp`` is drawn with."""
+        if comp.comp_type == ComponentType.SUBCIRCUIT:
+            return comp.value or 'res'
         sym_name = self.SYMBOL_MAP.get(comp.comp_type, 'res')
 
         # `* @sym=<kind>` hint takes priority for any class — restores
@@ -1714,15 +1747,9 @@ class AscGenerator:
         # "this was a vendor symbol whose InstName did not start with X";
         # strip it so the InstName reads correctly in the new .asc.
         if comp.comp_type == ComponentType.SUBCIRCUIT:
-            inst_name = comp.name
-            if inst_name.startswith('X§'):
-                inst_name = inst_name[2:]
-            sym_name = comp.value or 'res'
+            sym_name = self._symbol_name(comp)
             self.lines.append(f'SYMBOL {sym_name} {pc.x} {pc.y} {pc.rotation}')
-            self.lines.append(f'SYMATTR InstName {inst_name}')
-            if comp.value:
-                # Preserve the model name for re-extraction.
-                self.lines.append(f'SYMATTR SpiceModel {comp.value}')
+            self._write_attributes(comp)
 
             # Emit one FLAG per pin at the EXACT offset reported by
             # AsyParser.get_terminal_offsets(<sym>, <rotation>). asc_parser
@@ -1791,6 +1818,14 @@ class AscGenerator:
         self._write_attributes(comp)
 
     def _write_attributes(self, comp: Component):
+        if comp.comp_type == ComponentType.SUBCIRCUIT:
+            name = comp.name[2:] if comp.name.startswith('X§') else comp.name
+            self.lines.append(f'SYMATTR InstName {name}')
+            # A library symbol's SpiceModel names the file of its model. Over
+            # it, the subcircuit's name would be read as that file.
+            if comp.value and not self._symbol_attr(comp, 'SpiceModel'):
+                self.lines.append(f'SYMATTR SpiceModel {comp.value}')
+            return
         drawn = getattr(self, '_local_symbols', {}).get(id(comp))
         self.lines.append(f'SYMATTR InstName {comp.name}')
         if comp.comp_type == ComponentType.OPAMP:
