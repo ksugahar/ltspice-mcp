@@ -308,16 +308,19 @@ class TestCatalogueDelivery:
 
     def test_no_console_script_survives_the_removed_command_line(self):
         """The `spice-mcp` command line was removed at 0.6.0; the package
-        publishes exactly one console script, and `ltspice_mcp.cli` is gone.
-        A reintroduced module or entry point fails here."""
+        publishes the server's one console script plus this fork's
+        `ltspice-convert`, which belongs to the know-how package, and
+        `ltspice_mcp.cli` is gone. A reintroduced module or entry point fails
+        here."""
         from importlib.metadata import distribution
 
         scripts = {
-            entry.name
+            entry.name: entry.value
             for entry in distribution("ltspice-mcp").entry_points
             if entry.group == "console_scripts"
         }
-        assert scripts == {"ltspice-mcp"}
+        assert set(scripts) == {"ltspice-mcp", "ltspice-convert"}
+        assert scripts["ltspice-convert"] == "ltspice_knowhow.cli:main"
         with pytest.raises(ModuleNotFoundError):
             importlib.import_module("ltspice_mcp.cli")
 
