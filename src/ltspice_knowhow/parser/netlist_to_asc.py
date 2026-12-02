@@ -1270,11 +1270,12 @@ class AscGenerator:
 
         placed = layouter.placed_components
         node_positions = layouter.node_positions
-        local_model_names = self._local_model_names(parser)
+        model_types = self._local_model_types(parser)
+        self._local_symbols: Dict[int, Tuple[str, str]] = {}
         self._raw_directive_component_ids = {
             id(pc.component)
             for pc in placed
-            if self._should_emit_as_raw_directive(pc, local_model_names)
+            if self._should_emit_as_raw_directive(pc, model_types)
         }
 
         # シートサイズの自動計算
@@ -1442,24 +1443,92 @@ class AscGenerator:
         return not offsets or len(offsets) < len(pins)
 
     @staticmethod
-    def _local_model_names(parser: NetlistParser) -> Set[str]:
-        names: Set[str] = set()
-        for directive in parser.directives:
-            match = re.match(r"\s*\.model\s+(\S+)", directive.text, re.IGNORECASE)
-            if match:
-                names.add(match.group(1).lower())
-        return names
+    def _local_model_types(parser: NetlistParser) -> Dict[str, str]:
+        """Each local ``.model`` name with its type, both in lower case.
 
-    @staticmethod
-    def _component_model_name(comp: Component) -> str:
-        if not comp.value:
-            return ''
-        return comp.value.split()[0].lower()
+        VDMOS takes its polarity from the ``pchan`` flag, so a p-channel one is
+        given as ``vdmos_p``. An ``ako:`` model names another model where the
+        type stands, so its type names no symbol.
+        """
+        types: Dict[str, str] = {}
+        for directive in parser.directives:
+            match = re.match(
+                r"\s*\.model\s+([^\s(]+)\s*\(?\s*([^\s()]*)(.*)",
+                directive.text, re.IGNORECASE | re.DOTALL,
+            )
+            if not match:
+                continue
+            kind = match.group(2).lower()
+            if kind == 'vdmos' and re.search(r'\bpchan\b', match.group(3), re.IGNORECASE):
+                kind = 'vdmos_p'
+            types[match.group(1).lower()] = kind
+        return types
+
+    # Symbol that stands for a device with a local model, by model type. Each
+    # has the pins of the generic symbol the layout placed.
+    _LOCAL_MODEL_SYMBOLS = {
+        ComponentType.DIODE: {'d': 'diode'},
+        ComponentType.BJT: {'npn': 'npn', 'pnp': 'pnp'},
+        ComponentType.JFET: {'njf': 'njf', 'pjf': 'pjf'},
+        ComponentType.MOSFET: {
+            'nmos': 'nmos', 'pmos': 'pmos', 'vdmos': 'nmos', 'vdmos_p': 'pmos',
+        },
+    }
+    _DIODE_SYMBOLS = {'diode', 'schottky', 'zener'}
+    # LTspice writes these models itself beside such a symbol.
+    _BUILT_IN_MODELS = {'d', 'npn', 'pnp', 'nmos', 'pmos', 'njf', 'pjf'}
+
+    def _local_model_symbol(
+        self, comp: Component, model_types: Dict[str, str]
+    ) -> Optional[Tuple[str, str]]:
+        """``(symbol, value)`` drawing ``comp`` without losing anything.
+
+        None when no symbol says what the line says: LTspice ties the body of
+        its three-pin MOSFET to the source and the substrate of its three-pin
+        BJT to ground, so a line that connects either elsewhere stays text.
+
+        Beside such a symbol LTspice also loads its library of parts, and it
+        refuses to run when a local model has a part's name. Every part in the
+        library has a digit in its name (2565 of 2565 in LTspice 26.1.1), so a
+        model whose name has one stays text, on every machine alike.
+        """
+        if ';' in comp.raw_line:
+            return None
+        parts = comp.raw_line.split()
+        first = 3 if comp.comp_type == ComponentType.DIODE else 4
+        model_at = next(
+            (i for i in (first, first + 1)
+             if i < len(parts) and parts[i].lower() in model_types),
+            None,
+        )
+        if model_at is None:
+            return None
+        model_name = parts[model_at].lower()
+        if model_name in self._BUILT_IN_MODELS or re.search(r'\d', model_name):
+            return None
+        kind = model_types[model_name]
+        extra = parts[first:model_at]
+        if comp.comp_type == ComponentType.MOSFET:
+            # LTspice writes the source as the body; a VDMOS may leave it out.
+            kept = extra == [parts[3]] or (not extra and kind.startswith('vdmos'))
+        elif comp.comp_type == ComponentType.BJT:
+            kept = extra in ([], ['0'])
+        else:
+            kept = not extra
+        symbol = self._LOCAL_MODEL_SYMBOLS[comp.comp_type].get(kind)
+        if not kept or symbol is None:
+            return None
+        hint = comp.symbol_hint.lower()
+        if hint and hint != symbol:
+            if comp.comp_type != ComponentType.DIODE or hint not in self._DIODE_SYMBOLS:
+                return None
+            symbol = hint
+        return symbol, ' '.join(parts[model_at:])
 
     def _should_emit_as_raw_directive(
         self,
         pc: PlacedComponent,
-        local_model_names: Set[str],
+        model_types: Dict[str, str],
     ) -> bool:
         comp = pc.component
         if self._should_emit_subckt_as_raw_directive(pc):
@@ -1473,8 +1542,13 @@ class AscGenerator:
             ComponentType.DIODE,
         }:
             return False
-        model_name = self._component_model_name(comp)
-        return bool(model_name and model_name in local_model_names)
+        if not {t.lower() for t in comp.raw_line.split()[3:]} & model_types.keys():
+            return False
+        drawn = self._local_model_symbol(comp, model_types)
+        if drawn is None:
+            return True
+        self._local_symbols[id(comp)] = drawn
+        return False
 
     def _is_raw_directive_component(self, comp: Component) -> bool:
         return id(comp) in getattr(self, '_raw_directive_component_ids', set())
@@ -1610,6 +1684,10 @@ class AscGenerator:
                 else:
                     sym_name = 'bi'
 
+        drawn = getattr(self, '_local_symbols', {}).get(id(comp))
+        if drawn is not None:
+            sym_name = drawn[0]
+
         self.lines.append(f'SYMBOL {sym_name} {pc.x} {pc.y} {pc.rotation}')
 
         # WINDOW設定
@@ -1626,6 +1704,8 @@ class AscGenerator:
                 val_lower = comp.value.lower()
                 if val_lower not in self.OPAMP_SYMBOL_MAP:
                     self.lines.append(f'SYMATTR SpiceModel {comp.value}')
+        elif drawn is not None:
+            self.lines.append(f'SYMATTR Value {drawn[1]}')
         elif comp.value:
             value, value2 = self._split_value_ac(comp)
             if value:
