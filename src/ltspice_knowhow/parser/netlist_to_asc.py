@@ -517,6 +517,7 @@ class PlacedComponent:
 
 # アンカーポイントオフセット（シンボル座標→端子座標）
 # asc_parser.py の正規テーブルを使用（.asy実測値ベース）
+from . import sheet_layout
 from .asc_parser import TERMINAL_OFFSETS as _ASC_OFFSETS
 from .asc_parser import TERMINAL_OFFSETS_3 as _ASC_OFFSETS_3
 from .asc_parser import TERMINAL_OFFSETS_4 as _ASC_OFFSETS_4
@@ -1278,6 +1279,10 @@ class AscGenerator:
             if self._should_emit_as_raw_directive(pc, model_types)
         }
 
+        drawn_sheet = self._readable_sheet(placed, parser)
+        if drawn_sheet is not None:
+            return drawn_sheet
+
         # シートサイズの自動計算
         if sheet_width == 0 or sheet_height == 0:
             sw, sh = self._calc_sheet_size(placed, node_positions)
@@ -1442,6 +1447,84 @@ class AscGenerator:
         offsets = self._subckt_terminal_offsets(comp, pc.rotation)
         return not offsets or len(offsets) < len(pins)
 
+    # Parts a sheet may have and still be drawn by sheet_layout.
+    READABLE_LIMIT = 40
+
+    def _sheet_part(self, pc: PlacedComponent) -> Optional[sheet_layout.Part]:
+        """``pc`` for the sheet layout, or None when its symbol is not known there."""
+        comp = pc.component
+        name = self._symbol_name(comp).replace('\\', '/').split('/')[-1].lower()
+        if name.startswith('universalopamp'):
+            name = 'universalopamp2'
+        elif name.startswith(('lt1001', 'lt1028')):
+            name = 'lt1001'
+        shape = sheet_layout.SHAPES.get(name)
+        if shape is None or comp.comp_type == ComponentType.SUBCIRCUIT:
+            return None
+        if comp.comp_type in (ComponentType.BJT, ComponentType.MOSFET, ComponentType.JFET):
+            nodes = (comp.node_pos, comp.node_ctrl, comp.node_neg)
+        else:
+            nodes = tuple(n for n in (comp.node_pos, comp.node_neg, comp.node_ctrl,
+                                      comp.node_ctrl2, comp.node_out) if n)
+        if len(nodes) != len(shape.pins):
+            return None
+        drawn = self._local_symbols.get(id(comp))
+        value = drawn[1] if drawn is not None else comp.value
+        if comp.comp_type == ComponentType.OPAMP:
+            value = ''
+        return sheet_layout.Part(
+            shape=shape,
+            nodes=tuple('0' if n == '0' or n.lower() == 'gnd' else n for n in nodes),
+            name=comp.name,
+            value=value,
+            source=comp.comp_type in (ComponentType.VOLTAGE, ComponentType.CURRENT),
+        )
+
+    def _readable_sheet(self, placed: List[PlacedComponent],
+                        parser: NetlistParser) -> Optional[str]:
+        """The sheet with its parts wired, or None when it cannot be drawn so."""
+        # An A device is text whose nodes need flags of their own.
+        if any(d.text[:1].upper() == 'A' and len(d.text.split()) >= 10
+               for d in parser.directives):
+            return None
+        drawn = [pc for pc in placed if not self._is_raw_directive_component(pc.component)]
+        if not drawn or len(drawn) > self.READABLE_LIMIT:
+            return None
+        parts = []
+        for pc in drawn:
+            part = self._sheet_part(pc)
+            if part is None:
+                return None
+            parts.append(part)
+        # LTspice reads node names without case; one net cannot have two labels.
+        names = {n for part in parts for n in part.nodes}
+        if len({n.lower() for n in names}) != len(names):
+            return None
+        sheet = sheet_layout.draw_sheet(parts)
+        if sheet is None:
+            return None
+
+        lines = [f'WIRE {a} {b} {c} {d}' for a, b, c, d in sheet.wires]
+        lines += [f'FLAG {x} {y} {name}' for x, y, name in sheet.flags]
+        for pc, at in zip(drawn, sheet.parts):
+            lines.append(f'SYMBOL {self._symbol_name(pc.component)} {at.x} {at.y} {at.turn}')
+            lines += at.windows
+            self.lines = []
+            self._write_attributes(pc.component)
+            lines += self.lines
+        left, _top, right, bottom = sheet.bounds
+        texts = [pc.component.raw_line for pc in placed
+                 if self._is_raw_directive_component(pc.component)]
+        texts += [d.text for d in parser.directives
+                  if d.text and (d.text[0] == '.' or d.text[0].upper() in 'KAJ')]
+        y = snap(bottom + 64)
+        for text in texts:
+            lines.append(f'TEXT {snap(left)} {y} Left 2 !{text}')
+            y += 32 * (text.count('\\n') + 1)
+        width = max(880, snap(right + 100))
+        height = max(680, snap(y + 100))
+        return '\n'.join(['Version 4', f'SHEET 1 {width} {height}', *lines])
+
     @staticmethod
     def _local_model_types(parser: NetlistParser) -> Dict[str, str]:
         """Each local ``.model`` name with its type, both in lower case.
@@ -1573,6 +1656,50 @@ class AscGenerator:
         'lt1028a':          'Opamps\\\\LT1028A',
     }
 
+    def _symbol_name(self, comp: Component) -> str:
+        """The LTspice symbol ``comp`` is drawn with."""
+        sym_name = self.SYMBOL_MAP.get(comp.comp_type, 'res')
+
+        # `* @sym=<kind>` hint takes priority for any class — restores
+        # variants like ind2, schottky, polcap, pnp, npn3, etc.
+        if comp.symbol_hint:
+            sym_name = comp.symbol_hint
+
+        # PNP/PMOS/PJF 判定: モデル名に "pnp"/"pmos"/"pjf" が含まれるか、
+        # または名前のプレフィックスから推定
+        # NOTE: when symbol_hint is set, trust it and skip the model-name
+        # heuristic (which is lossy by definition).
+        if comp.comp_type == ComponentType.BJT and not comp.symbol_hint:
+            val_lower = (comp.value or '').lower()
+            if 'pnp' in val_lower or comp.name.upper().startswith('QP'):
+                sym_name = 'pnp'
+        elif comp.comp_type == ComponentType.MOSFET and not comp.symbol_hint:
+            val_lower = (comp.value or '').lower()
+            if 'pmos' in val_lower or 'pch' in val_lower:
+                sym_name = 'pmos'
+        elif comp.comp_type == ComponentType.JFET and not comp.symbol_hint:
+            val_lower = (comp.value or '').lower()
+            if 'pjf' in val_lower:
+                sym_name = 'pjf'
+        elif comp.comp_type == ComponentType.OPAMP and not comp.symbol_hint:
+            val_lower = (comp.value or '').lower()
+            sym_name = self.OPAMP_SYMBOL_MAP.get(
+                val_lower, 'Opamps\\\\UniversalOpamp2')
+        elif (comp.comp_type in (ComponentType.VCVS, ComponentType.VCCS)
+                and not comp.symbol_hint):
+            # E/G without control terminals → use bv/bi (2-pin behavioral)
+            # to avoid floating nc_ pins on the 4-pin g/e symbol
+            if not comp.node_ctrl:
+                if comp.comp_type == ComponentType.VCVS:
+                    sym_name = 'bv'
+                else:
+                    sym_name = 'bi'
+
+        drawn = getattr(self, '_local_symbols', {}).get(id(comp))
+        if drawn is not None:
+            return drawn[0]
+        return sym_name
+
     def _write_symbol(self, pc: PlacedComponent):
         """コンポーネントシンボルを書き出す"""
         comp = pc.component
@@ -1649,44 +1776,8 @@ class AscGenerator:
                         self.lines.append(f'FLAG {fx} {fy} {flag_name}')
             return
 
-        # `* @sym=<kind>` hint takes priority for any class — restores
-        # variants like ind2, schottky, polcap, pnp, npn3, etc.
-        if comp.symbol_hint:
-            sym_name = comp.symbol_hint
-
-        # PNP/PMOS/PJF 判定: モデル名に "pnp"/"pmos"/"pjf" が含まれるか、
-        # または名前のプレフィックスから推定
-        # NOTE: when symbol_hint is set, trust it and skip the model-name
-        # heuristic (which is lossy by definition).
-        if comp.comp_type == ComponentType.BJT and not comp.symbol_hint:
-            val_lower = (comp.value or '').lower()
-            if 'pnp' in val_lower or comp.name.upper().startswith('QP'):
-                sym_name = 'pnp'
-        elif comp.comp_type == ComponentType.MOSFET and not comp.symbol_hint:
-            val_lower = (comp.value or '').lower()
-            if 'pmos' in val_lower or 'pch' in val_lower:
-                sym_name = 'pmos'
-        elif comp.comp_type == ComponentType.JFET and not comp.symbol_hint:
-            val_lower = (comp.value or '').lower()
-            if 'pjf' in val_lower:
-                sym_name = 'pjf'
-        elif comp.comp_type == ComponentType.OPAMP and not comp.symbol_hint:
-            val_lower = (comp.value or '').lower()
-            sym_name = self.OPAMP_SYMBOL_MAP.get(
-                val_lower, 'Opamps\\\\UniversalOpamp2')
-        elif (comp.comp_type in (ComponentType.VCVS, ComponentType.VCCS)
-                and not comp.symbol_hint):
-            # E/G without control terminals → use bv/bi (2-pin behavioral)
-            # to avoid floating nc_ pins on the 4-pin g/e symbol
-            if not comp.node_ctrl:
-                if comp.comp_type == ComponentType.VCVS:
-                    sym_name = 'bv'
-                else:
-                    sym_name = 'bi'
-
+        sym_name = self._symbol_name(comp)
         drawn = getattr(self, '_local_symbols', {}).get(id(comp))
-        if drawn is not None:
-            sym_name = drawn[0]
 
         self.lines.append(f'SYMBOL {sym_name} {pc.x} {pc.y} {pc.rotation}')
 
@@ -1697,6 +1788,10 @@ class AscGenerator:
                 for wl in win_lines:
                     self.lines.append(wl)
 
+        self._write_attributes(comp)
+
+    def _write_attributes(self, comp: Component):
+        drawn = getattr(self, '_local_symbols', {}).get(id(comp))
         self.lines.append(f'SYMATTR InstName {comp.name}')
         if comp.comp_type == ComponentType.OPAMP:
             # Write SpiceModel for opamp/subcircuit so re-extraction preserves model name

@@ -1,0 +1,1 @@
+`netlist_to_asc` now places the parts apart, wires them, and sets each name, value and net label clear of everything else, with one label on each net. A sheet of more than 40 parts, or with a part the layout does not know, is drawn as before: net labels on every pin.
