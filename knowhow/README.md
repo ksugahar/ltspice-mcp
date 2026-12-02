@@ -32,6 +32,13 @@ ltspice-convert --check --strict circuit.asc
 In an MCP client, call `knowhow` with `op="list"` first; it gives each op's
 signature and summary. Then call the op with its keyword arguments in `args`.
 
+The tool serves the library under the server's own rules. A path argument
+(`raw_file`, `raw_dir`, `asy_search_dirs`, ...) is resolved like every other
+tool's path, so `[security] allowed_paths` holds. The tool writes no files
+(`save_dir` is refused; the report is in the reply), starts no LTspice from a
+published op, and does not serve `schemdraw_to_netlist`, which executes the
+script as Python; call that from Python or `ltspice-convert` instead.
+
 MATLAB:
 
 ```matlab
@@ -50,6 +57,10 @@ ignores. When it contains a `circuit` package with `circuit/tools.py`, the
 `circuit_*` functions there become extra `knowhow` ops on that machine, listed
 with `source: "internal"`. `LTSPICE_KNOWHOW_INTERNAL_DIR` points at another folder;
 an empty value turns this off. Nothing in the published code needs the folder.
+Private ops may run LTspice. The `op="list"` reply says whether a folder is
+configured and, when it gave no ops, the kind of failure; the folder path and
+the exception text go to the server log only. A folder that loaded stays
+loaded for the life of the process; a failed load is retried on the next call.
 
 ## Licence
 

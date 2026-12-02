@@ -1317,6 +1317,7 @@ ALWAYS_PRESENT: dict[str, dict[str, Kept]] = {
             data=True,
         ),
         "ops": Kept("op='list': how many ops the private folder gave; 0 is the news."),
+        "configured": Kept("op='list': false says this machine has no private folder."),
     },
 }
 

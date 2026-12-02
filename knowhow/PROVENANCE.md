@@ -139,7 +139,7 @@ bundled examples or vendor examples was left out.
 | `circuit/ltspice_dialect.py` | `src/ltspice_knowhow/ltspice_dialect.py` |
 | `circuit/simulator_principles.py`, `circuit/static_theory.py` | `src/ltspice_knowhow/simulator_theory.py` |
 | `circuit/image_symbolic.py` (symbolic analysis only) | `src/ltspice_knowhow/symbolic.py` |
-| `circuit/static_ltspice.py`, `circuit/static_schemdraw.py` | `docs/ltspice_format_guide.md`, `docs/schemdraw_guide.md` |
+| `circuit/static_ltspice.py`, `circuit/static_schemdraw.py` | `src/ltspice_knowhow/guides/ltspice_format_guide.md`, `src/ltspice_knowhow/guides/schemdraw_guide.md` |
 | `circuit/__init__.py`, `circuit/stdio_server.py`, `circuit/case_dispatch.py` (the MCP layer) | `src/ltspice_mcp/tools/knowhow.py` and `src/ltspice_knowhow/ops.py` (rewritten: one `knowhow` tool of the server, called by op; wrappers for conversion, lint, topology and theory) |
 
 Changes on the way:

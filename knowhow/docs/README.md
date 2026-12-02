@@ -79,7 +79,7 @@ Conversion graph:
    LTspice .asc  <---->  SPICE .cir  <---->  schemdraw Python script
 ```
 
-See [CONVERSION_GATES.md](CONVERSION_GATES.md) for the public conversion-gate methodology.
+See [CONVERSION_GATES.md](../../src/ltspice_knowhow/guides/CONVERSION_GATES.md) for the public conversion-gate methodology.
 
 Works without LTspice (pure-Python), but **uses LTspice's own
 `-netlist` automatically when LTspice.exe is installed** — that is the
@@ -309,7 +309,7 @@ looks like this:
 5. **Reopen in LTspice** to visually inspect and run the simulation.
    The regenerated schematic looks like one a human would have drawn
    — `.asc → .cir → .asc` count match is 100 % on real-world corpora
-   (see [CONVERSION_GATES.md](CONVERSION_GATES.md)).
+   (see [CONVERSION_GATES.md](../../src/ltspice_knowhow/guides/CONVERSION_GATES.md)).
 
 ### Same loop without MCP (just the CLI)
 
@@ -410,7 +410,7 @@ parser warning.
 `ltspice_knowhow` checks more than component counts. The public regression lane verifies
 node-rename-invariant topology, grounded-pin placement, subcircuit retention,
 controlled and behavioral sources, generated script execution, CLI error
-behavior, and measure-log schemas. See [CONVERSION_GATES.md](CONVERSION_GATES.md) for the
+behavior, and measure-log schemas. See [CONVERSION_GATES.md](../../src/ltspice_knowhow/guides/CONVERSION_GATES.md) for the
 reproducible public methodology.
 
 ### Third-party symbol libraries
@@ -453,7 +453,7 @@ redistribute the results.
 |-------|-------|-------------|
 | Converter source code | © 2026 Kengo Sugahara | **MIT** |
 | Test fixtures in `lab/tests/fixtures/` | © 2026 Kengo Sugahara | **MIT** |
-| API reference in `knowhow/docs/pyltspice_api.md` | reformat of public PyLTSpice/spicelib API | fair-use technical citation |
+| API reference in `src/ltspice_knowhow/guides/pyltspice_api.md` | reformat of public PyLTSpice/spicelib API | fair-use technical citation |
 | LTspice itself | © Analog Devices, Inc. | not redistributed (install separately) |
 | LTspice bundled example circuits | © Analog Devices, Inc. | **excluded** |
 | Textbook circuits / problem sets used during development | © respective publishers | **excluded** |

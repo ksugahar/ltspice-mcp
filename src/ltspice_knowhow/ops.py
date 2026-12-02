@@ -22,7 +22,7 @@ from . import (
     operation_reading,
     operation_waveforms,
 )
-from .conversion import asc_to_netlist, netlist_to_asc, schemdraw_to_netlist
+from .conversion import asc_to_netlist, netlist_to_asc
 from .conversion import netlist_to_schemdraw
 from .measure import summarize_measure_log, summarize_stepped_measure_log
 from .patentability import patentability_search_plan
@@ -66,28 +66,18 @@ def circuit_netlist_to_asc(netlist: str, asy_search_dirs: list[str] | None = Non
     return netlist_to_asc(netlist, asy_search_dirs=asy_search_dirs)
 
 
-def circuit_asc_to_netlist(
-    asc_text: str,
-    use_ltspice: bool = False,
-    asy_search_dirs: list[str] | None = None,
-) -> str:
-    """Extract a SPICE netlist from LTspice .asc text.
+def circuit_asc_to_netlist(asc_text: str, asy_search_dirs: list[str] | None = None) -> str:
+    """Extract a SPICE netlist from LTspice .asc text with the pure-Python extractor.
 
-    ``use_ltspice=False`` (default) uses the pure-Python extractor, which is
-    deterministic. ``True`` asks an installed LTspice for its own netlist and
-    falls back to Python when LTspice is missing.
+    The op starts no LTspice; the library's ``asc_to_netlist(use_ltspice=True)``
+    asks an installed LTspice instead.
     """
-    return asc_to_netlist(asc_text, use_ltspice=bool(use_ltspice), asy_search_dirs=asy_search_dirs)
+    return asc_to_netlist(asc_text, use_ltspice=False, asy_search_dirs=asy_search_dirs)
 
 
 def circuit_netlist_to_schemdraw(netlist: str, name: str = "circuit") -> str:
     """Convert a SPICE netlist to a Schemdraw Python script."""
     return netlist_to_schemdraw(netlist, name)
-
-
-def circuit_schemdraw_to_netlist(script: str, title: str = "circuit") -> str:
-    """Convert a Schemdraw Python script back to a SPICE netlist."""
-    return schemdraw_to_netlist(script, title)
 
 
 def circuit_check_circuit(text: str, fmt: str = "cir", asy_search_dirs: list[str] | None = None) -> dict[str, Any]:
@@ -168,7 +158,7 @@ def circuit_mna_micro_demo(case: str = "all") -> dict[str, Any]:
 
 
 def _docs_dir() -> Path:
-    return Path(__file__).resolve().parents[2] / "knowhow" / "docs"
+    return Path(__file__).resolve().parent / "guides"
 
 
 def circuit_guide(topic: str = "") -> str:
@@ -178,7 +168,7 @@ def circuit_guide(topic: str = "") -> str:
         return "Topics: " + ", ".join(sorted(_GUIDES))
     path = _docs_dir() / _GUIDES[key]
     if not path.is_file():
-        return f"Guide {key!r} is not installed; it ships in knowhow/docs of the source tree."
+        return f"Guide {key!r} is missing from this installation."
     return path.read_text(encoding="utf-8")
 
 

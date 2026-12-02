@@ -14,6 +14,8 @@ on:
       - "knowhow/**"
       - "src/ltspice_knowhow/**"
       - "src/ltspice_mcp/tools/knowhow.py"
+      - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/knowhow.yml"
   pull_request:
     branches: [master]
@@ -21,6 +23,8 @@ on:
       - "knowhow/**"
       - "src/ltspice_knowhow/**"
       - "src/ltspice_mcp/tools/knowhow.py"
+      - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/knowhow.yml"
   workflow_dispatch:
 
@@ -55,6 +59,17 @@ jobs:
           uv sync --extra schemdraw
       - name: Run knowhow tests
         run: uv run pytest knowhow/tests -q
+      # The tests above import from the checkout. This step installs the built
+      # wheel alone, so a file the package reads but the wheel leaves out (the
+      # guides) fails here.
+      - name: Smoke-test the installed wheel
+        shell: bash
+        run: |
+          uv build --wheel --out-dir dist
+          uv venv --python "${{ matrix.python }}" wheel-venv
+          uv pip install --python wheel-venv dist/*.whl
+          cd dist
+          uv run --no-project --python ../wheel-venv python -I -c "from ltspice_knowhow.ops import circuit_guide; text = circuit_guide('schemdraw'); assert not text.startswith(('Topics:', 'Guide ')), text[:80]; print('guide ok')"
 
   matlab:
     name: MATLAB +ltspice
