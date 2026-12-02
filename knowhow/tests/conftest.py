@@ -11,7 +11,15 @@ absent (see ``test_ltspice_backend.py``).
 """
 from __future__ import annotations
 
+import os
+
 import pytest
+
+# The Schemdraw tests draw figures. Without this, matplotlib picks its Tk
+# backend on Windows, which fails on a Python whose Tcl/Tk is not installed
+# (the CI runner's) and opens windows elsewhere. Set before any test imports
+# matplotlib.
+os.environ["MPLBACKEND"] = "Agg"
 
 # Fixture folders hold generated scripts named like tests; they are data.
 collect_ignore_glob = ["fixtures/*"]
