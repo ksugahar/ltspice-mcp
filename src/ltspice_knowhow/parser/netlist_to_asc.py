@@ -1273,10 +1273,11 @@ class AscGenerator:
         node_positions = layouter.node_positions
         model_types = self._local_model_types(parser)
         self._local_symbols: Dict[int, Tuple[str, str]] = {}
+        self._universal_opamps: Dict[int, Tuple[str, str]] = {}
         self._raw_directive_component_ids = {
             id(pc.component)
             for pc in placed
-            if self._should_emit_as_raw_directive(pc, model_types)
+            if self._should_emit_as_raw_directive(pc, model_types, parser.directives)
         }
 
         drawn_sheet = self._readable_sheet(placed, parser)
@@ -1422,7 +1423,7 @@ class AscGenerator:
         """Look up .asy terminal offsets for a subcircuit symbol, if present."""
         if comp.comp_type != ComponentType.SUBCIRCUIT:
             return None
-        sym_name = comp.value or ''
+        sym_name = self._symbol_name(comp) if comp.value else ''
         pins = self._subckt_pins(comp)
         if not sym_name or not pins:
             return None
@@ -1433,7 +1434,38 @@ class AscGenerator:
             search_dirs=self.asy_search_dirs or None,
         )
 
-    def _should_emit_subckt_as_raw_directive(self, pc: PlacedComponent) -> bool:
+    def _universal_opamp(
+        self, comp: Component, directives: List[SpiceDirective]
+    ) -> Optional[Tuple[str, str]]:
+        """``(symbol, parameters)`` of an X line that calls LTspice's own
+        universal op-amp, whose symbols are not named as their subcircuits.
+
+        None when the sheet would not say what the line says: the model must
+        come from LTspice's file, and the symbol must be there.
+        """
+        from .asc_parser import AsyParser
+        name = self._UNIVERSAL_OPAMPS.get((comp.value or '').lower())
+        line = re.split(r'\s+', comp.raw_line.strip(), maxsplit=7)
+        if (name is None or ';' in comp.raw_line or '"' in comp.raw_line
+                or len(line) < 7 or line[6].lower() != comp.value.lower()
+                or len(self._subckt_pins(comp)) != 5):
+            return None
+        texts = [d.text.strip().lower() for d in directives]
+        own = {f'.{verb} {file}' for verb in ('lib', 'inc', 'include')
+               for file in ('universalopamp.lib', f'{name.lower()}.lib')}
+        if not any(' '.join(t.split()) in own for t in texts):
+            return None
+        # The call must be read from that file and no other.
+        if any(re.search(rf'\.subckt\s+{re.escape(comp.value.lower())}\b', t) for t in texts):
+            return None
+        dirs = self.asy_search_dirs or None
+        if (AsyParser.get_symbol_attr(name, 'SpiceModel', dirs) or '').lower() != comp.value.lower():
+            return None
+        return name, line[7] if len(line) > 7 else ''
+
+    def _should_emit_subckt_as_raw_directive(
+        self, pc: PlacedComponent, directives: List[SpiceDirective]
+    ) -> bool:
         """Prefer lossless raw X-lines when a matching .asy is unavailable.
 
         A generic unknown SYMBOL plus estimated pins can corrupt the X-line by
@@ -1443,16 +1475,26 @@ class AscGenerator:
         comp = pc.component
         if comp.comp_type != ComponentType.SUBCIRCUIT or not comp.raw_line:
             return False
+        found = self._universal_opamp(comp, directives)
+        if found is not None:
+            self._universal_opamps[id(comp)] = found
         pins = self._subckt_pins(comp)
         offsets = self._subckt_terminal_offsets(comp, pc.rotation)
         return not offsets or len(offsets) < len(pins)
+
+    # LTspice's universal op-amps: subcircuit -> symbol.
+    _UNIVERSAL_OPAMPS = {
+        'level1': 'UniversalOpAmp1', 'level2': 'UniversalOpAmp2',
+        'level3a': 'UniversalOpAmp3a', 'level3b': 'UniversalOpAmp3b',
+        'level4': 'UniversalOpAmp4', 'level5': 'UniversalOpAmp5',
+    }
 
     # Parts a sheet may have and still be drawn by sheet_layout.
     READABLE_LIMIT = 80
 
     def _symbol_attr(self, comp: Component, attr: str) -> str:
         from .asc_parser import AsyParser
-        return AsyParser.get_symbol_attr(comp.value, attr, self.asy_search_dirs or None)
+        return AsyParser.get_symbol_attr(self._symbol_name(comp), attr, self.asy_search_dirs or None)
 
     def _subckt_shape(self, comp: Component) -> Optional[sheet_layout.Shape]:
         """The library symbol of an X part, as the sheet layout places it."""
@@ -1466,7 +1508,7 @@ class AscGenerator:
         box = (min(xs), min(ys), max(xs), max(ys))
         # Pins stand on the body or outside it; the body may reach past them.
         for x0, y0, x1, y1 in AsyParser.get_symbol_rectangles(
-            comp.value, self.asy_search_dirs or None
+            self._symbol_name(comp), self.asy_search_dirs or None
         ):
             box = (min(box[0], x0), min(box[1], y0), max(box[2], x1), max(box[3], y1))
         faces = ''
@@ -1548,9 +1590,16 @@ class AscGenerator:
                  if self._is_raw_directive_component(pc.component)]
         texts += [d.text for d in parser.directives
                   if d.text and (d.text[0] == '.' or d.text[0].upper() in 'KAJ')]
+        # A symbol does not show these parameters.
+        texts = ['!' + text for text in texts]
+        for pc in drawn:
+            found = self._universal_opamps.get(id(pc.component))
+            if found is not None:
+                note = ' '.join([pc.component.name, pc.component.value, found[1]]).strip()
+                texts.insert(0, ';' + note)
         y = snap(bottom + 64)
         for text in texts:
-            lines.append(f'TEXT {snap(left)} {y} Left 2 !{text}')
+            lines.append(f'TEXT {snap(left)} {y} Left 2 {text}')
             y += 32 * (text.count('\\n') + 1)
         width = max(880, snap(right + 100))
         height = max(680, snap(y + 100))
@@ -1643,9 +1692,10 @@ class AscGenerator:
         self,
         pc: PlacedComponent,
         model_types: Dict[str, str],
+        directives: List[SpiceDirective],
     ) -> bool:
         comp = pc.component
-        if self._should_emit_subckt_as_raw_directive(pc):
+        if self._should_emit_subckt_as_raw_directive(pc, directives):
             return True
         if not comp.raw_line:
             return False
@@ -1690,7 +1740,8 @@ class AscGenerator:
     def _symbol_name(self, comp: Component) -> str:
         """The LTspice symbol ``comp`` is drawn with."""
         if comp.comp_type == ComponentType.SUBCIRCUIT:
-            return comp.value or 'res'
+            found = getattr(self, '_universal_opamps', {}).get(id(comp))
+            return found[0] if found is not None else comp.value or 'res'
         sym_name = self.SYMBOL_MAP.get(comp.comp_type, 'res')
 
         # `* @sym=<kind>` hint takes priority for any class — restores
@@ -1821,6 +1872,13 @@ class AscGenerator:
         if comp.comp_type == ComponentType.SUBCIRCUIT:
             name = comp.name[2:] if comp.name.startswith('X§') else comp.name
             self.lines.append(f'SYMATTR InstName {name}')
+            found = getattr(self, '_universal_opamps', {}).get(id(comp))
+            if found is not None:
+                # The symbol's own parameters differ from the subcircuit's, so
+                # every one of its lines is replaced. "" empties a line.
+                for attr, text in (('Value2', found[1]), ('SpiceLine', ''), ('SpiceLine2', '')):
+                    self.lines.append(f'SYMATTR {attr} {text or chr(34) * 2}')
+                return
             # A library symbol's SpiceModel names the file of its model. Over
             # it, the subcircuit's name would be read as that file.
             if comp.value and not self._symbol_attr(comp, 'SpiceModel'):

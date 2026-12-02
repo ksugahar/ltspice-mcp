@@ -1348,6 +1348,19 @@ def process_running(process: psutil.Process | int | None, created: float | None 
 
 
 @pytest.fixture(autouse=True)
+def _no_desktop_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test's plot opens no window on the desktop of whoever runs the suite."""
+    from ltspice_mcp.lib import desktop
+
+    real = desktop.open_in_desktop
+
+    def closed(path: Path, *, spawn: typing.Any = None) -> tuple[bool, str | None]:
+        return (False, None) if spawn is None else real(path, spawn=spawn)
+
+    monkeypatch.setattr(desktop, "open_in_desktop", closed)
+
+
+@pytest.fixture(autouse=True)
 def _close_parser_trees() -> Iterator[None]:
     """Close the parser tree each session keeps, once its test is done.
 

@@ -302,6 +302,8 @@ class _Placer:
         self.turn = [min(p.shape.turns, key=lambda t, i=i: self.own[i][t])
                      for i, p in enumerate(self.parts)]
         at: Dict[Tuple[int, int], int] = {c: i for i, c in enumerate(self.cell)}
+        net_costs = {k: self._net_cost(k) for k in self.nets}
+        part_costs = {k: self._part_cost(k) for k in range(n)}
         steps = min(30000, 1500 * n)
         for step in range(steps):
             heat = 2.5 * (0.004 ** (step / steps))
@@ -320,12 +322,16 @@ class _Placer:
                 nets |= set(self.touching[j])
             ordered = sorted(nets)
             moved = [i] if j is None else [i, j]
-            before = (sum(map(self._net_cost, ordered)) + sum(map(self._part_cost, moved)))
+            before = sum([net_costs[k] for k in ordered]) + sum([part_costs[k] for k in moved])
             self.cell[i], self.turn[i] = cell, turn
             if j is not None:
                 self.cell[j] = old_cell
-            after = (sum(map(self._net_cost, ordered)) + sum(map(self._part_cost, moved)))
+            new_nets = [self._net_cost(k) for k in ordered]
+            new_parts = [self._part_cost(k) for k in moved]
+            after = sum(new_nets) + sum(new_parts)
             if after <= before or rng.random() < math.exp((before - after) / heat):
+                net_costs.update(zip(ordered, new_nets))
+                part_costs.update(zip(moved, new_parts))
                 if cell != old_cell:
                     at.pop(old_cell, None)
                     at[cell] = i
@@ -369,6 +375,7 @@ class _Router:
     """Wires nets one at a time on the grid, keeping clear of what is drawn."""
 
     CROSSING = 12
+    RECROSSING = 60
     BEND = 3
 
     def __init__(self, parts: Sequence[Part], placed: Sequence[Placed]):
@@ -380,6 +387,7 @@ class _Router:
         self.wires: List[Tuple[int, int, int, int]] = []
         self.flags: List[Tuple[int, int, str]] = []
         self.clash = False
+        self.crossing = self.CROSSING
         grounds: List[Tuple[Point, Point]] = []
         for part, at in zip(parts, placed):
             self.bodies.append(_moved(_turned_box(part.shape.box, at.turn), at.x, at.y))
@@ -415,7 +423,8 @@ class _Router:
             self._occupy('0', [(px, py), end])
             triangle = _join([(end[0] - 18 * abs(dy), end[1] - 18 * abs(dx),
                                end[0] + 18 * abs(dy), end[1] + 18 * abs(dx)),
-                              (end[0], end[1], end[0] + 18 * dx, end[1] + 18 * dy)])
+                              (min(end[0], end[0] + 18 * dx), min(end[1], end[1] + 18 * dy),
+                               max(end[0], end[0] + 18 * dx), max(end[1], end[1] + 18 * dy))])
             self.letters.append(triangle)
             self._block(triangle, 4)
         self.segments: Dict[str, Set[Tuple[Point, Point]]] = {}
@@ -461,7 +470,7 @@ class _Router:
                 return None
             if step in ways:
                 return None
-            cost += self.CROSSING
+            cost += self.crossing
         return cost
 
     def _reach(self, net: str, tree: Set[Point], goals: Set[Point]) -> Optional[List[Point]]:
@@ -469,15 +478,23 @@ class _Router:
         best: Dict[Tuple[Point, Point], int] = {}
         back: Dict[Tuple[Point, Point], Tuple[Point, Point]] = {}
         count = 0
+        # The way still to go is at least the distance to the goals' box.
+        left, right = min(g[0] for g in goals), max(g[0] for g in goals)
+        top, bottom = min(g[1] for g in goals), max(g[1] for g in goals)
+
+        def ahead(p: Point) -> int:
+            return (max(left - p[0], 0, p[0] - right) + max(top - p[1], 0, p[1] - bottom)) // GRID
+
         for start in sorted(tree):
             if any(o != net for o in self.used.get(start, {})):
                 continue  # joining at a crossing would join both nets
-            heapq.heappush(heap, (0, count, start, (0, 0)))
+            heapq.heappush(heap, (ahead(start), count, start, (0, 0)))
             best[(start, (0, 0))] = 0
             count += 1
         while heap:
-            cost, _c, point, way = heapq.heappop(heap)
-            if best.get((point, way), cost) < cost:
+            guess, _c, point, way = heapq.heappop(heap)
+            cost = best[(point, way)]
+            if guess > cost + ahead(point):
                 continue
             if point in goals:
                 path = [point]
@@ -508,7 +525,7 @@ class _Router:
                 if total < best.get(key, 1 << 30):
                     best[key] = total
                     back[key] = (point, way)
-                    heapq.heappush(heap, (total, count, to, step))
+                    heapq.heappush(heap, (total + ahead(to), count, to, step))
                     count += 1
         return None
 
@@ -520,26 +537,75 @@ class _Router:
                     + max(p[1] for p in pins) - min(p[1] for p in pins))
 
         groups: Dict[str, List[Set[Point]]] = {}
-        for net in sorted(self.nets, key=lambda n: (span(n), n)):
-            left = [{p} for p in sorted(self.nets[net])]
-            done: List[Set[Point]] = []
-            while left:
-                tree = left.pop(0)
-                while left:
-                    goals = set().union(*left)
-                    path = self._reach(net, tree, goals)
-                    if path is None:
-                        break
-                    self._occupy(net, path)
-                    for a, b in zip(path, path[1:]):
-                        self.segments.setdefault(net, set()).add((min(a, b), max(a, b)))
-                    for group in [g for g in left if path[-1] in g]:
-                        left.remove(group)
-                        tree |= group
-                    tree |= set(path)
-                done.append(tree)
-            groups[net] = done
+        order = sorted(self.nets, key=lambda n: (span(n), n))
+        for net in order:
+            groups[net] = self._wire(net)
         return groups
+
+    def rewire(self, groups: Dict[str, List[Set[Point]]]) -> None:
+        """Take crossings away: a net wired early did not know of the ones
+        wired after it."""
+        self.crossing = self.RECROSSING
+        for _ in range(4):
+            before = self.crossings()
+            for net in reversed(groups):
+                if not any(net in nets and len(nets) > 1 for nets in self.used.values()):
+                    continue
+                self._rewire(net, groups)
+            if self.crossings() in (0, before):
+                break
+
+    def crossings(self) -> int:
+        return sum(1 for nets in self.used.values() if len(nets) > 1)
+
+    def _rewire(self, net: str, groups: Dict[str, List[Set[Point]]]) -> None:
+        """Wire ``net`` again around the others; keep it when it is no worse."""
+        def cost() -> Tuple[int, int, int]:
+            return (len(groups[net]), self.crossings(), len(self.segments.get(net, ())))
+
+        was = cost()
+        kept_used = {p: set(nets[net]) for p, nets in self.used.items() if net in nets}
+        kept_steps = self.segments.pop(net, None)
+        kept_groups = groups[net]
+        self._unwire(net)
+        groups[net] = self._wire(net)
+        if cost() <= was:
+            return
+        self._unwire(net)
+        groups[net] = kept_groups
+        for point, ways in kept_used.items():
+            self.used.setdefault(point, {})[net] = ways
+        if kept_steps is not None:
+            self.segments[net] = kept_steps
+        else:
+            self.segments.pop(net, None)
+
+    def _unwire(self, net: str) -> None:
+        for point in [p for p, nets in self.used.items() if net in nets]:
+            del self.used[point][net]
+            if not self.used[point]:
+                del self.used[point]
+
+    def _wire(self, net: str) -> List[Set[Point]]:
+        """Wire the pins of one net."""
+        left = [{p} for p in sorted(self.nets[net])]
+        done: List[Set[Point]] = []
+        while left:
+            tree = left.pop(0)
+            while left:
+                goals = set().union(*left)
+                path = self._reach(net, tree, goals)
+                if path is None:
+                    break
+                self._occupy(net, path)
+                for a, b in zip(path, path[1:]):
+                    self.segments.setdefault(net, set()).add((min(a, b), max(a, b)))
+                for group in [g for g in left if path[-1] in g]:
+                    left.remove(group)
+                    tree |= group
+                tree |= set(path)
+            done.append(tree)
+        return done
 
     # --- labels -------------------------------------------------------------
 
@@ -684,13 +750,30 @@ def same_nodes(pins: Dict[Point, str], wires: Sequence[Tuple[int, int, int, int]
 # --- the whole sheet --------------------------------------------------------
 
 
-def _attempt(parts: Sequence[Part], seed: int, gap: int) -> Optional[Drawing]:
+@dataclass
+class _Draft:
+    """A sheet whose nets are wired and not yet labelled."""
+
+    placed: List[Placed]
+    router: _Router
+    groups: Dict[str, List[Set[Point]]]
+
+    def score(self) -> Tuple[int, int, int]:
+        return (sum(len(g) - 1 for g in self.groups.values()), self.router.crossings(),
+                sum(map(len, self.router.segments.values())))
+
+
+def _draft(parts: Sequence[Part], seed: int, gap: int) -> Optional[_Draft]:
     cells, turns = _Placer(parts, seed).place()
     placed = _coordinates(parts, cells, turns, gap)
     router = _Router(parts, placed)
     if router.clash:
         return None
-    groups = router.route()
+    return _Draft(placed, router, router.route())
+
+
+def _finish(parts: Sequence[Part], draft: _Draft) -> Optional[Drawing]:
+    placed, router, groups = draft.placed, draft.router, draft.groups
     labelled = 0
     for net in sorted(groups, key=lambda n: (len(groups[n]) == 1, n)):
         for group in groups[net]:
@@ -720,10 +803,33 @@ def draw_sheet(parts: Sequence[Part]) -> Optional[Drawing]:
 def _draw(parts: Tuple[Part, ...]) -> Optional[Drawing]:
     best: Optional[Drawing] = None
     best_score = 0.0
-    for seed in range(8 if len(parts) <= 14 else 4 if len(parts) <= 40 else 2):
+    drafts: List[_Draft] = []
+    for seed in range(8 if len(parts) <= 14 else 6 if len(parts) <= 40 else 2):
         if seed >= 3 and best is not None and not best.labelled and not best.crossings:
             break
-        drawing = _attempt(parts, seed, gap=48 + 16 * (seed % 3))
+        draft = _draft(parts, seed, gap=48 + 16 * (seed % 3))
+        if draft is None:
+            continue
+        if draft.router.crossings():
+            drafts.append(draft)
+            continue
+        drawing = _finish(parts, draft)
+        if drawing is None:
+            continue
+        length = sum(abs(w[0] - w[2]) + abs(w[1] - w[3]) for w in drawing.wires)
+        score = 1e6 * drawing.labelled + 1500 * drawing.crossings + length
+        if best is None or score < best_score:
+            best, best_score = drawing, score
+    if best is not None and not best.labelled:
+        return best
+    # Every drawing crossed itself: better the most promising ones.
+    drafts.sort(key=_Draft.score)
+    for rank, draft in enumerate(drafts):
+        # Rewiring a sheet of many parts takes seconds.
+        if rank >= (2 if len(parts) <= 14 or len(parts) > 40 else 1) and best is not None:
+            break
+        draft.router.rewire(draft.groups)
+        drawing = _finish(parts, draft)
         if drawing is None:
             continue
         length = sum(abs(w[0] - w[2]) + abs(w[1] - w[3]) for w in drawing.wires)
