@@ -1272,7 +1272,9 @@ can stop its job: a cancelled wait leaves the job running.
 The lean row flattens `value` to its scalar leaves and keeps any `artifact`
 handle, both in `analyze_results` and in a `run_experiments` receipt. A
 `waveform` value is kept whole, less the run identity its row already
-carries, and so is a `plot` value's scalar leaves.
+carries, and so is a `plot` value's scalar leaves. A `resonance` row also
+keeps its `peaks` list, and an `ac_structure` row its `corners` list, since
+those lists are the answer.
 
 Receipt failure rows with the same `code` and message (numbers in the message
 ignored) are merged into one row. That row is the merged failure whose

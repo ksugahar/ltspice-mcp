@@ -2169,6 +2169,61 @@ async def test_the_bias_point_survives_the_default_answer_channel(
     assert value["device_op_points"]["@m.x1.m1[gm]"] == pytest.approx(3.1e-3)
 
 
+def _resonant_ac_raw(work_dir: Path, f0: float = 1000.0, q: float = 10.0) -> Path:
+    """A second-order low-pass AC raw whose one peak is at ``f0`` with ``q``."""
+    raw = work_dir / "resonant_ac.raw"
+    points = []
+    for index in range(1201):
+        f = 10.0 ** (1 + 4 * index / 1200)
+        s = 1j * f / f0
+        h = 1 / (s * s + s / q + 1)
+        points.append(f"{index}\t{f:.16e},0.0\n\t{h.real:.16e},{h.imag:.16e}\n")
+    raw.write_text(
+        "Title: * resonant\nDate: Thu Jul 10 12:00:00 2026\n"
+        "Plotname: AC Analysis\nFlags: complex\nNo. Variables: 2\n"
+        f"No. Points: {len(points)}\nOffset: 0.0000000000000000e+00\n"
+        "Command: Linear Technology Corporation LTspice\nVariables:\n"
+        "\t0\tfrequency\tfrequency\n\t1\tV(out)\tvoltage\n"
+        "Values:\n" + "".join(points),
+        encoding="utf-8",
+    )
+    return raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["values", "per_run"])
+async def test_listed_answers_survive_the_default_row(
+    surface: str, state_no_sim: SessionState, work_dir: Path
+):
+    """The peaks of a resonance and the corners of an ac_structure ARE the
+    answer, and both are lists: a row cut to its scalar leaves said one peak
+    was found and gave neither its frequency nor its Q."""
+    raw = _resonant_ac_raw(work_dir)
+    recipes = [
+        {"key": "peak", "metric": "resonance", "signal": "V(out)"},
+        {"key": "shape", "metric": "ac_structure", "signal": "V(out)"},
+    ]
+    include: dict[str, Any] = {"per_run": {"limit": 10}} if surface == "per_run" else {}
+
+    data = await _analyze(state_no_sim, raw, recipes, include=include)
+
+    def value(key: str) -> dict[str, Any]:
+        entry = data["results"][key]
+        rows = entry["per_run"]["items"] if surface == "per_run" else entry["values"]
+        return rows[0]["value"]
+
+    (peak,) = value("peak")["peaks"]
+    assert peak["frequency_hz"] == pytest.approx(1000.0, rel=0.01)
+    assert peak["q_factor"] == pytest.approx(10.0, rel=0.02)
+    assert value("peak")["num_peaks_detected"] == 1
+    (corner,) = value("shape")["corners"]
+    assert corner["kind"] == "complex_pair"
+    assert corner["q"] == pytest.approx(10.0, rel=0.02)
+    # What the reply says elsewhere is not repeated in the row.
+    assert "warnings" not in value("peak")
+    assert "observations" not in value("shape")
+
+
 def _bare_device_op_raw(work_dir: Path) -> Path:
     """An .op raw proving a MOSFET is in the circuit and carrying no params for
     it — a deck run without ``.options logopinfo`` / without ``.save``."""

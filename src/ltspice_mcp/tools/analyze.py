@@ -2339,6 +2339,18 @@ def _whole(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
+def _leaves_and(name: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """The scalar leaves with the list ``name``, for a metric whose answer is
+    that list. The value's other lists (warnings, observations) stay out: the
+    reply states them on the recipe's entry."""
+
+    def lean(value: dict[str, Any]) -> dict[str, Any]:
+        kept = {name: value[name]} if name in value else {}
+        return {**_scalar_leaves(value), **kept}
+
+    return lean
+
+
 def _without_row_identity(value: dict[str, Any]) -> dict[str, Any]:
     """A waveform or plot value without the run identity it carries.
 
@@ -2359,12 +2371,16 @@ def _without_row_identity(value: dict[str, Any]) -> dict[str, Any]:
 # bookkeeping and drops every number: a bias-point read that answers "complete"
 # and carries nothing. Derived from _KEYED_EXTRACTORS rather than listed, so a
 # new keyed metric cannot be added without this rule following it. A
-# measurements value sheds the stats block its 'measured' map restates.
+# measurements value sheds the stats block its 'measured' map restates. A
+# resonance's answer is its list of peaks, and an ac_structure's its list of
+# corners; both lists are short, so the row carries them.
 _LEAN_VALUES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "waveform": _without_row_identity,
     "plot": lambda value: _scalar_leaves(_without_row_identity(value)),
     **dict.fromkeys(_KEYED_EXTRACTORS, _whole),
     "measurements": _measurements_lean,
+    "resonance": _leaves_and("peaks"),
+    "ac_structure": _leaves_and("corners"),
 }
 
 
