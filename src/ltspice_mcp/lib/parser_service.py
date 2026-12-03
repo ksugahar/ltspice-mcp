@@ -213,6 +213,13 @@ def load_artifacts_sync(
         stamps = _source_stamps(admitted)
         if not source.trusted_job_artifact:
             _refuse_missing(admitted, stamps, require_raw=require_raw)
+        elif require_raw and stamps is not None and stamps[_ROLES.index("raw")] == ABSENT:
+            # The capture's own words, without a parser process: a failed call
+            # ends the kept one, which a sweep with no raws paid for each case.
+            reason = unavailable_inputs({"raw": False}, require_raw=True)
+            raise ResultError(
+                f"Failed to parse result file {source.raw}: FileNotFoundError: {reason}"
+            )
         stamp_key = (
             None if stamps is None else json.dumps([admitted, stamps, policy], sort_keys=True)
         )

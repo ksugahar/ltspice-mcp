@@ -20,6 +20,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from ltspice_mcp.lib import parser_service
 from ltspice_mcp.lib.presenter import resolve_pointer
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools import analyze as analyze_mod
@@ -292,6 +293,35 @@ async def test_a_row_left_out_with_a_failed_measurement_is_named_with_a_cursor_a
     row = page["results"]["m"]["per_run"]["items"][0]
     assert row["case_id"] == "case-0100"
     assert row["value"]["failed_measurements"] == ["vfinal"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_case_with_no_raw_starts_no_parser(
+    state_no_sim: SessionState, monkeypatch: pytest.MonkeyPatch
+):
+    """A failed parser call ends the kept process, so a sweep whose cases kept
+    no raw started one a case and ran past its analysis budget on Windows."""
+    asked: list[str] = []
+    call = parser_service.run_parser_sync
+
+    def counted(request, **kwargs):
+        asked.append(request["op"])
+        return call(request, **kwargs)
+
+    monkeypatch.setattr(parser_service, "run_parser_sync", counted)
+    job_id = _meas_job(state_no_sim, 3, failed_at=1)
+    data = await _analyze(
+        state_no_sim,
+        {
+            "sources": [{"job_id": job_id, "label": "sweep"}],
+            "recipes": [
+                {"key": "m", "metric": "measurements"},
+                {"key": "s", "metric": "signal_stats", "signal": "V(out)"},
+            ],
+        },
+    )
+    assert "load_logs" in asked and "load_raw" not in asked
+    assert "Requested RAW file is unavailable" in str(data["failures"])
 
 
 @pytest.mark.asyncio

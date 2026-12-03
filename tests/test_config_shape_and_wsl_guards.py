@@ -32,14 +32,15 @@ class TestAllowedPathsShape:
         toml_path = work_dir / "ltspice-mcp.toml"
         toml_path.write_text('[security]\nallowed_paths = "/home/me/circuits"\n')
         config = ServerConfig.load(toml_path)
-        # Anchored: on Windows a path without a drive names the current drive's folder.
-        assert config.allowed_paths == [Path("/home/me/circuits").absolute()]
+        # Anchored: on Windows a path without a drive is on the resolved working
+        # directory's drive.
+        assert config.allowed_paths == [Path.cwd().resolve() / "/home/me/circuits"]
 
     def test_list_of_strings_accepted(self, work_dir: Path):
         toml_path = work_dir / "ltspice-mcp.toml"
         toml_path.write_text('[security]\nallowed_paths = ["/opt/a", "/opt/b"]\n')
         config = ServerConfig.load(toml_path)
-        assert config.allowed_paths == [Path("/opt/a").absolute(), Path("/opt/b").absolute()]
+        assert config.allowed_paths == [Path.cwd().resolve() / p for p in ("/opt/a", "/opt/b")]
 
 
 class TestSymbolPathsShape:

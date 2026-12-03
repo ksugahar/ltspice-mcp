@@ -170,6 +170,8 @@ async def test_no_target_sends_every_finding(config, work_dir):
 
 
 async def test_a_reply_over_the_target_is_cut_and_names_three_ways_on(state_no_sim, work_dir):
+    # The server adds its one reminder of the guide after the reply is cut.
+    state_no_sim.guide_read = True
     deck = _netlist(work_dir, OVER)
 
     data = await dispatched(state_no_sim, "verify_circuit", path=str(deck))
