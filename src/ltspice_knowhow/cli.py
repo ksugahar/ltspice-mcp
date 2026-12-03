@@ -585,7 +585,7 @@ def _format_unparsed_line(lno: int, line: str) -> str:
     first = parts[0]
     head = first[0].upper() if first else ''
     # Known SPICE prefixes
-    known_prefixes = list('RCLVIDQMJXEFGHBSTUKA')
+    known_prefixes = list('RCLVIDQMJXEFGHBSTUKAO')
     suggestions = difflib.get_close_matches(head, known_prefixes, n=1, cutoff=0.0)
     # Common typo dictionary (whole-word, case-insensitive)
     typo_map = {

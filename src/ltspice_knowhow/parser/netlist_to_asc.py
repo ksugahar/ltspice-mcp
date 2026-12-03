@@ -119,7 +119,10 @@ class NetlistParser:
         'S': ComponentType.SWITCH,
         'K': ComponentType.COUPLED,
         'T': ComponentType.TLINE,
+        'O': ComponentType.TLINE,
     }
+    # Elements LTspice has and no symbol here draws; their lines stay text.
+    TEXT_ELEMENTS = 'NPUWYZ'
 
     def __init__(self):
         self.components: List[Component] = []
@@ -137,8 +140,28 @@ class NetlistParser:
         lines = text.strip().split('\n')
         return self.parse_lines(lines)
 
+    @staticmethod
+    def _joined(lines: List[str]) -> List[str]:
+        """``lines`` with every ``+`` line added to the line it continues.
+
+        The emptied lines stay, so the line numbers do too. A comment may
+        stand between a line and its continuation.
+        """
+        joined = list(lines)
+        last = None
+        for i, line in enumerate(joined):
+            text = line.strip()
+            if text.startswith('+') and last is not None:
+                joined[last] = (joined[last].split(';')[0].rstrip() + ' '
+                                + text[1:].split(';')[0].strip())
+                joined[i] = ''
+            elif text and text[0] not in '*;':
+                last = i
+        return joined
+
     def parse_lines(self, lines: List[str]) -> 'NetlistParser':
         """行リストからネットリストをパース"""
+        lines = self._joined(lines)
         self.components = []
         self.directives = []
         self.title = ''
@@ -166,7 +189,7 @@ class NetlistParser:
             if (i == 0 and subckt_accumulator is None
                     and not line.startswith('.') and not line.startswith('*')):
                 first_char = line[0].upper()
-                if first_char not in self.TYPE_MAP:
+                if first_char not in self.TYPE_MAP or first_char == 'O':
                     self.title = line
                     continue
 
@@ -240,6 +263,13 @@ class NetlistParser:
             # J文が4パーツ以下で3以外 = ディレクティブとして扱う
             if line[0].upper() == 'J' and len(parts_check) < 5:
                 self.directives.append(SpiceDirective(text=line))
+                pending_symbol_hint = ''
+                continue
+
+            if line[0].upper() in self.TEXT_ELEMENTS and len(parts_check) >= 4:
+                self.directives.append(SpiceDirective(text=line))
+                # Not understood all the same: the CLI says so.
+                self.unparsed_lines.append((i + 1, line))
                 pending_symbol_hint = ''
                 continue
 
@@ -1275,6 +1305,8 @@ class AscGenerator:
         self._local_symbols: Dict[int, Tuple[str, str]] = {}
         self._universal_opamps: Dict[int, Tuple[str, str]] = {}
         self._own_subcircuits: Dict[int, Tuple[str, sheet_layout.Shape, str]] = {}
+        # The body node of a MOSFET drawn with a fourth pin.
+        self._bodies: Dict[int, str] = {}
         self._raw_directive_component_ids = {
             id(pc.component)
             for pc in placed
@@ -1282,11 +1314,12 @@ class AscGenerator:
         }
 
         drawn_sheet = self._readable_sheet(placed, parser)
-        if drawn_sheet is None and self._own_subcircuits:
+        if drawn_sheet is None and (self._own_subcircuits or self._bodies):
             # The other layout does not place these.
-            self._raw_directive_component_ids |= set(self._own_subcircuits)
-            self._own_subcircuits = {}
-            self.own_symbols.clear()
+            self._raw_directive_component_ids |= set(self._own_subcircuits) | set(self._bodies)
+            self._own_subcircuits, self._bodies = {}, {}
+            if self.own_symbols is not None:
+                self.own_symbols.clear()
             drawn_sheet = self._readable_sheet(placed, parser)
         if drawn_sheet is not None:
             return drawn_sheet
@@ -1351,7 +1384,7 @@ class AscGenerator:
         directive_y = sheet_height - 100
         for i, directive in enumerate(parser.directives):
             text = directive.text
-            if text.startswith('.') or (text and text[0].upper() in ('K', 'A', 'J')):
+            if text:
                 self.lines.append(
                     f'TEXT 0 {directive_y + i * 32} Left 2 !{text}'
                 )
@@ -1681,6 +1714,8 @@ class AscGenerator:
             return None
         elif comp.comp_type in (ComponentType.BJT, ComponentType.MOSFET, ComponentType.JFET):
             nodes = (comp.node_pos, comp.node_ctrl, comp.node_neg)
+            if id(comp) in self._bodies:
+                nodes += (self._bodies[id(comp)],)
         else:
             nodes = tuple(n for n in (comp.node_pos, comp.node_neg, comp.node_ctrl,
                                       comp.node_ctrl2, comp.node_out) if n)
@@ -1740,7 +1775,7 @@ class AscGenerator:
         texts = [pc.component.raw_line for pc in placed
                  if self._is_raw_directive_component(pc.component)]
         texts += [d.text for d in parser.directives
-                  if d.text and id(d) not in gates and (d.text[0] == '.' or d.text[0].upper() in 'KAJ')]
+                  if d.text and id(d) not in gates]
         # A symbol does not show these parameters.
         texts = ['!' + text for text in texts]
         for pc in drawn:
@@ -1801,7 +1836,8 @@ class AscGenerator:
 
         None when no symbol says what the line says: LTspice ties the body of
         its three-pin MOSFET to the source and the substrate of its three-pin
-        BJT to ground, so a line that connects either elsewhere stays text.
+        BJT to ground. A MOSFET with its body elsewhere takes the four-pin
+        symbol; a BJT with its substrate elsewhere stays text.
 
         Beside such a symbol LTspice also loads its library of parts, and it
         refuses to run when a local model has a part's name. Every part in the
@@ -1827,6 +1863,9 @@ class AscGenerator:
         if comp.comp_type == ComponentType.MOSFET:
             # LTspice writes the source as the body; a VDMOS may leave it out.
             kept = extra == [parts[3]] or (not extra and kind.startswith('vdmos'))
+            if not kept and len(extra) == 1 and kind in ('nmos', 'pmos') and not comp.symbol_hint:
+                self._bodies[id(comp)] = extra[0]
+                return f'{kind}4', ' '.join(parts[model_at:])
         elif comp.comp_type == ComponentType.BJT:
             kept = extra in ([], ['0'])
         else:
@@ -1904,6 +1943,8 @@ class AscGenerator:
         # variants like ind2, schottky, polcap, pnp, npn3, etc.
         if comp.symbol_hint:
             sym_name = comp.symbol_hint
+        elif comp.comp_type == ComponentType.TLINE and comp.name[:1].upper() == 'O':
+            sym_name = 'ltline'
 
         # PNP/PMOS/PJF 判定: モデル名に "pnp"/"pmos"/"pjf" が含まれるか、
         # または名前のプレフィックスから推定

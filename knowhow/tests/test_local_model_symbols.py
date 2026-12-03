@@ -28,7 +28,6 @@ DRAWN = {
 
 #: The symbol cannot say what these lines say, so they stay text.
 KEPT_AS_TEXT = {
-    "body_not_at_source": ("M1 a b c 0 MX", ".model MX NMOS(Vto=1)"),
     "substrate_not_ground": ("Q1 a b c sub QX", ".model QX NPN(Bf=100)"),
     "ako": ("D1 a b DX", ".model DX ako:DY D(Is=1e-14)"),
     # LTspice would also load its library, and stop at two definitions.
