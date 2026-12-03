@@ -13,8 +13,10 @@ from typing import Any
 from ltspice_mcp.errors import PathSecurityError
 from ltspice_mcp.lib import atomic_write_bytes, wsl
 from ltspice_mcp.lib.encoding import (
+    ENCRYPTED_TEXT,
     decode_spice_bytes_with_encoding,
     encode_spice_text,
+    is_encrypted_library,
     rewrite_codec,
 )
 from ltspice_mcp.lib.experiment_types import ManifestEntry
@@ -443,6 +445,9 @@ def stage_deck(
         processing.add(resolved)
         try:
             text, encoding = decode_spice_bytes_with_encoding(data)
+            if depth > 0 and is_encrypted_library(text):
+                # Nothing in it is a card; it is copied as it is.
+                text = ENCRYPTED_TEXT
             # The deck's references and values are the cards LTspice reads: an
             # include named in its title or after its .END is not staged, and
             # those cards are copied as they are.

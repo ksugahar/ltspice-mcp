@@ -174,6 +174,16 @@ def _texts(part: Part, turn: str) -> List[Tuple[int, str, int, int]]:
             if text:
                 out.append((number, text, x, y))
         return out
+    if 'R' in part.shape.faces:
+        # Above and below, clear of a pin there and of its ground symbol.
+        for (number, text), y, side in zip(rows, (box[1] - 18, box[3] + 18), 'UD'):
+            if text:
+                taken = [_turned(p, turn)[0] for p, face in zip(part.shape.pins, part.shape.faces)
+                         if face == side]
+                middle = (box[0] + box[2]) // 2
+                out.append((number, text,
+                            max(taken) + 28 if taken else middle - text_width(text) // 2, y))
+        return out
     centre = (box[1] + box[3]) // 2
     for (number, text), y in zip(rows, (centre - 14, centre + 14)):
         if not text:

@@ -1428,6 +1428,11 @@ class AscGenerator:
         if not sym_name or not pins:
             return None
         from .asc_parser import AsyParser as _AsyParser  # noqa: E402
+        # A gap in the pin numbers is a pin only the netlist has.
+        orders = [pin.spice_order for pin in _AsyParser.find_and_parse(
+            sym_name, self.asy_search_dirs or None) or []]
+        if any(orders) and sorted(orders) != list(range(1, len(orders) + 1)):
+            return None
         return _AsyParser.get_terminal_offsets(
             sym_name,
             rotation,
@@ -1480,7 +1485,7 @@ class AscGenerator:
             self._universal_opamps[id(comp)] = found
         pins = self._subckt_pins(comp)
         offsets = self._subckt_terminal_offsets(comp, pc.rotation)
-        return not offsets or len(offsets) < len(pins)
+        return not offsets or len(offsets) != len(pins)
 
     # LTspice's universal op-amps: subcircuit -> symbol.
     _UNIVERSAL_OPAMPS = {
@@ -1556,10 +1561,6 @@ class AscGenerator:
     def _readable_sheet(self, placed: List[PlacedComponent],
                         parser: NetlistParser) -> Optional[str]:
         """The sheet with its parts wired, or None when it cannot be drawn so."""
-        # An A device is text whose nodes need flags of their own.
-        if any(d.text[:1].upper() == 'A' and len(d.text.split()) >= 10
-               for d in parser.directives):
-            return None
         drawn = [pc for pc in placed if not self._is_raw_directive_component(pc.component)]
         if not drawn or len(drawn) > self.READABLE_LIMIT:
             return None

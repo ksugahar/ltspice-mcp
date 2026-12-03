@@ -230,6 +230,25 @@ def encode_spice_text(text: str, codec: str) -> bytes:
         return text.encode("utf-8")
 
 
+#: How an encrypted library opens: 840 and 2998 of LTspice 26.1.1's own files.
+_ENCRYPTED_OPENINGS = ("ltspice encrypted file", "<binary file>")
+
+#: What stands for an encrypted library's text, which nothing here can read.
+ENCRYPTED_TEXT = "* LTspice Encrypted File\n"
+
+
+def is_encrypted_library(text: str) -> bool:
+    """Whether a file opens as LTspice's encrypted libraries do.
+
+    What follows is an encrypted blob: it has no cards, and which models it
+    declares cannot be known.
+    """
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip().lstrip("*").strip().lower().startswith(_ENCRYPTED_OPENINGS)
+    return False
+
+
 def decode_spice_bytes(raw: bytes) -> str:
     """Decode a SPICE-text byte string with BOM sniffing + UTF-16 heuristic."""
     return decode_spice_bytes_with_encoding(raw)[0]

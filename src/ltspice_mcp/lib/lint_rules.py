@@ -23,7 +23,7 @@ from ltspice_mcp.lib.deck_staging import (
     unreadable_references,
 )
 from ltspice_mcp.lib.device_names import DeckSignal, deck_signal, fold_name, naming_for
-from ltspice_mcp.lib.encoding import latin1_reading, read_spice_text
+from ltspice_mcp.lib.encoding import is_encrypted_library, latin1_reading, read_spice_text
 from ltspice_mcp.lib.families import DISPLAY
 from ltspice_mcp.lib.ngspice_compat import reads_lib_as_includes
 from ltspice_mcp.lib.simulator import DEFAULT_FAMILY, family_for, run_ngbehavior
@@ -953,6 +953,9 @@ def _models_from_staged_dependencies(context: _LintContext) -> _ReachedModels:
     snapshot: dict[Path, list[SpiceCard]] = {
         file.path.resolve(strict=False): file.cards for file in context.files[1:]
     }
+    # Which models an encrypted library declares cannot be known.
+    if any(is_encrypted_library(file.text) for file in context.files[1:]):
+        complete = False
     reached: set[Path] = set()
     visited: set[tuple[Path, str | None]] = set()
 
@@ -1018,7 +1021,11 @@ def _models_from_staged_dependencies(context: _LintContext) -> _ReachedModels:
                 )
                 continue
             try:
-                nested = lex(read_spice_text(resolved)).cards
+                text = read_spice_text(resolved)
+                if is_encrypted_library(text):
+                    complete = False
+                    continue
+                nested = lex(text).cards
             except (OSError, UnicodeError, ValueError):
                 continue
             walk(nested, resolved, depth + 1, (source, reference), live=True)
