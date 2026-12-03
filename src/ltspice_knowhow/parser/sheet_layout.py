@@ -50,6 +50,8 @@ class Shape:
     faces: str
     box: Box
     turns: Tuple[str, ...] = _TWO
+    # Points no wire may stand on: pins the part leaves open.
+    closed: Tuple[Point, ...] = ()
 
 
 _RES = Shape(((16, 16), (16, 96)), 'UD', (0, 16, 32, 96))
@@ -399,10 +401,14 @@ class _Router:
         self.clash = False
         self.crossing = self.CROSSING
         grounds: List[Tuple[Point, Point]] = []
+        closed: Set[Point] = set()
         for part, at in zip(parts, placed):
             self.bodies.append(_moved(_turned_box(part.shape.box, at.turn), at.x, at.y))
             for _n, text, x, y in _texts(part, at.turn):
                 self.letters.append(_text_box(at.x + x, at.y + y, text))
+            for point in part.shape.closed:
+                px, py = _turned(point, at.turn)
+                closed.add((at.x + px, at.y + py))
             for i, node in enumerate(part.nodes):
                 px, py = _turned(part.shape.pins[i], at.turn)
                 pin = (at.x + px, at.y + py)
@@ -419,7 +425,7 @@ class _Router:
         low = _join(everything)
         self.area = (GRID * ((low[0] - 160) // GRID), GRID * ((low[1] - 160) // GRID),
                      GRID * ((low[2] + 160) // GRID), GRID * ((low[3] + 160) // GRID))
-        self.blocked: Set[Point] = set()
+        self.blocked: Set[Point] = set(closed)
         for box in self.bodies:
             self._block(box, 0)
         for box in self.letters:

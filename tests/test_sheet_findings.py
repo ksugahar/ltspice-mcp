@@ -210,6 +210,18 @@ class TestAFloatingPin:
         view = SheetView(parts=(Part("R1", pins=(("1", 0, 0), ("2", 0, 96))),))
         assert self.floating(view) == ["R1.1", "R1.2"]
 
+    @pytest.mark.parametrize(
+        ("element", "labels", "expected"),
+        [
+            ("A", ((0, 0, "a"),), []),
+            ("A", (), ["A1.1", "A1.2"]),
+            ("X", ((0, 0, "a"),), ["A1.2"]),
+        ],
+    )
+    def test_an_a_devices_unused_pin(self, element, labels, expected) -> None:
+        part = Part("A1", pins=(("1", 0, 0), ("2", 0, 96)), element=element)
+        assert self.floating(SheetView(parts=(part,), labels=labels)) == expected
+
     def test_a_label_or_a_wire_or_another_parts_pin_connects_it(self) -> None:
         view = SheetView(
             parts=(

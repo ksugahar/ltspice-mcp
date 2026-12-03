@@ -1274,6 +1274,7 @@ class AscGenerator:
         model_types = self._local_model_types(parser)
         self._local_symbols: Dict[int, Tuple[str, str]] = {}
         self._universal_opamps: Dict[int, Tuple[str, str]] = {}
+        self._own_subcircuits: Dict[int, Tuple[str, sheet_layout.Shape, str]] = {}
         self._raw_directive_component_ids = {
             id(pc.component)
             for pc in placed
@@ -1281,6 +1282,12 @@ class AscGenerator:
         }
 
         drawn_sheet = self._readable_sheet(placed, parser)
+        if drawn_sheet is None and self._own_subcircuits:
+            # The other layout does not place these.
+            self._raw_directive_component_ids |= set(self._own_subcircuits)
+            self._own_subcircuits = {}
+            self.own_symbols.clear()
+            drawn_sheet = self._readable_sheet(placed, parser)
         if drawn_sheet is not None:
             return drawn_sheet
 
@@ -1468,6 +1475,130 @@ class AscGenerator:
             return None
         return name, line[7] if len(line) > 7 else ''
 
+    @staticmethod
+    def _reads_inside(comp: Component, directives: List[SpiceDirective]) -> bool:
+        """Whether a directive names something inside ``comp``: LTspice
+        gives a drawn part's netlist line another name than its own."""
+        inside = re.compile(rf'\b{re.escape(comp.name)}[:.]', re.IGNORECASE)
+        return any(inside.search(d.text) for d in directives)
+
+    def _own_subcircuit(
+        self, comp: Component, directives: List[SpiceDirective]
+    ) -> Optional[Tuple[str, sheet_layout.Shape, str]]:
+        """``(symbol, shape, parameters)`` of an X line that calls a
+        subcircuit of this netlist, when the caller takes symbol files."""
+        if self.own_symbols is None:
+            return None
+        line = comp.raw_line.split()
+        pins = self._subckt_pins(comp)
+        at = 1 + len(pins)
+        # A name LTspice may read as a path, or a file cannot have, stays text.
+        if (any(c in comp.raw_line for c in '";') or len(line) <= at
+                or not re.fullmatch(r'\w+', comp.value, re.ASCII) or line[at] != comp.value):
+            return None
+        heads = [
+            d.text.split('\\n')[0].split() for d in directives
+            if re.match(rf'\.subckt\s+{re.escape(comp.value)}(\s|$|\\n)', d.text.strip(),
+                        re.IGNORECASE)
+        ]
+        if len(heads) != 1:
+            return None
+        ports = []
+        for token in heads[0][2:]:
+            if '=' in token or token.lower() == 'params:':
+                break
+            ports.append(token)
+        if len(ports) != len(pins) or not ports:
+            return None
+        symbol = f'sub_{comp.value.lower()}'
+        left = (len(ports) + 1) // 2
+        sides = (ports[:left], ports[left:])
+        letters = sum(max((sheet_layout.text_width(p) for p in side), default=0) for side in sides)
+        half = 32 * math.ceil(max(128, letters + 64) / 64)
+        tall = 32 * max(len(side) for side in sides)
+        places = [(-half, 32 * i) for i in range(len(sides[0]))]
+        places += [(half, 32 * i) for i in range(len(sides[1]))]
+        box = (-half, -32, half, tall)
+        text = ['Version 4', 'SymbolType BLOCK',
+                f'RECTANGLE Normal {box[0]} {box[1]} {box[2]} {box[3]}',
+                f'WINDOW 0 0 {box[1]} Bottom 2', f'WINDOW 3 0 {box[3]} Top 2',
+                'SYMATTR Prefix X', f'SYMATTR Value {comp.value}']
+        for order, ((px, py), port) in enumerate(zip(places, ports), 1):
+            text += [f'PIN {px} {py} {"LEFT" if px < 0 else "RIGHT"} 8',
+                     f'PINATTR PinName {port}', f'PINATTR SpiceOrder {order}']
+        self.own_symbols[f'{symbol}.asy'] = '\n'.join(text) + '\n'
+        shape = sheet_layout.Shape(
+            tuple(places), 'L' * len(sides[0]) + 'R' * len(sides[1]), box, ('R0',)
+        )
+        return symbol, shape, ' '.join(line[at + 1:])
+
+    # LTspice's symbols of its A devices, the plainest first.
+    _A_SYMBOLS = {
+        'and': ('and',), 'or': ('or',), 'xor': ('xor',), 'buf': ('buf1', 'inv', 'buf'),
+        'schmitt': ('schmtbuf', 'schmtinv', 'diffschmtbuf', 'diffschmtinv', 'schmitt',
+                    'diffschmitt'),
+        'dflop': ('dflop',), 'srflop': ('srflop',), 'counter': ('counter',),
+        'phasedet': ('phidet',), 'samplehold': ('sample',),
+        'modulator': ('modulate', 'modulate2'), 'ota': ('ota', 'MOTA', 'MOTA3', 'MOTA8'),
+    }
+
+    def _a_device(self, text: str) -> Optional[Tuple[str, sheet_layout.Part, List[str]]]:
+        """``(symbol, part, attribute lines)`` that draw an A line. Pins at
+        node 0 are left open, which LTspice writes as node 0."""
+        from .asc_parser import AsyParser
+        line = text.split()
+        if len(line) < 10 or any(c in text for c in '";') or '\\n' in text:
+            return None
+        nodes = {i: n for i, n in enumerate(line[1:9], 1) if n != '0' and n.lower() != 'gnd'}
+        dirs = self.asy_search_dirs or None
+        for symbol in self._A_SYMBOLS.get(line[9].lower(), ()):
+            found = AsyParser.find_and_parse(symbol, dirs) or []
+            pins = {p.spice_order: (p.x, p.y) for p in found}
+            if (not nodes or len(pins) != len(found) or not set(nodes) <= set(pins)
+                    or AsyParser.get_symbol_attr(symbol, 'SpiceModel', dirs).lower()
+                    != line[9].lower()):
+                continue
+            shape = self._open_shape(pins, sorted(nodes))
+            if shape is None:
+                continue
+            extra = ' '.join(line[10:])
+            attributes = [f'SYMATTR InstName {line[0]}']
+            if extra:
+                attributes.append(f'SYMATTR Value {extra}')
+            part = sheet_layout.Part(
+                shape, tuple(nodes[i] for i in sorted(nodes)), line[0], extra
+            )
+            return symbol, part, attributes
+        return None
+
+    @staticmethod
+    def _open_shape(
+        pins: Dict[int, Tuple[int, int]], used: List[int]
+    ) -> Optional[sheet_layout.Shape]:
+        """A symbol of which only the ``used`` pins are wired."""
+        if any(x % 16 or y % 16 for x, y in pins.values()):
+            return None
+        xs, ys = [x for x, _ in pins.values()], [y for _, y in pins.values()]
+        left, top, right, bottom = min(xs), min(ys), max(xs), max(ys)
+        faces = {}
+        for i in used:
+            x, y = pins[i]
+            faces[i] = min((x - left, 0, 'L'), (right - x, 1, 'R'),
+                           (y - top, 2, 'U'), (bottom - y, 3, 'D'))[2]
+        # A pin may stand short of its side; nothing is drawn beyond it there.
+        box = (
+            max([pins[i][0] for i in used if faces[i] == 'L'], default=left),
+            max([pins[i][1] for i in used if faces[i] == 'U'], default=top),
+            min([pins[i][0] for i in used if faces[i] == 'R'], default=right),
+            min([pins[i][1] for i in used if faces[i] == 'D'], default=bottom),
+        )
+        if box[0] >= box[2] or box[1] >= box[3]:
+            return None
+        return sheet_layout.Shape(
+            tuple(pins[i] for i in used), ''.join(faces[i] for i in used), box, ('R0',),
+            tuple(p for i, p in pins.items() if i not in used),
+        )
+
     def _should_emit_subckt_as_raw_directive(
         self, pc: PlacedComponent, directives: List[SpiceDirective]
     ) -> bool:
@@ -1479,6 +1610,12 @@ class AscGenerator:
         """
         comp = pc.component
         if comp.comp_type != ComponentType.SUBCIRCUIT or not comp.raw_line:
+            return False
+        if self._reads_inside(comp, directives):
+            return True
+        own = self._own_subcircuit(comp, directives)
+        if own is not None:
+            self._own_subcircuits[id(comp)] = own
             return False
         found = self._universal_opamp(comp, directives)
         if found is not None:
@@ -1493,6 +1630,8 @@ class AscGenerator:
         'level3a': 'UniversalOpAmp3a', 'level3b': 'UniversalOpAmp3b',
         'level4': 'UniversalOpAmp4', 'level5': 'UniversalOpAmp5',
     }
+
+    own_symbols: Optional[Dict[str, str]] = None
 
     # Parts a sheet may have and still be drawn by sheet_layout.
     READABLE_LIMIT = 80
@@ -1533,7 +1672,8 @@ class AscGenerator:
             name = 'lt1001'
         shape = sheet_layout.SHAPES.get(name)
         if comp.comp_type == ComponentType.SUBCIRCUIT:
-            shape = self._subckt_shape(comp)
+            own = self._own_subcircuits.get(id(comp))
+            shape = own[1] if own is not None else self._subckt_shape(comp)
             if shape is None:
                 return None
             nodes = tuple(self._subckt_pins(comp))
@@ -1562,7 +1702,13 @@ class AscGenerator:
                         parser: NetlistParser) -> Optional[str]:
         """The sheet with its parts wired, or None when it cannot be drawn so."""
         drawn = [pc for pc in placed if not self._is_raw_directive_component(pc.component)]
-        if not drawn or len(drawn) > self.READABLE_LIMIT:
+        devices, gates = [], set()
+        for d in parser.directives:
+            device = self._a_device(d.text) if d.text[:1].upper() == 'A' else None
+            if device is not None:
+                devices.append(device)
+                gates.add(id(d))
+        if not drawn or len(drawn) + len(devices) > self.READABLE_LIMIT:
             return None
         parts = []
         for pc in drawn:
@@ -1570,6 +1716,7 @@ class AscGenerator:
             if part is None:
                 return None
             parts.append(part)
+        parts += [part for _symbol, part, _lines in devices]
         # LTspice reads node names without case; one net cannot have two labels.
         names = {n for part in parts for n in part.nodes}
         if len({n.lower() for n in names}) != len(names):
@@ -1586,16 +1733,21 @@ class AscGenerator:
             self.lines = []
             self._write_attributes(pc.component)
             lines += self.lines
+        for (symbol, _part, attributes), at in zip(devices, sheet.parts[len(drawn):]):
+            lines.append(f'SYMBOL {symbol} {at.x} {at.y} {at.turn}')
+            lines += at.windows + attributes
         left, _top, right, bottom = sheet.bounds
         texts = [pc.component.raw_line for pc in placed
                  if self._is_raw_directive_component(pc.component)]
         texts += [d.text for d in parser.directives
-                  if d.text and (d.text[0] == '.' or d.text[0].upper() in 'KAJ')]
+                  if d.text and id(d) not in gates and (d.text[0] == '.' or d.text[0].upper() in 'KAJ')]
         # A symbol does not show these parameters.
         texts = ['!' + text for text in texts]
         for pc in drawn:
-            found = self._universal_opamps.get(id(pc.component))
-            if found is not None:
+            own = self._own_subcircuits.get(id(pc.component))
+            found = self._universal_opamps.get(id(pc.component)) or (
+                own if own is None or not own[2] else (own[0], own[2]))
+            if found is not None and len(found) == 2:
                 note = ' '.join([pc.component.name, pc.component.value, found[1]]).strip()
                 texts.insert(0, ';' + note)
         y = snap(bottom + 64)
@@ -1741,6 +1893,9 @@ class AscGenerator:
     def _symbol_name(self, comp: Component) -> str:
         """The LTspice symbol ``comp`` is drawn with."""
         if comp.comp_type == ComponentType.SUBCIRCUIT:
+            own = getattr(self, '_own_subcircuits', {}).get(id(comp))
+            if own is not None:
+                return own[0]
             found = getattr(self, '_universal_opamps', {}).get(id(comp))
             return found[0] if found is not None else comp.value or 'res'
         sym_name = self.SYMBOL_MAP.get(comp.comp_type, 'res')
@@ -1873,6 +2028,11 @@ class AscGenerator:
         if comp.comp_type == ComponentType.SUBCIRCUIT:
             name = comp.name[2:] if comp.name.startswith('X§') else comp.name
             self.lines.append(f'SYMATTR InstName {name}')
+            own = getattr(self, '_own_subcircuits', {}).get(id(comp))
+            if own is not None:
+                if own[2]:
+                    self.lines.append(f'SYMATTR SpiceLine {own[2]}')
+                return
             found = getattr(self, '_universal_opamps', {}).get(id(comp))
             if found is not None:
                 # The symbol's own parameters differ from the subcircuit's, so
@@ -2087,7 +2247,8 @@ class AscGenerator:
 class NetlistToAsc:
     """ネットリスト → ASC変換の統合インターフェース"""
 
-    def __init__(self, asy_search_dirs: Optional[List[str]] = None):
+    def __init__(self, asy_search_dirs: Optional[List[str]] = None,
+                 own_symbols: Optional[Dict[str, str]] = None):
         """Initialize converter.
 
         Args:
@@ -2099,6 +2260,8 @@ class NetlistToAsc:
         self.parser = NetlistParser()
         self.layouter = CircuitLayouter()
         self.generator = AscGenerator()
+        # A dict takes the symbol files the sheet needs; None asks for none.
+        self.generator.own_symbols = own_symbols
         # Resolve search dirs: explicit arg > env var > none.
         if asy_search_dirs is None:
             import os as _os

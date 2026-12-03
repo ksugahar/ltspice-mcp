@@ -22,7 +22,7 @@ from . import (
     operation_reading,
     operation_waveforms,
 )
-from .conversion import asc_to_netlist, netlist_to_asc
+from .conversion import asc_to_netlist, netlist_to_asc, netlist_to_sheet
 from .conversion import netlist_to_schemdraw
 from .measure import summarize_measure_log, summarize_stepped_measure_log
 from .patentability import patentability_search_plan
@@ -64,6 +64,15 @@ def _format(fmt: str) -> str:
 def circuit_netlist_to_asc(netlist: str, asy_search_dirs: list[str] | None = None) -> str:
     """Convert a SPICE netlist to LTspice .asc schematic text with automatic placement."""
     return netlist_to_asc(netlist, asy_search_dirs=asy_search_dirs)
+
+
+def circuit_netlist_to_sheet(netlist: str, asy_search_dirs: list[str] | None = None) -> dict[str, Any]:
+    """Convert a SPICE netlist to a schematic that draws its own subcircuits as blocks.
+
+    Returns ``asc`` and ``symbols`` (file name to text). Save every symbol file
+    in the folder of the .asc, or LTspice finds no symbol.
+    """
+    return netlist_to_sheet(netlist, asy_search_dirs=asy_search_dirs)
 
 
 def circuit_asc_to_netlist(asc_text: str, asy_search_dirs: list[str] | None = None) -> str:

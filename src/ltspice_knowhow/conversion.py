@@ -58,6 +58,19 @@ def netlist_to_asc(netlist: str,
     return converter.convert_string(netlist)
 
 
+def netlist_to_sheet(netlist: str, asy_search_dirs=None) -> dict:
+    """Convert a SPICE netlist to a schematic and the symbol files it needs.
+
+    As :func:`netlist_to_asc`, and the netlist's own subcircuits are drawn as
+    blocks. ``symbols`` maps each file name to its text; save the files in the
+    folder of the sheet, or LTspice finds no symbol.
+    """
+    from .parser.netlist_to_asc import NetlistToAsc
+    symbols: dict[str, str] = {}
+    converter = NetlistToAsc(asy_search_dirs=asy_search_dirs, own_symbols=symbols)
+    return {"asc": converter.convert_string(netlist), "symbols": symbols}
+
+
 def asc_to_netlist(asc_text: str, use_ltspice=None,
                    asy_search_dirs=None) -> str:
     """Convert an LTspice schematic (.asc) text to a SPICE netlist.

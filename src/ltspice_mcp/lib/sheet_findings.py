@@ -768,7 +768,11 @@ def _floating_pins(ix: _Index) -> list[Finding]:
     # A pin with nothing else on its net as LTspice netlists the sheet
     # (``Nets.unconnected``): a wire straight between two pins of one part
     # joins nothing, and of one part's pins stacked on a point with nothing
-    # else there only the last in SpiceOrder touches anything.
+    # else there only the last in SpiceOrder touches anything. An A device's
+    # unused pins are meant to be left open: LTspice writes them as node 0. One
+    # with no pin on anything is still a part nobody has wired.
+    wired = {pin.part for pin in ix.pins if not ix.nets.unconnected(pin)}
+    parts = ix.view.parts
     return [
         Finding(
             "floating_pin",
@@ -779,6 +783,7 @@ def _floating_pins(ix: _Index) -> list[Finding]:
         )
         for pin in ix.pins
         if ix.nets.unconnected(pin)
+        and not (pin.part in wired and parts[pin.part].element.upper() == "A")
     ]
 
 
@@ -1251,7 +1256,8 @@ def findings(view: SheetView, rules: Collection[str] | None = None) -> list[Find
       other at a point no wire ends at and nothing sits on.
     - ``diagonal_wire``: a wire neither horizontal nor vertical.
     - ``floating_pin``: a pin LTspice leaves connected to nothing: no other
-      pin, label or wire it keeps on the pin's net (``Nets.unconnected``).
+      pin, label or wire it keeps on the pin's net (``Nets.unconnected``). Not
+      an unused pin of a wired A device, which LTspice writes as node 0.
     - ``dangling_wire_end``: a wire end on no pin, no label and no other wire.
     - ``dangling_label``: a label that is on no wire and at no pin.
     - ``duplicate_wire``: two wires with the same two ends, in either order.

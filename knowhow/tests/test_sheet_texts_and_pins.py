@@ -41,11 +41,13 @@ def test_a_symbol_without_pin_one_is_not_drawn(nodes: str) -> None:
     assert "SYMBOL LT3080" not in asc
 
 
+@LIBRARY
 def test_a_sheet_with_a_devices_is_wired() -> None:
     asc = netlist_to_asc(
         "* t\nV1 clk 0 PULSE(0 1 1u 10n 10n 5u 10u)\nA1 qb 0 clk 0 0 qb q 0 DFLOP\n"
         "R1 q 0 10k\n.tran 0 1m\n.end\n"
     )
-    assert "!A1 qb 0 clk 0 0 qb q 0 DFLOP" in asc
+    assert "SYMBOL dflop " in asc
+    assert "!A1" not in asc
     flags = sorted(x.split()[3] for x in asc.splitlines() if x.startswith("FLAG"))
-    assert flags == ["0", "0", "clk", "q"]
+    assert flags == ["0", "0", "clk", "q", "qb"]

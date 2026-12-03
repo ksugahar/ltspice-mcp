@@ -18374,40 +18374,7 @@
  "fixtures/ltspice_recorded/inputs/export/adevice_open_pin.asc": {
   "dropped_wire": [],
   "edit": {
-   "warnings": [
-    {
-     "kind": "floating_pin",
-     "message": "Floating pin: A1.3 at (64,96)",
-     "pin": "3",
-     "ref": "A1",
-     "x": 64,
-     "y": 96
-    },
-    {
-     "kind": "floating_pin",
-     "message": "Floating pin: A1.4 at (64,112)",
-     "pin": "4",
-     "ref": "A1",
-     "x": 64,
-     "y": 112
-    },
-    {
-     "kind": "floating_pin",
-     "message": "Floating pin: A1.6 at (128,64)",
-     "pin": "6",
-     "ref": "A1",
-     "x": 128,
-     "y": 64
-    },
-    {
-     "kind": "floating_pin",
-     "message": "Floating pin: A1.8 at (128,96)",
-     "pin": "8",
-     "ref": "A1",
-     "x": 128,
-     "y": 96
-    }
-   ],
+   "warnings": [],
    "wiring": {
     "pins_label_only": 4,
     "pins_total": 8,
@@ -18415,100 +18382,7 @@
     "wire_segments": 0
    }
   },
-  "verify": [
-   {
-    "at": {
-     "file": "adevice_open_pin.asc",
-     "x": 64,
-     "y": 96
-    },
-    "evidence": {
-     "coords": [
-      [
-       64,
-       96
-      ]
-     ],
-     "detail": "Floating pin: A1.3 at (64,96)",
-     "refs": [
-      "A1"
-     ]
-    },
-    "ok": false,
-    "rule_id": "floating_pin",
-    "severity": "observation",
-    "subject": "A1"
-   },
-   {
-    "at": {
-     "file": "adevice_open_pin.asc",
-     "x": 64,
-     "y": 112
-    },
-    "evidence": {
-     "coords": [
-      [
-       64,
-       112
-      ]
-     ],
-     "detail": "Floating pin: A1.4 at (64,112)",
-     "refs": [
-      "A1"
-     ]
-    },
-    "ok": false,
-    "rule_id": "floating_pin",
-    "severity": "observation",
-    "subject": "A1"
-   },
-   {
-    "at": {
-     "file": "adevice_open_pin.asc",
-     "x": 128,
-     "y": 64
-    },
-    "evidence": {
-     "coords": [
-      [
-       128,
-       64
-      ]
-     ],
-     "detail": "Floating pin: A1.6 at (128,64)",
-     "refs": [
-      "A1"
-     ]
-    },
-    "ok": false,
-    "rule_id": "floating_pin",
-    "severity": "observation",
-    "subject": "A1"
-   },
-   {
-    "at": {
-     "file": "adevice_open_pin.asc",
-     "x": 128,
-     "y": 96
-    },
-    "evidence": {
-     "coords": [
-      [
-       128,
-       96
-      ]
-     ],
-     "detail": "Floating pin: A1.8 at (128,96)",
-     "refs": [
-      "A1"
-     ]
-    },
-    "ok": false,
-    "rule_id": "floating_pin",
-    "severity": "observation",
-    "subject": "A1"
-   }
-  ]
+  "verify": []
  },
  "fixtures/ltspice_recorded/inputs/export/attributes.asc": {
   "dropped_wire": [],

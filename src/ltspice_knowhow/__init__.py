@@ -34,6 +34,7 @@ from .conversion import (
     netlist_to_schemdraw,
     schemdraw_to_netlist,
     netlist_to_asc,
+    netlist_to_sheet,
     asc_to_netlist,
 )
 from .topology import topology_signature, topology_equivalent
@@ -78,6 +79,7 @@ __all__ = [
     "netlist_to_schemdraw",
     "schemdraw_to_netlist",
     "netlist_to_asc",
+    "netlist_to_sheet",
     "asc_to_netlist",
     "topology_signature",
     "topology_equivalent",
