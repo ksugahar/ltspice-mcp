@@ -27,8 +27,10 @@ def lcapy_available() -> bool:
 
 def clean_netlist_for_lcapy(netlist: str) -> str:
     """Keep the R, L, C, V, I, W and E element lines that Lcapy understands."""
+    from .parser.netlist_to_asc import without_title
+
     lines = []
-    for line in (netlist or "").splitlines():
+    for line in without_title(netlist).splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("*") or stripped.startswith("."):
             continue

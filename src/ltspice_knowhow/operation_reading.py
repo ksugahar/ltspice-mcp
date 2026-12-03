@@ -454,9 +454,11 @@ def _parse_node_initial_conditions(directives: list[str]) -> dict[str, float]:
 
 
 def _logical_netlist_lines(netlist: str) -> list[str]:
+    from .parser.netlist_to_asc import without_title
+
     lines: list[str] = []
     current = ""
-    for raw in netlist.splitlines():
+    for raw in without_title(netlist).splitlines():
         line = _clean_line(raw)
         if not line:
             continue

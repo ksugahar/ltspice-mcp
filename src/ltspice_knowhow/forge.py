@@ -2950,8 +2950,10 @@ def _insert_before_end(netlist: str, additions: list[str]) -> str:
 
 
 def _component_table(netlist: str) -> dict[str, dict[str, Any]]:
+    from .parser.netlist_to_asc import without_title
+
     components: dict[str, dict[str, Any]] = {}
-    for raw in netlist.splitlines():
+    for raw in without_title(netlist).splitlines():
         line = raw.strip()
         if not line or line.startswith("*") or line.startswith("."):
             continue
@@ -2977,7 +2979,9 @@ def _netlist_signature(netlist: str) -> dict[str, Any]:
     nodes: set[str] = set()
     directives: list[str] = []
     component_lines = 0
-    for raw in netlist.splitlines():
+    from .parser.netlist_to_asc import without_title
+
+    for raw in without_title(netlist).splitlines():
         line = raw.strip()
         if not line or line.startswith("*"):
             continue

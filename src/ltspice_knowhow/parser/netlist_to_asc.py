@@ -96,6 +96,63 @@ def _looks_like_pure_node_token(tok: str) -> bool:
         return False
 
 
+_VALUE = re.compile(r'[-+.]?[\d.]|\{|.*=')
+
+
+def _is_title(lines: List[str]) -> bool:
+    """Whether the first of ``lines`` is a title.
+
+    LTspice reads every first line as one. A netlist given here may lack it,
+    so a first line that can be a part of the circuit is kept as a part.
+    """
+    line = lines[0].split(';')[0].split()
+    if not line or line[0][0] in '.*+':
+        return False
+    kind = line[0][0].upper()
+    if kind not in NetlistParser.TYPE_MAP or kind == 'O':
+        return True
+    if len(line) < 3:
+        return True
+    if kind == 'K':
+        return not _VALUE.match(line[-1])
+    if kind == 'B' and not any('=' in token for token in line[3:]):
+        return True
+    if kind in 'RCL' and len(line) > 3 and not _VALUE.match(line[3]):
+        return True
+    if kind in 'VI' and len(line) > 3 and not (
+        _VALUE.match(line[3]) or '(' in ' '.join(line[3:])
+        or re.match(r'(ac|dc|wavefile|pulse|sine?|exp|sffm|pwl|am)$', line[3], re.IGNORECASE)
+    ):
+        return True
+    known = set()
+    depth = 0
+    for other in lines[1:]:
+        tokens = other.split(';')[0].lower().split()
+        if not tokens or tokens[0][0] in '*+':
+            continue
+        if tokens[0] == '.subckt':
+            depth += 1
+        elif tokens[0] == '.ends':
+            depth -= 1
+        elif tokens[0][0] != '.' and not depth:
+            known.update(tokens[1:])
+    if not known:
+        return False
+    joined = [node.lower() in known | {'0', 'gnd'} for node in line[1:3]]
+    # A word may be a part's name; it then has to be wired at both ends.
+    word = line[0].isalpha() and len(line[0]) > 3
+    plain = kind in 'RCL' and len(line) > 3
+    return not (all(joined) if word and not plain else any(joined))
+
+
+def without_title(netlist: str) -> str:
+    """``netlist`` with its title, if it has one, emptied."""
+    lines = (netlist or '').strip().splitlines()
+    if lines and _is_title(lines):
+        lines[0] = '*'
+    return '\n'.join(lines)
+
+
 class NetlistParser:
     """SPICEネットリスト (.cir) パーサー"""
 
@@ -188,8 +245,7 @@ class NetlistParser:
             # 最初の非空行はタイトル
             if (i == 0 and subckt_accumulator is None
                     and not line.startswith('.') and not line.startswith('*')):
-                first_char = line[0].upper()
-                if first_char not in self.TYPE_MAP or first_char == 'O':
+                if _is_title(lines):
                     self.title = line
                     continue
 

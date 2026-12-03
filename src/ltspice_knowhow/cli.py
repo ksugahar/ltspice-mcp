@@ -251,8 +251,9 @@ def _warn_unparsed_lines(inp: Path, src_text: str, src_fmt: str, args) -> None:
 # =============================================================================
 
 def _count_components(netlist: str) -> int:
+    from .parser.netlist_to_asc import without_title
     n = 0
-    for line in netlist.split('\n'):
+    for line in without_title(netlist).split('\n'):
         s = line.strip()
         if s and s[0].isalpha() and not s.startswith('*') and not s.startswith('.'):
             n += 1
