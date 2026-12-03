@@ -91,6 +91,12 @@ _SEED_CASES = [
         "LTspice",
     ),
     (
+        "meas-db-complex",
+        "V1 in 0 AC 1\n.meas ac g FIND db(V(in)) AT 1k\n.ac dec 10 1 1Meg\n.end\n",
+        None,
+        "LTspice",
+    ),
+    (
         "lib-section-ngspice",
         '* t\n.lib "models.lib" TT\n.op\n.end\n',
         "ngspice",
@@ -855,6 +861,32 @@ class TestMeasTrigDegrees:
         assert "meas-trig-degrees" not in _ids(
             deck, tmp_path, dialect="ngspice", simulator="NGspiceSimulator"
         )
+
+
+@pytest.mark.parametrize(
+    ("card", "fires"),
+    [
+        (".meas ac g FIND db(V(out)) AT 1k", True),
+        (".meas ac g MAX db(V(out)/V(in))", True),
+        (".meas ac g MIN db ( V(out) ) FROM 1k TO 10k", True),
+        (".meas ac g FIND db(V(out)) WHEN mag(V(out))=0.5", True),
+        (".meas ac g FIND db(mag(V(out))) AT 1k", False),
+        (".meas ac g FIND re(db(V(out))) AT 1k", False),
+        (".meas ac g MAX db(abs(V(out)/V(in)))", False),
+        (".meas ac f WHEN db(V(out))=-3", False),
+        (".meas ac f TRIG db(V(out))=-3 RISE=1 TARG db(V(out))=-3 FALL=1", False),
+        (".meas ac g PARAM db(x)", False),
+        (".meas tran g MAX db(V(out))", False),
+    ],
+)
+def test_a_db_of_a_complex_value_in_an_ac_meas_is_a_warning(
+    tmp_path: Path, card: str, fires: bool
+):
+    """LTspice prints db(V(out)) as a complex number (recorded: log/meas_db)."""
+    deck = f"* t\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n{card}\n.ac dec 10 1 1Meg\n.end\n"
+
+    assert ("meas-db-complex" in _ids(deck, tmp_path)) is fires
+    assert RULES_BY_ID["meas-db-complex"].disposition == "warning"
 
 
 class TestValueSuffixRule:

@@ -1442,6 +1442,11 @@ async def _value_from_operating_point(
             present += f", ... ({len(flat)} total)"
         unread = op.get("device_table_unread")
         why = f" {unread['detail']}" if unread is not None else ""
+        if services.read_signal(raw, recipe.expr).refused == "expression":
+            why += (
+                " It reads as an expression, and expr names one value: read the values "
+                "it is made of and combine them."
+            )
         raise ResultError(
             f"{recipe.expr!r} is not present in this operating-point "
             f"result.{naming_note(raw.header, recipe.expr)} Address a value by the name it "

@@ -1687,6 +1687,14 @@ async def _build_step_plan(
     return _RawStepPlan(steps.plan(get_step_count(raw), step_values), raw.descriptor)
 
 
+def _first_step_only(count: int) -> str:
+    """What a request that chose no step is told about a run of several."""
+    return (
+        f"The run has {count} steps and this reads the first one only. "
+        "Give all_steps=true for a row per step, or step for another one."
+    )
+
+
 async def _measurement_step_plan(
     steps: StepSelection,
     source: services.AnalysisSource,
@@ -2744,6 +2752,14 @@ async def _evaluate_item(
                     records.append(_artifact_record(run, value))
                     pending.extend(artifacts)
                     continue
+                first_step_note = (
+                    None
+                    if steps.step is not None
+                    or steps.all_steps
+                    or isinstance(recipe, SummaryRecipe)
+                    or len(planned.descriptor.steps) < 2
+                    else _first_step_only(len(planned.descriptor.steps))
+                )
                 for step, step_values in step_plan:
                     if isinstance(recipe, WaveformRecipe):
                         value, artifacts = await _waveform(
@@ -2762,6 +2778,11 @@ async def _evaluate_item(
                             await _adapter_value(recipe, run.source, step, state),
                         )
                         artifacts = []
+                    if first_step_note is not None:
+                        value = {
+                            **value,
+                            "warnings": [*(value.get("warnings") or []), first_step_note],
+                        }
                     records.append(
                         Record(
                             manifest_id=run.manifest_id,

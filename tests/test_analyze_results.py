@@ -279,6 +279,43 @@ async def test_a_per_run_limit_past_the_page_cap_is_held_and_said(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fixture", "chosen", "told"),
+    [
+        ("ltspice_step_tran", {}, True),
+        ("ltspice_step_tran", {"all_steps": True}, False),
+        ("ltspice_tran_rc", {}, False),
+    ],
+)
+async def test_a_stepped_run_read_at_its_first_step_says_so(
+    state_no_sim: SessionState,
+    work_dir: Path,
+    fixture: str,
+    chosen: dict[str, Any],
+    told: bool,
+):
+    """With no step chosen, only the first step was read and nothing said it."""
+    raw = stage_recorded_fixture(work_dir, fixture)
+    data = await _analyze(
+        state_no_sim, raw, [{"key": "s", "metric": "signal_stats", "signal": "V(out)"}], **chosen
+    )
+    said = [w for w in data["results"]["s"].get("warnings", []) if "the first one only" in w]
+    assert bool(said) is told
+
+
+@pytest.mark.asyncio
+async def test_an_expression_of_an_operating_point_is_named_as_one(
+    state_no_sim: SessionState,
+    work_dir: Path,
+):
+    raw = _hierarchical_op_raw(work_dir)
+    data = await _analyze(
+        state_no_sim, raw, [{"key": "v", "metric": "value", "expr": "-V(out)"}]
+    )
+    assert "reads as an expression" in data["failures"][0]["message"]
+
+
+@pytest.mark.asyncio
 async def test_a_source_without_a_label_is_named_after_its_file(
     state_no_sim: SessionState,
     work_dir: Path,

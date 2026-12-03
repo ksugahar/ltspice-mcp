@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import itertools
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -596,6 +597,69 @@ def meas_angle_sites(cards: list[SpiceCard]) -> list[tuple[SpiceCard, list[str]]
         if functions:
             sites.append((card, functions))
     return sites
+
+
+#: The functions that give a real number of a complex one.
+_REAL_FUNCTIONS = frozenset({"mag", "abs", "re", "im", "ph", "cph"})
+_CALL_RE = re.compile(r"\b([a-z_]\w*)\s*\(", re.IGNORECASE)
+
+
+def _takes_db_of_complex(text: str, in_db: bool = False) -> bool:
+    """Whether ``text`` takes a ``db()`` of a trace, with no function that
+    gives a real number inside it or around it."""
+    position = 0
+    while (call := _CALL_RE.search(text, position)) is not None:
+        depth, end = 1, call.end()
+        while end < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        name = call[1].casefold()
+        if name not in _REAL_FUNCTIONS:
+            if name[0] in "vi" and in_db:
+                return True
+            if _takes_db_of_complex(text[call.end() : end], in_db or name == "db"):
+                return True
+        position = end
+    return False
+
+
+MEAS_DB_REASON = (
+    "In an AC .meas, db() of a complex value is complex: its real part is the dB and "
+    "its imaginary part comes from the phase. LTspice prints that complex number, so the "
+    "value read back is its length, not the dB, and MAX or MIN of it picks another point. "
+    "Write db(mag(V(out))), or measure mag(V(out)). WHEN db(V(out))=level is right."
+)
+
+
+def _meas_db_complex(
+    context: _LintContext,
+    rule: LintRule,
+) -> list[LintFinding]:
+    findings = []
+    for card in context.cards:
+        if card.kind != "meas" or card.scope != ():
+            continue
+        try:
+            meas = MeasCard.from_card(card)
+        except SpiceLexError:
+            continue
+        if meas.analysis != "ac":
+            continue
+        # A crossing search reads the level of a db() as its real part
+        # (recorded: log/meas_db).
+        words = [token.text for token in meas.body_tokens]
+        result = itertools.takewhile(lambda word: word.casefold() not in ("when", "trig"), words)
+        if _takes_db_of_complex(" ".join(result)):
+            findings.append(
+                _finding(
+                    context,
+                    rule,
+                    line=card.line_start,
+                    subject=card.name or ".meas",
+                    evidence={"reason": MEAS_DB_REASON},
+                )
+            )
+    return findings
 
 
 def _meas_trig_degrees(
@@ -1613,6 +1677,8 @@ RULES: tuple[LintRule, ...] = (
     # change that unit. The number that comes back is wrong without any sign
     # in the log, which a warning under the default lint mode does not stop.
     LintRule("meas-trig-degrees", "blocking", _meas_trig_degrees, family="ltspice"),
+    # A warning: the run goes on and its other results are right.
+    LintRule("meas-db-complex", "warning", _meas_db_complex, family="ltspice"),
     LintRule("lib-section-ngspice", "blocking", _lib_section_ngspice, family="ngspice"),
     # Blocking: native and hsa ngspice stop on a .lib that names no section,
     # and a mode that reads .lib as an include drops every card of a file
