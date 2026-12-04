@@ -732,12 +732,13 @@ _EXACT_NODE_COUNT: dict[str, int] = {
 # The keywords that carry a two-terminal element's value in place of its
 # positional value, so every positional word is a node: a capacitor defined by
 # its charge or an inductor by its flux (``C1 b 0 Q=100n*x``,
-# ``L1 c 0 Flux=1m*x``), and a source that plays a .wav file
+# ``L1 c 0 Flux=1m*x``) or by its hysteretic core (``L1 c 0 Hc=20 Bs=0.4
+# Br=0.2 ...``, run by LTspice 26), and a source that plays a .wav file
 # (``V1 a b wavefile="in.wav"``), whose second node both LTspice builds wire
 # as written, quoted or not (wavefile-source-nodes).
 _DEFINING_KEYS: dict[str, frozenset[str]] = {
     "C": frozenset({"q"}),
-    "L": frozenset({"flux"}),
+    "L": frozenset({"flux", "hc"}),
     "V": frozenset({"wavefile"}),
     "I": frozenset({"wavefile"}),
 }

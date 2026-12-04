@@ -1537,7 +1537,8 @@ def integrate_noise(
     (``onoise_spectrum``/``inoise_spectrum``). The total RMS noise in a band is
     therefore ``sqrt(∫ density² df)``: square the density, integrate over
     frequency, take the root. (Same operation LTspice runs when you Ctrl-click a
-    ``V(onoise)`` trace label.)
+    ``V(onoise)`` trace label.) A band edge between two samples is integrated up
+    to, its density read by linear interpolation.
 
     A ``.noise`` sweep may be stored high→low (the codebase treats noise axes as
     possibly descending); the axis is flipped to ascending first so the integral
@@ -1579,6 +1580,16 @@ def integrate_noise(
     i1 = int(np.searchsorted(freqs, hi, side="right"))
     fb = freqs[i0:i1]
     db = density[i0:i1]
+    # A band edge is rarely a stored sample (a sweep's 100 Hz may be stored as
+    # 100.00000000000004), so the density at each edge inside the sweep is read
+    # between its neighbours; without it the part-interval there is lost.
+    ok = np.isfinite(density)
+    if ok.any():
+        edges = [f for f in (lo, hi) if freqs[0] < f < freqs[-1] and f not in fb]
+        for f in edges:
+            at = int(np.searchsorted(fb, f))
+            fb = np.insert(fb, at, f)
+            db = np.insert(db, at, np.interp(f, freqs[ok], density[ok]))
     # A non-finite density sample (NaN/Inf at a singular point) would NaN-poison
     # the whole integral; drop those samples and flag the approximation rather
     # than return a silent NaN total.

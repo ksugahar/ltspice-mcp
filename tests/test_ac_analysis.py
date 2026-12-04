@@ -900,6 +900,19 @@ class TestIntegrateNoise:
         assert r["f_start_used"] == pytest.approx(100.0)
         assert r["f_end_used"] == pytest.approx(200.0)
 
+    def test_band_edges_between_samples_are_integrated_to(self):
+        # The sample a sweep stores for 100 Hz may be 100.00000000000004; the
+        # band still ends at 100, not at the sample before it.
+        freqs = 10.0 ** np.linspace(0.0, 3.0, 31) * (1 + 1e-15)
+        freqs[20] = np.nextafter(100.0, 200.0)
+        r = integrate_noise(freqs, np.full_like(freqs, 1e-9), 10.0, 100.0)
+        assert r["f_start_used"] == pytest.approx(10.0)
+        assert r["f_end_used"] == 100.0
+        assert r["total_rms"] == pytest.approx(1e-9 * math.sqrt(90.0), rel=1e-9)
+        # A 1/f band whose edges fall well inside a coarse sweep's intervals.
+        r = integrate_noise(freqs, 1e-9 / np.sqrt(freqs), 13.0, 110.0)
+        assert r["total_rms"] == pytest.approx(1e-9 * math.sqrt(math.log(110 / 13)), rel=0.01)
+
     def test_out_of_range_band_clips_and_warns(self):
         freqs = np.linspace(10.0, 1000.0, 100)
         density = np.full_like(freqs, 1e-9)
