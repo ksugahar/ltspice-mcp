@@ -3327,8 +3327,15 @@ class TestAttachedAnalysis:
 
         lean_value = lean["analysis"]["result"]["results"]["summary"]["values"][0]["value"]
         wide_value = wide["analysis"]["result"]["results"]["summary"]["values"][0]["value"]
-        assert not any(isinstance(value, (dict, list)) for value in lean_value.values())
-        assert any(isinstance(value, (dict, list)) for value in wide_value.values())
+        # A lean summary keeps only the blocks it is read for (its range, .four
+        # tables and AC bandwidth); the trace list comes with include.fields.
+        assert {key for key, value in lean_value.items() if isinstance(value, (dict, list))} <= {
+            "range",
+            "fourier",
+            "ac_bandwidth_metrics",
+        }
+        assert "signals" not in lean_value
+        assert isinstance(wide_value["signals"], list)
         missing = _assert_schema(
             await _completed_analysis_receipt(
                 _args(

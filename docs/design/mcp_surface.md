@@ -1274,7 +1274,9 @@ handle, both in `analyze_results` and in a `run_experiments` receipt. A
 `waveform` value is kept whole, less the run identity its row already
 carries, and so is a `plot` value's scalar leaves. A `resonance` row also
 keeps its `peaks` list, and an `ac_structure` row its `corners` list, since
-those lists are the answer.
+those lists are the answer. A `summary` row keeps its `range`, `fourier` and
+`ac_bandwidth_metrics`; its `signals` list and the rest come with
+`include.fields=["value"]`.
 
 Receipt failure rows with the same `code` and message (numbers in the message
 ignored) are merged into one row. That row is the merged failure whose
@@ -2833,7 +2835,9 @@ Suppression is per call, and `linter_version` is reported in provenance.
 | `meas-subckt-node-unsaved-ltspice` | warning | LTspice, a deck with no `.save` list: a `.meas` of a node inside a subcircuit, spelled as the build stores it, which LTspice keeps only with its "Save subcircuit node voltages" setting, off by default on both builds; the measurement fails without it |
 | `meas-ngspice-batch` | warning | ngspice: the deck runs and only the top-level `.meas` is skipped, which the run reports when it is read |
 | `meas-trig-degrees` | blocking | LTspice: a `.meas` that calls `sin`, `cos`, `tan`, `asin`, `acos`, `atan` or `atan2`, whose angle LTspice 26 and XVII read in degrees on their default settings where a B source reads radians; `verify_circuit`'s `syntax` check reports the same as `meas_trig_degrees` |
-| `meas-db-complex` | warning | LTspice: an AC `.meas` result that takes `db()` of a complex value. LTspice prints a complex number there, whose length is not the dB; `db(mag(V(out)))` is right, and so is `WHEN db(V(out))=level` |
+| `meas-db-complex` | warning | LTspice: an AC `.meas` result that takes `db()` of a complex value. LTspice prints a complex number there, whose length is not the dB; `FIND db(mag(V(out))) AT` a point is right, and so is `WHEN db(V(out))=level`; for MAX, MIN, PP or AVG, measure `mag(V(out))` and convert it |
+| `meas-ac-reduce-sign` | warning | LTspice: an AC `.meas` MAX, MIN, PP, AVG, RMS or INTEG over an expression that can be negative (a dB, a phase): LTspice compares AC values by their length and drops the sign, so MAX of `db(mag(V(out)))` gives the dB farthest from 0 (recorded on LTspice 26) |
+| `op-step-last-only` | warning | LTspice: a deck whose only analysis is `.op`, with two or more `.step` lines. LTspice 26 steps only the last one and drops the others with no word in the log (recorded on LTspice 26) |
 | `lib-section-ngspice` | blocking | ngspice in a mode it reads with its `lt`, `ps` or `s3` flag set, `kiltpsa` (the default) among them: a `.lib <file> <section>` in the deck or any file it reaches |
 | `lib-without-section-ngspice` | blocking | ngspice in a mode that does not read `.lib` as an include (native, `hsa`, any mode with `s3`): a `.lib <file>` that names no section, which ngspice stops on ("unimplemented dot command '.lib'"), or an `.include` of a file that declares sections, whose own section line it stops on. The finding names the fix: a section the file declares, or `.include` for a file with none |
 | `lib-sections-dropped-ngspice` | blocking | ngspice in a mode that reads `.lib` as an include (`lt` or `ps` set, `kiltpsa` among them): a `.lib <file>` with no section, or an `.include`, of a file that declares sections. ngspice reads the file's own `.lib <section>` line as an include of a missing file and reads none of the file's cards; ngspice-42 then runs on without them (a wrong number), ngspice-45 stops. In the deck or any file it reaches |

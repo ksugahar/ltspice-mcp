@@ -1984,6 +1984,54 @@ def test_db_of_a_complex_voltage_is_its_complex_logarithm(build: str):
         assert data["measurements"][name].get("at") == pytest.approx(1000.0, rel=1e-5)
 
 
+def test_an_ac_reduction_compares_values_by_their_length():
+    """Over an RC low-pass from 10 Hz to 100 kHz the gain runs from -0.0004 dB
+    to -40 dB. LTspice 26 reduces each value by its length, so MAX of
+    db(mag(V(out))) is -40 dB, MIN is -0.0004 dB and AVG has the wrong sign,
+    while MAX and MIN of mag(V(out)) and a FIND at 1 kHz are right. The lint
+    warns on the reductions that lose the sign and on none of the others."""
+    if not rec.has("ltspice26", "log/meas_ac_reduce.log"):
+        pytest.skip("recorded on LTspice 26 only")
+    data = parse_measurements(rec.recorded("ltspice26", "log/meas_ac_reduce.log"))
+    value = {name: entry["values"][0] for name, entry in data["measurements"].items()}
+    assert value["db_max"] == pytest.approx(-40.0, abs=0.01)
+    assert value["db_min"] == pytest.approx(-0.000434, rel=1e-3)
+    assert value["db_avg"] > 0
+    assert value["neg_max"] == pytest.approx(40.0, abs=0.01)
+    assert value["mag_max"] == pytest.approx(1.0, abs=1e-4)
+    assert value["mag_min"] == pytest.approx(0.01, rel=1e-3)
+    assert value["db_at"] == pytest.approx(-3.0103, abs=1e-3)
+    deck = INPUTS / "log/meas_ac_reduce.cir"
+    findings = lint_deck(read_spice_text(deck), deck, "ltspice", "LTspice")
+    warned = {f["subject"] for f in findings if f["rule_id"] == "meas-ac-reduce-sign"}
+    assert warned == {"db_max", "db_min", "db_pp", "db_avg", "neg_max"}
+
+
+@pytest.mark.parametrize(
+    ("case_id", "kept", "dropped"),
+    [
+        ("log/op_step_two", ".step temp", ".step param R"),
+        ("log/op_step_two_swapped", ".step param R", ".step temp"),
+    ],
+)
+def test_an_op_deck_steps_only_its_last_step_line(case_id: str, kept: str, dropped: str):
+    """Two .step lines beside a lone .op: LTspice 26 runs two steps, of the
+    last line only, and says nothing of the other. The lint names the dropped
+    line."""
+    if not rec.has("ltspice26", f"{case_id}.log"):
+        pytest.skip("recorded on LTspice 26 only")
+    text = read_spice_text(rec.recorded("ltspice26", f"{case_id}.log"))
+    steps = [line for line in text.splitlines() if line.startswith(".step")]
+    assert len(steps) == 2
+    assert all(("temp=" in line) is ("temp" in kept) for line in steps)
+    deck = INPUTS / f"{case_id}.cir"
+    findings = lint_deck(read_spice_text(deck), deck, "ltspice", "LTspice")
+    (said,) = [f for f in findings if f["rule_id"] == "op-step-last-only"]
+    lines = read_spice_text(deck).splitlines()
+    assert lines[said["evidence"]["kept_line"] - 1].startswith(kept)
+    assert lines[said["at"]["line"] - 1].startswith(dropped)
+
+
 def _lint_refusals(case_id: str) -> list[tuple[str, str]]:
     """The (rule, subject) of each blocking lint finding on a recorded input deck."""
     deck = INPUTS / f"{case_id}.cir"

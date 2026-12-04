@@ -441,7 +441,12 @@ class TestCommittedRecordings:
         assert not recorded & still_pending, (
             f"recorded on {build}, so remove `pending` from: {sorted(recorded & still_pending)}"
         )
-        expected = {case.behaviour for case in CASES.cases} - still_pending
+        generation = load_manifest(FIXTURES / build)["generation"]
+        expected = {
+            case.behaviour
+            for case in CASES.cases
+            if not case.builds or generation in case.builds or build in case.builds
+        } - still_pending
         assert recorded == expected
 
     def test_every_recorded_file_is_present_and_unchanged(self, build: str):

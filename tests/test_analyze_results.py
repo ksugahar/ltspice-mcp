@@ -346,9 +346,7 @@ async def test_an_expression_of_an_operating_point_is_named_as_one(
     work_dir: Path,
 ):
     raw = _hierarchical_op_raw(work_dir)
-    data = await _analyze(
-        state_no_sim, raw, [{"key": "v", "metric": "value", "expr": "-V(out)"}]
-    )
+    data = await _analyze(state_no_sim, raw, [{"key": "v", "metric": "value", "expr": "-V(out)"}])
     assert "reads as an expression" in data["failures"][0]["message"]
 
 
@@ -465,6 +463,33 @@ async def test_spec_verdict_incomplete_matrix(
     assert verdict["verdict"] == expected
     assert verdict["pass_count"] == 1
     assert verdict["fail_count"] == 0
+
+
+def test_a_summary_row_keeps_its_range_and_fourier_tables():
+    """A summary is read for its range and its .four tables, so the lean row
+    keeps them with the AC bandwidth; the trace list, which can be long, comes
+    only with include.fields."""
+    from ltspice_mcp.tools.analyze import _row_renderer
+
+    fourier = [{"signal": "V(out)", "thd": 16.5, "harmonics": [{"number": 1}]}]
+    value = {
+        "sim_type": "Transient Analysis",
+        "point_count": 10,
+        "range": {"time_start": 0.0, "time_end": 0.025},
+        "signals": ["time", "V(out)"],
+        "fourier": fourier,
+        "ac_bandwidth_metrics": {"f_3db": 1000.0},
+    }
+    row = _row_renderer(None, metric="summary")({"circuit": "c", "value": value})
+    assert row["value"] == {
+        "sim_type": "Transient Analysis",
+        "point_count": 10,
+        "range": {"time_start": 0.0, "time_end": 0.025},
+        "fourier": fourier,
+        "ac_bandwidth_metrics": {"f_3db": 1000.0},
+    }
+    full = _row_renderer(["value"], metric="summary")({"circuit": "c", "value": value})
+    assert full["value"]["signals"] == ["time", "V(out)"]
 
 
 def test_a_null_include_reads_as_omitted(work_dir: Path):

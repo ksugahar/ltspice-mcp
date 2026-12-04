@@ -110,7 +110,7 @@ UNRECORDED: dict[str, dict[str, int]] = {
     "declaration": {"ltspice26": 11, "ltspice17": 11},
     "value-number": {"ltspice26": 162, "ltspice17": 162},
     "expression-value": {"ltspice26": 76, "ltspice17": 76},
-    "printed-measurement": {"ltspice26": 416, "ltspice17": 415},
+    "printed-measurement": {"ltspice26": 413, "ltspice17": 415},
     "log-condition": {"ltspice26": 20, "ltspice17": 21},
     "step-value": {"ltspice26": 56, "ltspice17": 56},
     "results-layout": {"ltspice26": 85, "ltspice17": 87},

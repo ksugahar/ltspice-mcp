@@ -367,9 +367,7 @@ def _unsaved(context: _LintContext) -> list[_Unsaved]:
     coverage = _coverage(context)
     if coverage is None:
         return []
-    stored = {
-        entry.read.key for entry in coverage.saves if entry.read.key is not None
-    }
+    stored = {entry.read.key for entry in coverage.saves if entry.read.key is not None}
     unsettled = any(not entry.read.established for entry in coverage.saves)
     saved = sorted({_shown(entry.text) for entry in coverage.saves if entry.read.key})
     by_card: dict[int, _Unsaved] = {}
@@ -474,9 +472,7 @@ def _save_name_not_stored(context: _LintContext, rule: LintRule) -> list[LintFin
     return found
 
 
-def _save_meas_spelling_unestablished(
-    context: _LintContext, rule: LintRule
-) -> list[LintFinding]:
+def _save_meas_spelling_unestablished(context: _LintContext, rule: LintRule) -> list[LintFinding]:
     """Each ``.save`` or ``.meas`` name whose reading by the run's reader is
     not established, so no rule refuses on it."""
     coverage = _coverage(context)
@@ -495,9 +491,7 @@ def _save_meas_spelling_unestablished(
     ]
 
 
-def _meas_subckt_node_unsaved_ltspice(
-    context: _LintContext, rule: LintRule
-) -> list[LintFinding]:
+def _meas_subckt_node_unsaved_ltspice(context: _LintContext, rule: LintRule) -> list[LintFinding]:
     """A ``.meas`` of a node inside a subcircuit in a deck with no ``.save``
     list: LTspice keeps such nodes only with "Save subcircuit node voltages"
     on, which is off by default on both builds (recorded:
@@ -626,9 +620,108 @@ def _takes_db_of_complex(text: str, in_db: bool = False) -> bool:
 MEAS_DB_REASON = (
     "In an AC .meas, db() of a complex value is complex: its real part is the dB and "
     "its imaginary part comes from the phase. LTspice prints that complex number, so the "
-    "value read back is its length, not the dB, and MAX or MIN of it picks another point. "
-    "Write db(mag(V(out))), or measure mag(V(out)). WHEN db(V(out))=level is right."
+    "value read back is its length, not the dB. FIND db(mag(V(out))) AT a point is right, "
+    "and so is WHEN db(V(out))=level. For MAX, MIN, PP or AVG, measure mag(V(out)) and "
+    "convert it to dB yourself: LTspice compares AC values by their length, so MAX of "
+    "db(mag(V(out))) gives the dB farthest from 0 (recorded: log/meas_ac_reduce)."
 )
+
+
+#: The .meas forms that reduce an AC sweep to one value.
+_AC_REDUCTIONS = frozenset({"max", "min", "pp", "avg", "rms", "integ"})
+#: The words that end a .meas expression.
+_MEAS_EXPRESSION_END = frozenset({"from", "to", "when", "trig", "targ", "at"})
+
+MEAS_AC_REDUCE_REASON = (
+    "In an AC .meas, LTspice compares values by their length and drops their sign, "
+    "so MAX, MIN, PP and AVG of an expression that can be negative, such as a dB or "
+    "a phase, give wrong numbers: over an RC low-pass, MAX of db(mag(V(out))) gives "
+    "-40 dB and AVG gives +31 (recorded on LTspice 26: log/meas_ac_reduce). Measure "
+    "MAX or MIN of mag(V(out)) and convert it to dB yourself, or read the curve with "
+    "a recipe."
+)
+
+
+def _length_is_value(expression: str) -> bool:
+    """Whether an AC expression is one call whose length is the number meant:
+    V(...), I(...), mag(...) or abs(...), with nothing outside it."""
+    text = expression.strip()
+    call = re.match(r"(mag|abs|v|i)\s*\(", text, re.IGNORECASE)
+    if call is None:
+        return False
+    depth = 0
+    for index in range(call.end() - 1, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[index], 0)
+        if depth == 0:
+            return index == len(text) - 1
+    return False
+
+
+def _meas_ac_reduce_sign(
+    context: _LintContext,
+    rule: LintRule,
+) -> list[LintFinding]:
+    findings = []
+    for card in context.cards:
+        if card.kind != "meas" or card.scope != ():
+            continue
+        try:
+            meas = MeasCard.from_card(card)
+        except SpiceLexError:
+            continue
+        words = [token.text for token in meas.body_tokens]
+        if meas.analysis != "ac" or not words or words[0].casefold() not in _AC_REDUCTIONS:
+            continue
+        expression = " ".join(
+            itertools.takewhile(
+                lambda word: word.casefold() not in _MEAS_EXPRESSION_END, words[1:]
+            )
+        )
+        # A db() of a complex value is meas-db-complex's, whose reason says this too.
+        if not expression or _length_is_value(expression) or _takes_db_of_complex(expression):
+            continue
+        findings.append(
+            _finding(
+                context,
+                rule,
+                line=card.line_start,
+                subject=card.name or ".meas",
+                evidence={"reason": MEAS_AC_REDUCE_REASON, "expression": expression},
+            )
+        )
+    return findings
+
+
+def _op_step_last_only(
+    context: _LintContext,
+    rule: LintRule,
+) -> list[LintFinding]:
+    """An .op deck with two or more .step lines: LTspice 26 steps only the last
+    one (recorded: log/op_step_two and log/op_step_two_swapped)."""
+    heads = [(card, directive_head(card)) for card in context.cards if card.kind == "directive"]
+    steps = [card for card, head in heads if head == ".step"]
+    if len(steps) < 2 or not any(head == ".op" for _, head in heads):
+        return []
+    if any(head[1:] in EXCLUSIVE_ANALYSIS_KINDS for _, head in heads):
+        return []
+    return [
+        _finding(
+            context,
+            rule,
+            line=card.line_start,
+            subject=".step",
+            evidence={
+                "kept_line": steps[-1].line_start,
+                "reason": (
+                    "When .op is the deck's only analysis, LTspice 26 steps only the last "
+                    ".step line and drops the others without a word in the log "
+                    "(recorded: log/op_step_two). Sweep one quantity with .dc (for "
+                    "example .dc temp 0 100 50) and step the other with .step."
+                ),
+            },
+        )
+        for card in steps[:-1]
+    ]
 
 
 def _meas_db_complex(
@@ -1679,6 +1772,9 @@ RULES: tuple[LintRule, ...] = (
     LintRule("meas-trig-degrees", "blocking", _meas_trig_degrees, family="ltspice"),
     # A warning: the run goes on and its other results are right.
     LintRule("meas-db-complex", "warning", _meas_db_complex, family="ltspice"),
+    # Warnings: the run goes on and the deck's other results are right.
+    LintRule("meas-ac-reduce-sign", "warning", _meas_ac_reduce_sign, family="ltspice"),
+    LintRule("op-step-last-only", "warning", _op_step_last_only, family="ltspice"),
     LintRule("lib-section-ngspice", "blocking", _lib_section_ngspice, family="ngspice"),
     # Blocking: native and hsa ngspice stop on a .lib that names no section,
     # and a mode that reads .lib as an include drops every card of a file

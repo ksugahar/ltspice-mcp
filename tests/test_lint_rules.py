@@ -97,6 +97,19 @@ _SEED_CASES = [
         "LTspice",
     ),
     (
+        "meas-ac-reduce-sign",
+        "V1 in 0 AC 1\n.meas ac g MAX db(mag(V(in)))\n.ac dec 10 1 1Meg\n.end\n",
+        None,
+        "LTspice",
+    ),
+    (
+        "op-step-last-only",
+        "V1 in 0 1\nR1 in 0 {R}\n.param R=1k\n.step param R 1k 2k 1k\n.step temp 0 50 50\n"
+        ".op\n.end\n",
+        None,
+        "LTspice",
+    ),
+    (
         "lib-section-ngspice",
         '* t\n.lib "models.lib" TT\n.op\n.end\n',
         "ngspice",
@@ -861,6 +874,54 @@ class TestMeasTrigDegrees:
         assert "meas-trig-degrees" not in _ids(
             deck, tmp_path, dialect="ngspice", simulator="NGspiceSimulator"
         )
+
+
+@pytest.mark.parametrize(
+    ("card", "fires"),
+    [
+        (".meas ac g MAX db(mag(V(out)))", True),
+        (".meas ac g MIN 20*log10(mag(V(out))) FROM 1k TO 10k", True),
+        (".meas ac g AVG ph(V(out))", True),
+        (".meas ac g PP -mag(V(out))", True),
+        (".meas ac g MAX mag(V(out))-mag(V(in))", True),
+        (".meas ac g MAX mag(V(out))", False),
+        (".meas ac g MIN abs(V(out)/V(in)) FROM 1k TO 10k", False),
+        (".meas ac g MAX V(out)", False),
+        (".meas ac g FIND db(mag(V(out))) AT 1k", False),
+        (".meas ac g MAX db(V(out))", False),
+        (".meas tran g MAX -V(out)", False),
+    ],
+)
+def test_a_reduction_of_a_signed_ac_expression_is_a_warning(
+    tmp_path: Path, card: str, fires: bool
+):
+    """LTspice reduces an AC sweep by the length of each value
+    (recorded: log/meas_ac_reduce). A db() of a complex value is
+    meas-db-complex's, so this rule leaves it."""
+    deck = f"* t\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n{card}\n.ac dec 10 1 1Meg\n.end\n"
+
+    assert ("meas-ac-reduce-sign" in _ids(deck, tmp_path)) is fires
+    assert RULES_BY_ID["meas-ac-reduce-sign"].disposition == "warning"
+
+
+@pytest.mark.parametrize(
+    ("cards", "fires"),
+    [
+        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.op", 1),
+        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.step param C 1 2 1\n.op", 2),
+        (".step param R 1k 2k 1k\n.op", 0),
+        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.tran 1m", 0),
+        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.op\n.tran 1m", 0),
+    ],
+)
+def test_two_steps_beside_a_lone_op_are_a_warning(tmp_path: Path, cards: str, fires: int):
+    """LTspice 26 steps only the last .step of an .op deck (recorded:
+    log/op_step_two). Every line it drops is named."""
+    deck = f"* t\nV1 in 0 1\nR1 in 0 {{R}}\n.param R=1k C=1\n{cards}\n.end\n"
+    findings = lint_deck(deck, tmp_path / "t.cir", None, "LTspice")
+    said = [f for f in findings if f["rule_id"] == "op-step-last-only"]
+    assert len(said) == fires
+    assert RULES_BY_ID["op-step-last-only"].disposition == "warning"
 
 
 @pytest.mark.parametrize(

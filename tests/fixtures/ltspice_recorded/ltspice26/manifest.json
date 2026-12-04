@@ -9118,6 +9118,36 @@
         ".raw"
       ]
     },
+    "log/meas_ac_reduce": {
+      "behaviour": "log-meas-ac-reduce",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/meas_ac_reduce.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 0,
+      "inputs": {
+        "log/meas_ac_reduce.cir": "37be3a1d9529881b65bc22f2cca9a509081dcdcf8a72dcbb1010cfb253d2a771"
+      },
+      "kind": "run",
+      "outputs": {
+        "log/meas_ac_reduce.log": {
+          "bytes": 887,
+          "sha256": "2491d0037c0befb112c1f4209b95c99aa1d992f852953673ec805705806b1c17"
+        }
+      },
+      "reported_build": "LTspice 26.1.1 for Windows",
+      "stopped": false,
+      "written": [
+        ".db",
+        ".log",
+        ".op.raw",
+        ".raw"
+      ]
+    },
     "log/meas_bad_syntax": {
       "behaviour": "log-meas-failed",
       "command": [
@@ -10019,6 +10049,66 @@
       "stopped": false,
       "written": [
         ".log",
+        ".raw"
+      ]
+    },
+    "log/op_step_two": {
+      "behaviour": "log-op-step-last",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/op_step_two.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 0,
+      "inputs": {
+        "log/op_step_two.cir": "6528d1073f1c7027c52bd9201ec84ed422df610715bbc533af1dc2ddc32ea129"
+      },
+      "kind": "run",
+      "outputs": {
+        "log/op_step_two.log": {
+          "bytes": 639,
+          "sha256": "d5d7878e318117d6330fafbc4f80fcedcea172f516168c3919d0e0b0725e4b38"
+        }
+      },
+      "reported_build": "LTspice 26.1.1 for Windows",
+      "stopped": false,
+      "written": [
+        ".db",
+        ".log",
+        ".log.raw",
+        ".raw"
+      ]
+    },
+    "log/op_step_two_swapped": {
+      "behaviour": "log-op-step-last",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/op_step_two_swapped.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 0,
+      "inputs": {
+        "log/op_step_two_swapped.cir": "f022475d0d136598f86b14e9301c0ba88a1eee9120d502400d60b05ce1b67c86"
+      },
+      "kind": "run",
+      "outputs": {
+        "log/op_step_two_swapped.log": {
+          "bytes": 647,
+          "sha256": "7ab62048e2641e6dc84fca467d2e6c5ce75c8452c2ea832cb94510530a3bd727"
+        }
+      },
+      "reported_build": "LTspice 26.1.1 for Windows",
+      "stopped": false,
+      "written": [
+        ".db",
+        ".log",
+        ".log.raw",
         ".raw"
       ]
     },

@@ -1019,6 +1019,14 @@ model = ["lib/log_parser.py", "assets/guide/fundamentals.md", "lib/log_parser.py
 inputs = ["log/meas_db.cir"]
 keep = ["log"]
 
+[behaviour.log-meas-ac-reduce]
+summary = "MAX, MIN, PP and AVG over an AC .meas expression compare complex values by their length, so the sign of a real negative expression is lost: MAX of db(mag(V(out))) over an RC low-pass gives -40 dB, the dB farthest from 0, and MIN gives -0.0004 dB. MAX and MIN of mag(V(out)) are right, and so is FIND db(mag(V(out))) AT a point. Recorded on LTspice 26 only."
+model = ["lib/lint_rules.py"]
+
+[behaviour.log-op-step-last]
+summary = "A deck whose only analysis is .op, with two .step lines: LTspice 26 steps only the last .step line and drops the other with no word in the log. The same lines in the other order step the other one. Recorded on LTspice 26 only."
+model = ["lib/lint_rules.py"]
+
 [behaviour.log-meas-when-threshold]
 summary = "How a WHEN is printed when its threshold is not a plain number: a parameter, an expression, a braced expression and another measurement, in a transient and an AC analysis, alone and in the tables of a stepped run. The stepped decks step a parameter written Rv, whose name both builds write in lower case in the log (.step rv=1000)."
 model = ["lib/log_parser.py", "lib/log_decode.py", "lib/metrics.py", "lib/step_values.py", "tools/analyze.py", "tools/inspect_tools.py", "api/_primitives.py", "lib/log_parser.py:printed_measurements", "lib/log_parser.py:parse_measurements"]
@@ -3072,6 +3080,31 @@ g1k = "find_at"
 gmax = "max"
 fc = { form = "when", level = "number" }
 bw = { form = "trig_targ", printed = "line_bare" }
+
+# Recorded on LTspice 26 only. A reduction compares AC values by their
+# length, so db_max holds -40 dB and db_min -0.0004 dB; the line is printed as
+# any AC result is (test_an_ac_reduction_compares_values_by_their_length).
+[[grid.printed-measurement.cell]]
+cases = ["log/meas_ac_reduce"]
+at = { analysis = "ac", stepped = "no", outcome = "value", printed = "line", complex_format = "default" }
+[grid.printed-measurement.cell.items]
+db_max = "max"
+db_min = "min"
+db_pp = "pp"
+db_avg = "avg"
+neg_max = "max"
+mag_max = "max"
+mag_min = "min"
+db_at = "find_at"
+
+# Recorded on LTspice 26 only: two .step lines beside a lone .op run the last
+# line's two steps, and the measurement is printed as a table of them
+# (test_an_op_deck_steps_only_its_last_step_line).
+[[grid.printed-measurement.cell]]
+cases = ["log/op_step_two", "log/op_step_two_swapped"]
+at = { analysis = "op", stepped = "yes", outcome = "value", printed = "table" }
+[grid.printed-measurement.cell.items]
+v = "find"
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_step"]
@@ -7747,3 +7780,24 @@ at = { follows = "keyed" }
 [grid.element-node.cell.items]
 V1 = { letter = "V", nodes = ["a", "b"] }
 I1 = { letter = "I", nodes = ["d"] }
+
+[[case]]
+id = "log/meas_ac_reduce"
+behaviour = "log-meas-ac-reduce"
+source = "log/meas_ac_reduce.cir"
+keep = ["log"]
+builds = ["current"]
+
+[[case]]
+id = "log/op_step_two"
+behaviour = "log-op-step-last"
+source = "log/op_step_two.cir"
+keep = ["log"]
+builds = ["current"]
+
+[[case]]
+id = "log/op_step_two_swapped"
+behaviour = "log-op-step-last"
+source = "log/op_step_two_swapped.cir"
+keep = ["log"]
+builds = ["current"]
