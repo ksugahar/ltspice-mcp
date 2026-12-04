@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from ltspice_mcp.config import ServerConfig
+from ltspice_mcp.lib.result_observations import one_note_per_cause
 from ltspice_mcp.lib.store import OwnerLiveness
 from ltspice_mcp.state import SessionState
 from tests import _ltspice_recorded as rec
@@ -518,6 +519,86 @@ def state_ltspice(config: ServerConfig) -> SessionState:
     """A session whose stand-in simulator is LTspice, as a deck's reader and a
     run's producer are named by the simulator's family."""
     return SessionState.create(config, available={"ltspice": type("LTspice", (FakeSim,), {})})
+
+
+async def test_a_batch_tells_the_subcircuit_note_once(
+    state_ltspice: SessionState, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Circuits whose raws miss their subcircuits' inner nodes for the same
+    causes share one note, on the receipt, the attached analysis and a read of
+    the job; its evidence names each circuit."""
+    from tests.conftest import terminal_experiment
+
+    replaying_simulator(
+        monkeypatch,
+        rec.recorded("ltspice26", "raw/subckt_names_tran.raw"),
+        rec.recorded("ltspice26", "raw/subckt_names_tran.log"),
+    )
+    paths = []
+    for name in ("one", "two", "three"):
+        deck = work_dir / f"{name}.cir"
+        shutil.copyfile(INPUTS / "raw/subckt_names_tran.cir", deck)
+        paths.append(deck)
+    recipes = [{"key": "s", "metric": "summary"}]
+    receipt = await terminal_experiment(
+        state_ltspice,
+        {
+            "request_id": "subckt-note-once",
+            "circuits": [{"path": str(path), "id": path.stem} for path in paths],
+            "execution": {"wait_s": 60},
+            "lint": "off",
+            "analyze": {"recipes": recipes},
+        },
+    )
+    assert receipt["status"] == "completed", receipt
+    read = await dispatched(
+        state_ltspice,
+        "analyze_results",
+        sources=[{"job_id": receipt["job_id"]}],
+        recipes=recipes,
+    )
+    for data in (receipt, receipt["analysis"]["result"], read):
+        (said,) = _subcircuit_nodes(data["observations"])
+        evidence = said["evidence"]
+        assert [evidence["circuit"], *(item["circuit"] for item in evidence["also"])] == [
+            "one",
+            "two",
+            "three",
+        ]
+        assert all(item["example"] == evidence["example"] for item in evidence["also"])
+        assert said["detail"].endswith(
+            "The same holds for 2 other circuits, named in evidence.also."
+        )
+        assert said["detail"].count("What decides it") == 1
+
+
+def _note(circuit: str, causes: str, example: str = "V(x1:m)", code: str = "") -> dict[str, Any]:
+    return {
+        "code": code or "subcircuit_nodes_not_saved",
+        "kind": "coverage",
+        "detail": f"The raw of {circuit} holds none. What decides it: {causes}.",
+        "evidence": {"circuit": circuit, "example": example, "saves": False},
+    }
+
+
+def test_notes_with_other_causes_or_codes_stay_apart():
+    """Only notes of one code and one cause are told together, a repeat of one
+    circuit's note is dropped, and the rest keep their order and text."""
+    given = [
+        _note("a", "setting"),
+        _note("b", "save cards"),
+        _note("c", "setting", "V(x2:n)"),
+        _note("a", "setting"),
+        _note("a", "setting", code="saves_not_stored"),
+        _note("d", "setting", code="saves_not_stored"),
+    ]
+    before = json.dumps(given)
+    first, other, *rest = one_note_per_cause(given)
+    assert json.dumps(given) == before
+    assert first["evidence"]["also"] == [{"circuit": "c", "example": "V(x2:n)"}]
+    assert "1 other circuit, named" in first["detail"]
+    assert other == given[1]
+    assert rest == given[4:]
 
 
 def _subcircuit_nodes(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:

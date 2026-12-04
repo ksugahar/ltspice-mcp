@@ -1513,7 +1513,7 @@ def analyze_thd(
             f0 = whole / span
         f0_source = "detected"
         warnings.append(
-            f"Fundamental auto-detected as {f0:g} Hz (largest FFT bin); pass "
+            f"Fundamental auto-detected as {f0:g} Hz (the spectrum's largest peak); pass "
             "fundamental= if that is wrong."
         )
 

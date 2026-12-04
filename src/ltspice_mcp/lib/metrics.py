@@ -815,7 +815,11 @@ def aggregate_log_measurements(
         # batch mode"), not an error. Reporting "no diagnostics" while every
         # other tool shows the cause is misleading.
         diags = list(meas_data.get("errors") or []) + list(meas_data.get("warnings") or [])
-        err_block = diagnostics_block(diags, "(log contained no .MEAS results and no diagnostics)")
+        err_block = diagnostics_block(
+            diags,
+            "(log contained no .MEAS results and no diagnostics: the deck may have no "
+            ".meas card, or none for the analysis it ran)",
+        )
         raise ResultError(f"No .MEAS results in log:\n{err_block}")
 
     flat_values = {name: result_numbers(entry) for name, entry in measurements.items()}

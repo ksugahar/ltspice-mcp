@@ -55,7 +55,10 @@ from ltspice_mcp.lib.projection import (
 from ltspice_mcp.lib.raw_parser import other_raw_path
 from ltspice_mcp.lib.reply_cuts import CUT, ITEMS, NEVER, rows
 from ltspice_mcp.lib.response_budget import estimate_tokens
-from ltspice_mcp.lib.result_observations import measurements_failed_in_every_run
+from ltspice_mcp.lib.result_observations import (
+    measurements_failed_in_every_run,
+    one_note_per_cause,
+)
 from ltspice_mcp.lib.sheet_results import places_results, sheets_reported
 from ltspice_mcp.lib.simulator_build import SimulatorExecutable
 from ltspice_mcp.state import SessionState
@@ -1773,7 +1776,7 @@ def snapshot_receipt(
         native_by_key=native_by_key,
         completeness=copy.deepcopy(job.completeness),
         failures=tuple(copy.deepcopy(job.failures)),
-        observations=tuple(observations),
+        observations=tuple(one_note_per_cause(observations)),
         artifacts=tuple(copy.deepcopy(job.artifacts)),
         analysis_status=analysis.status,
         analysis_result=copy.deepcopy(analysis.result),

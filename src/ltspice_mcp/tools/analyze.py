@@ -114,6 +114,7 @@ from ltspice_mcp.lib.result_observations import (
     compressed_xvii_observation,
     deck_observation_inputs,
     measurements_failed_in_every_run,
+    one_note_per_cause,
 )
 from ltspice_mcp.lib.signal_analysis import downsample_minmax_traces
 from ltspice_mcp.lib.simulator_build import Producer
@@ -1506,7 +1507,7 @@ async def _create_result_set(args: AnalyzeResultsInput, state: SessionState, dea
         "request_hash": _request_digest(args),
         "resolved_runs": [_serialize_run(run) for run in runs],
         "missing": missing,
-        "observations": [observation.wire() for observation in observations],
+        "observations": one_note_per_cause(observation.wire() for observation in observations),
     }
     if loop.time() >= initialization_deadline:
         raise AnalysisDeadlineExceeded(
