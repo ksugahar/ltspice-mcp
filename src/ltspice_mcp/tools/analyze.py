@@ -1691,7 +1691,8 @@ def _first_step_only(count: int) -> str:
     """What a request that chose no step is told about a run of several."""
     return (
         f"The run has {count} steps and this reads the first one only. "
-        "Give all_steps=true for a row per step, or step for another one."
+        "Give all_steps=true for a row per step, or step for another one, beside "
+        "'recipes' (in run_experiments: in its analyze block), not inside a recipe."
     )
 
 

@@ -1376,6 +1376,40 @@ def _detect_fundamental(t: np.ndarray, y: np.ndarray) -> float | None:
     return float(freqs[k])
 
 
+def _refine_fundamental(t: np.ndarray, y: np.ndarray, f0: float) -> float | None:
+    """The frequency near ``f0`` whose phase does not drift over the record.
+
+    ``y`` is projected on ``f0`` over the first and the last whole periods, half
+    of the record each. The phase between the two, over the time between them,
+    is how far ``f0`` is off; harmonics drop out because each part is whole
+    periods. Repeated from the new frequency, which settles in a few rounds.
+    None when the record holds fewer than two periods or the answer leaves the
+    half-bin neighbourhood of ``f0`` (no steady tone there).
+    """
+    t0, span = float(t[0]), float(t[-1]) - float(t[0])
+    f = f0
+    for _ in range(4):
+        n = _whole_periods(f * span)
+        if n < 2:
+            return None
+        m = n // 2
+        size = min(_next_pow2(max(t.size, 64 * m)), 1 << 18)
+        u = np.arange(size) * (m / f / size)
+        gap = (n - m) / f
+        turn = np.exp(-2j * np.pi * f * u)
+        first = np.sum(np.interp(t0 + u, t, y) * turn)
+        last = np.sum(np.interp(t0 + gap + u, t, y) * turn)
+        if first == 0 or last == 0:
+            return None
+        step = float(np.angle(last * np.conj(first))) / (2 * np.pi * gap)
+        f += step
+        if abs(f - f0) > 0.5 / span:
+            return None
+        if abs(step) * span < 1e-7:
+            break
+    return f
+
+
 def _whole_periods(cycles: float) -> int:
     """The whole periods in a window spanning ``cycles`` of them. The small
     allowance keeps a window that is an exact number of periods, give or take
@@ -1472,7 +1506,11 @@ def analyze_thd(
                 "Could not detect a fundamental frequency; pass fundamental= "
                 "(the signal may be aperiodic or too short)."
             )
-        f0 = det
+        f0 = _refine_fundamental(t, y, det) or det
+        # A record of whole periods stays one when the estimate is a hair low.
+        whole = round(f0 * span)
+        if whole >= 1 and abs(f0 * span - whole) < 1e-5:
+            f0 = whole / span
         f0_source = "detected"
         warnings.append(
             f"Fundamental auto-detected as {f0:g} Hz (largest FFT bin); pass "
@@ -1547,6 +1585,24 @@ def analyze_thd(
                 "Fundamental did not land exactly on an FFT bin (window is not an "
                 "integer number of cycles — e.g. an imprecise fundamental); THD is "
                 "approximate. Pass a precise fundamental= for an exact result."
+            )
+    if f0_source == "given" and window == "coherent":
+        # A rectangular window off by e cycles leaks about 1.8*e of the tone
+        # into the other bins, which THD+N counts in full and THD in part.
+        strongest = _detect_fundamental(t, y)
+        near = strongest is not None and abs(strongest - f0) < 0.1 * f0
+        measured = _refine_fundamental(t, y, strongest) if near and strongest else None
+        if measured is not None and 1.8 * abs(measured - f0) * n_cyc / f0 > 1e-3:
+            leaked = 1.8 * abs(measured - f0) * n_cyc / f0
+            warnings.append(
+                f"The signal's fundamental is {measured:.7g} Hz, not the given {f0:.7g} Hz. "
+                + (
+                    "thd and thd_n mostly measure that difference and are not the "
+                    "signal's distortion. "
+                    if leaked > 0.05
+                    else f"The difference alone puts about {leaked:.2g} (ratio) in thd_n. "
+                )
+                + f"Give fundamental_hz={measured:.7g}, or leave it out."
             )
 
     def _bin_mag(target: float) -> tuple[float, float]:

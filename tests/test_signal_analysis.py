@@ -1499,6 +1499,34 @@ class TestAnalyzeThd:
         assert r["coherent"] is False
         assert any("did not land" in w or "leakage" in w.lower() for w in r["warnings"])
 
+    def test_autodetected_pure_sine_has_no_distortion(self):
+        # The detected fundamental was off by 0.14 cycles over the record, which
+        # leaked 2.5 % of the tone into THD+N.
+        f0 = 9890.0
+        t = np.linspace(0.0, 0.02, 40001)
+        r = analyze_thd(t, np.sin(2 * np.pi * f0 * t))
+        assert r["fundamental_hz"] == pytest.approx(f0, rel=1e-6)
+        assert r["coherent"] is True
+        assert r["thd_ratio"] < 1e-4
+        assert r["thd_n_ratio"] < 1e-3
+
+    @pytest.mark.parametrize(
+        ("given", "mostly"), [(10000.0, True), (9889.3, False), (9890.0, None), (4945.0, None)]
+    )
+    def test_a_given_fundamental_off_the_signals_is_named(self, given: float, mostly: bool | None):
+        f0 = 9890.0
+        t = np.linspace(0.0, 0.02, 40001)
+        y = np.sin(2 * np.pi * f0 * t) + 0.01 * np.sin(2 * np.pi * 2 * f0 * t)
+        said = [
+            w
+            for w in analyze_thd(t, y, fundamental=given)["warnings"]
+            if "signal's fundamental" in w
+        ]
+        assert bool(said) is (mostly is not None)
+        if said:
+            assert "9890 Hz" in said[0]
+            assert ("not the signal's distortion" in said[0]) is mostly
+
     def test_downsample_resample_warns_aliasing(self):
         # When the FFT-length cap forces n_fft below the window's sample count we
         # down-sample, and content above the new Nyquist folds in. Surface it.

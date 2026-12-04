@@ -102,7 +102,9 @@ _INTERIOR_FRAC = 0.1
 # ---------------------------------------------------------------------------
 
 
-def prepare_ac_arrays(freqs_raw: np.ndarray, H_raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def prepare_ac_arrays(
+    freqs_raw: np.ndarray, H_raw: np.ndarray, *, min_points: int = 3
+) -> tuple[np.ndarray, np.ndarray]:
     """Coerce a raw-file axis and trace into clean (freqs, H) arrays.
 
     - Frequency axis is made real-valued (LTspice stores it as complex with
@@ -113,11 +115,13 @@ def prepare_ac_arrays(freqs_raw: np.ndarray, H_raw: np.ndarray) -> tuple[np.ndar
     - Trace must be complex (transient traces are rejected — that's the
       caller's job on the happy path, but we also check here so unit tests
       on the pure lib fail fast).
+    - ``min_points`` is the fewest the caller can use: three for a response,
+      one for the gain at a frequency the run itself solved.
     """
     if len(freqs_raw) != len(H_raw):
         raise ValueError(f"Axis and wave have different lengths: {len(freqs_raw)} vs {len(H_raw)}")
-    if len(freqs_raw) < 3:
-        raise ValueError(f"AC sweep has only {len(freqs_raw)} points; need at least 3")
+    if len(freqs_raw) < min_points:
+        raise ValueError(f"AC sweep has only {len(freqs_raw)} points; need at least {min_points}")
     if not np.iscomplexobj(H_raw):
         raise ValueError(
             "AC analysis tools require complex transfer-function data; got real-valued "
@@ -146,10 +150,10 @@ def prepare_ac_arrays(freqs_raw: np.ndarray, H_raw: np.ndarray) -> tuple[np.ndar
     if not finite_mask.all():
         freqs = freqs[finite_mask]
         H = H[finite_mask]
-        if len(freqs) < 3:
+        if len(freqs) < min_points:
             raise ValueError(
                 "After dropping non-finite samples, AC sweep has fewer than "
-                "3 points — nothing to analyze"
+                f"{min_points} points — nothing to analyze"
             )
 
     return freqs, H

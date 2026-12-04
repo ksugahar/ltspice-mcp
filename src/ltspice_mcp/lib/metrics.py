@@ -613,6 +613,8 @@ async def load_ac_signal(
     signal: str,
     step: int,
     state: SessionState,
+    *,
+    min_points: int = 3,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load ``(freqs, H)`` for an AC signal. Rejects transient data.
 
@@ -667,7 +669,7 @@ async def load_ac_signal(
     if expression.negated:
         wave = -wave
     try:
-        return prepare_ac_arrays(axis, wave)
+        return prepare_ac_arrays(axis, wave, min_points=min_points)
     except ValueError as e:
         raise ResultError(str(e)) from e
 
@@ -2262,7 +2264,17 @@ async def gain_at(
     if len(frequencies) > 1000:
         raise ResultError(f"Too many frequencies ({len(frequencies)}); cap is 1000")
     freqs_q = [parse_freq(f, "frequency") for f in frequencies]
-    freqs, h = await load_ac_signal(source, signal, step, state)
+    freqs, h = await load_ac_signal(source, signal, step, state, min_points=1)
+    if len(freqs) < 3:
+        # One or two solved frequencies are no sweep to read between, but each
+        # of them is an answer.
+        for f in freqs_q:
+            if not np.any(np.isclose(freqs, f, rtol=1e-9, atol=0.0)):
+                raise ResultError(
+                    f"The AC run solved only {', '.join(f'{x:g}' for x in freqs)} Hz, so there "
+                    f"is no gain at {f:g} Hz. Ask for a solved frequency, or sweep at "
+                    "least 3 points around it."
+                )
     points, warnings = run_compute(
         gain_at_frequencies,
         freqs,

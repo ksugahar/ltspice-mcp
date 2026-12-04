@@ -301,6 +301,43 @@ async def test_a_stepped_run_read_at_its_first_step_says_so(
     )
     said = [w for w in data["results"]["s"].get("warnings", []) if "the first one only" in w]
     assert bool(said) is told
+    assert all("beside 'recipes'" in w and "not inside a recipe" in w for w in said)
+
+
+@pytest.mark.asyncio
+async def test_bode_point_reads_a_run_of_one_frequency_at_that_frequency(
+    state_no_sim: SessionState,
+    work_dir: Path,
+):
+    """``.ac list 100`` is the whole answer at 100 Hz, and none elsewhere."""
+    raw = work_dir / "one.raw"
+    lines = [
+        "Title: t",
+        "Date: d",
+        "Plotname: AC Analysis",
+        "Flags: complex",
+        "No. Variables: 2",
+        "No. Points: 1",
+        "Command: Linear Technology Corporation LTspice XVII",
+        "Variables:",
+        "\t0\tfrequency\tfrequency",
+        "\t1\tV(a)\tvoltage",
+        "Values:",
+        "0\t100,0",
+        "\t0,-0.5",
+        "",
+    ]
+    raw.write_text("\n".join(lines), encoding="utf-8")
+    recipes = [
+        {"key": "at", "metric": "bode_point", "signal": "V(a)", "at_hz": 100},
+        {"key": "off", "metric": "bode_point", "signal": "V(a)", "at_hz": 110},
+        {"key": "bw", "metric": "bode_filter", "signal": "V(a)"},
+    ]
+    data = await _analyze(state_no_sim, raw, recipes, include={"per_run": True})
+    value = data["results"]["at"]["per_run"]["items"][0]["value"]
+    assert value["magnitude_db"] == pytest.approx(-6.0206, abs=1e-4)
+    assert "no gain at 110 Hz" in str(data["failures"])
+    assert "need at least 3" in str(data["failures"])
 
 
 @pytest.mark.asyncio
