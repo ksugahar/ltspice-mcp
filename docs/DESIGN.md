@@ -389,8 +389,8 @@ finished was still warned about, without searching a log. An entry is
 `{code, count, first_text, channel}`, plus `severity` only where the
 simulator wrote one: `code` is the server's name for the condition (one code
 for every build's wording of it), `severity` the simulator's own word, kept
-apart because LTspice XVII calls an ignored model parameter an error on a run
-that finished. A condition's `severity` is the strongest word over its
+apart because a simulator can call a condition an error on a run that
+finished. A condition's `severity` is the strongest word over its
 occurrences. A reader that lists a run's errors or warnings (the `summary`
 recipe) lists each distinct line the simulator gave a word, by that word
 (`log_conditions.said_lines`), never a line that does not carry it; those

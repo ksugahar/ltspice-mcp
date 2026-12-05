@@ -37,8 +37,8 @@ are not part of `lab/`, but they show what this machine's LTspice does:
   desktop and were run with 8 workers; not rerun serially.
 - The recorded-behaviour comparison first stopped because the pytest temporary
   path contained the letters `ini` (LTspice ignores `-ini` then). With
-  `--basetemp` outside the user folder: 99 passed, 13 skipped (no LTspice
-  XVII), 9 case groups differ from the recording made with the same LTspice
+  `--basetemp` outside the user folder: 99 passed, 13 skipped (an LTspice
+  build that was not installed), 9 case groups differ from the recording made with the same LTspice
   build. Three of them (`draw`, `plot`, `save`) show LTspice's update prompt
   ("Web Sync") stopping the run; the rest are not yet explained.
 

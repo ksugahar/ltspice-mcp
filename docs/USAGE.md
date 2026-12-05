@@ -127,8 +127,8 @@ path = ""                # explicit executable path (required on WSL)
 ngbehavior = "hsa"       # ngspice compatibility mode; "hsa" makes sectioned .lib corner selection work (a .spiceinit is not read)
 hidden_desktop = true    # Windows: run LTspice where its window can't take your keyboard focus; false shows it
 
-[simulator.executables]  # more builds, chosen per run as execution.simulator = "ltspice:xvii"
-# xvii = "C:/Program Files/LTC/LTspiceXVII/XVIIx64.exe"
+[simulator.executables]  # more builds, chosen per run as execution.simulator = "ngspice:44"
+# "ngspice:44" = "C:/ngspice-44/bin/ngspice_con.exe"
 
 [security]
 # allowed_paths = ["."]  # a sandbox: the only folders the tools may use, relative to the working directory; unset = no sandbox

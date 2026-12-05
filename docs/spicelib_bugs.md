@@ -3818,15 +3818,12 @@ with `os.walk` for a file of that name in any case:
   directory. When it finds none, `_get_subcircuit` raises
   `FileNotFoundError` and the sheet does not open.
 
-LTspice 26 and LTspice XVII were recorded finding a symbol otherwise (the
+LTspice 26 was recorded finding a symbol otherwise (the
 `symbol-beside-sheet` and `symbol-named-with-a-folder-it-is-not-in` cases):
 
-- neither build finds a bare name in a folder below the sheet's, which the
+- it does not find a bare name in a folder below the sheet's, which the
   walk does (`search/in_subfolder`);
-- XVII finds `lib\part` as `part.asy` right beside the sheet when there is
-  no `lib` folder, which the walk does not, because it looks only under
-  `<sheet folder>/lib` (`search_flat/named_folder_absent`);
-- neither build searches the working directory of the process.
+- it does not search the working directory of the process.
 
 Both builds read a block's own sheet beside its symbol
 (`export-hierarchical-block`); where else they look for one, and where they
@@ -3905,8 +3902,8 @@ be opened.
 
 ### Proposed fix
 
-Search beside the sheet only where the name says, then under its bare name
-beside the sheet, and walk folders only in the libraries, as
+Search beside the sheet only where the name says, and walk folders only in
+the libraries, as
 `lib/symbol_library.py` `find_symbol` does; leave out the working directory
 and the archive. Look for a block's sheet beside its symbol first. Do not
 fail a sheet's load for a model library it does not find: leave the instance

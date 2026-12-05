@@ -494,7 +494,7 @@ raw.plots; raw.descriptor; raw.plot_index  # inventory and selected plot facts
 raw.table(step=0)              # native table rows; complex values use real/imag
 raw.compare(other, signals=None, step=0, other_step=None)  # per-signal differences
 raw.analysis_type; raw.dialect; raw.source          # provenance
-raw.observations               # [{code, kind, detail, evidence}]; partial_raw, coarse_compressed_waveform, compressed_transient, subcircuit_nodes_not_saved, raw_names_disagree, saves_not_stored
+raw.observations               # [{code, kind, detail, evidence}]; partial_raw, coarse_compressed_waveform, subcircuit_nodes_not_saved, saves_not_stored
 api.measurements(job_id=..., run_index=0, case_id=None)
 api.measurements("result.log")  # XOR: path | job_id; RAW is optional
 api.device_op_points(job_id=..., case_id=None)  # {"m1": {"gm": ...}}; same sources
@@ -543,11 +543,8 @@ ops.observations               # a log reader's dict (LogResult) says the same o
   `execution.keep_partial_raw`, whose values end where the run was stopped,
   and `coarse_compressed_waveform` for an LTspice transient that waveform
   compression left with few points, as `analyze_results` reports it,
-  `compressed_transient` for a transient LTspice XVII saved with compression
-  on that is not that coarse, and `subcircuit_nodes_not_saved` for a job's run
-  whose raw holds no node inside the deck's subcircuits, and
-  `raw_names_disagree` for a job's run whose raw spells subcircuit members
-  otherwise than its deck was read, and `saves_not_stored` for a job's run
+  `subcircuit_nodes_not_saved` for a job's run whose raw holds no node inside
+  the deck's subcircuits, and `saves_not_stored` for a job's run
   whose results hold nothing for a `.save` entry (with the entries it could
   not check). It is empty for a whole result.
   `measurements` and `device_op_points` return a
@@ -559,7 +556,7 @@ ops.observations               # a log reader's dict (LogResult) says the same o
   steps cannot be told apart is loaded, so its `signals`, `descriptor` (with
   its `step_status`) and `plots` can be read, but `step_count`, `steps` and
   every read of a step refuse it with the reason `analyze_results` gives:
-  the operating-point raw LTspice 26 writes beside a stepped `.tran` or
+  the operating-point raw LTspice writes beside a stepped `.tran` or
   `.ac` holds one point and does not say which step it is, and a stepped
   sweep read without the log that holds its step values has none to split
   it by.
@@ -574,9 +571,8 @@ ops.observations               # a log reader's dict (LogResult) says the same o
   reported under the name `trace` resolves it to; one either result lacks is
   refused with the reason. By default it compares every signal both
   results hold except the axis. It pairs signals by name, ignoring case; a
-  node or device inside subcircuits is matched by its path, however each
-  build spells it (LTspice 26's `V(xa:xin:mid)` is XVII's `V(a:in:mid)`).
-  Two results of one build's spelling and one kind of run (both a
+  node or device inside subcircuits is matched by its path (LTspice's
+  `V(xa:xin:mid)` is the path `xa.xin.mid`). Two results of one kind of run (both a
   schematic's, or both a deck's) name an instance alike, so a name both
   write pairs first. The traces left pair by every instance path their names
   may stand for: on a run of a schematic an instance written `s` is a part
@@ -601,22 +597,15 @@ ops.observations               # a log reader's dict (LogResult) says the same o
   result holds are `unread_there` and `only_here` is empty, and when this
   result was, the other's are `unread_here` and `only_there` is empty.
 - `device_op_points` reads, by device and parameter, the semiconductor
-  operating points that LTspice prints in the log of an `.op` run. LTspice 26
-  prints them under `.options logopinfo`; XVII always prints them and refuses
-  that option. The table has three significant digits. A node voltage or a
-  device current read from the raw with `value` has the raw's own precision
-  (single, about seven digits, in the operating-point recordings of both
-  builds). A device in a subcircuit is keyed by its path (`x1.m1`), where the
-  table names it `x1:m1` on LTspice 26 and `m:1:1` on XVII (the device's
-  letter, the instance's name without its X, and the device's name without
-  its letter). A block LTspice 26 exports as `X§U1` and XVII as `XU1` is
-  `xu1` on both (`xu1.d1`), where LTspice 26's table writes `u1:d1`. The
-  table's own name for each device is in `.table_names` (the result is a
-  `DeviceOpPoints`, a `LogResult` that adds it), by key, for a
-  caller quoting the log. Which build wrote the table is read from the job
-  case's record or, for a bare path, from the build the log's first line
-  names; a log whose first line names none was written by a build before 24,
-  which every log of LTspice 24 and later names. A value the log did not
+  operating points that LTspice prints in the log of an `.op` run under
+  `.options logopinfo`. The table has three significant digits. A node
+  voltage or a device current read from the raw with `value` has the raw's
+  own precision (single, about seven digits, in the operating-point
+  recordings). A device in a subcircuit is keyed by its path (`x1.m1`), where
+  the table names it `x1:m1`. A block LTspice exports as `X§U1` is `xu1`
+  (`xu1.d1`), where the table writes `u1:d1`. The table's own name for each
+  device is in `.table_names` (the result is a `DeviceOpPoints`, a
+  `LogResult` that adds it), by key, for a caller quoting the log. A value the log did not
   print as a finite number is `None`.
   The result is empty when the log has no table. An ngspice log never has
   one, because ngspice writes the same parameters as traces of its raw; read
@@ -682,7 +671,7 @@ table), which is what `failed_measurements` means wherever it appears,
 than a number for its result, `row["value"]["unreadable"][name]` gives
 the log line and the reason, as `measurements()` does on the entry; only
 that name fails. A WHEN threshold written as a parameter, an expression
-or, on LTspice 26, a braced expression is the level a WHEN with no FIND
+or a braced expression is the level a WHEN with no FIND
 searched for, not its result: `measurements()` marks the entry
 `unreadable`, and the row reads the crossing. Where it
 printed a number that is not finite (a gain margin of `infdB`), the value is
@@ -692,12 +681,7 @@ printed a value once for a run of several steps (a stepped `.op`),
 `row["value"]["printed_once"][name]` and the entry's `printed_once` give how
 many steps the run had, the step whose value it is where that is
 established, and how to read the others. Where which field holds the result
-is not known, `row["value"]["answer_unknown"][name]` says why. Where what it
-printed is not established as the result (LTspice XVII prints `0` in a
-stepped table both for a failed step and for a crossing at 0 s),
-`row["value"]["not_established"][name]` gives the steps and the reason, and
-`measurements()` gives the same on the entry, those steps null in
-`values`. Any `AT`
+is not known, `row["value"]["answer_unknown"][name]` says why. Any `AT`
 point the log printed beside a result that is its value is under
 `row["value"]["at"][name]`; a WHEN with no FIND's result is its crossing, so
 that is its `measured` value. Each entry of `measurements()` names the field
@@ -755,7 +739,7 @@ functions take complex `H`, and axes are real.
 - `no_number_reasons(table, name)` gives, for each step of a measurement of
   the table `Api.measurements()` returns, why it has no number: the name of
   the row field that gives the reason (`failed_measurements`, `unreadable`,
-  `answer_unknown`, `not_established`), or None. `compute_measurement_stats`
+  `answer_unknown`), or None. `compute_measurement_stats`
   takes these as `reasons={name: [...]}`, beside `result_numbers(entry)`,
   each entry's results as the server reads them (the field its `answer`
   names, nulls where the answer is unknown): its `failure_count` counts the
@@ -926,8 +910,8 @@ Either way, the other interface reads the same record by `job_id`.
 One process can run several builds of a simulator family. Each build other
 than the family's default is a named executable, configured in
 `[simulator.executables]` or
-`Api(working_dir=..., simulator_executables={"xvii": ".../XVIIx64.exe"})`, and
-a call selects it with `execution={"simulator": "ltspice:xvii"}`
+`Api(working_dir=..., simulator_executables={"ngspice:44": ".../ngspice_con.exe"})`, and
+a call selects it with `execution={"simulator": "ngspice:44"}`
 (`docs/design/mcp_surface.md`, "Selecting a build"). A second process on the
 same working directory with its own `simulator_exe` also works; use it when
 the two builds must not share a process. Either way, each job records the
@@ -935,7 +919,7 @@ selector it ran with and the executable its cases launched
 (`simulator_executable`), and each run records the build it reported
 (`simulator_version`), so the shared records show which build produced each
 result. A receipt, `wait()` and every `jobs()` reply name the job's simulator
-as that selector (`simulator`, `"ltspice:xvii"`), which a later call passes
+as that selector (`simulator`, `"ngspice:44"`), which a later call passes
 back as `execution={"simulator": ...}` to run the same executable; a session
 that has no simulator under that name says so in `simulator_notes`
 (`docs/design/mcp_surface.md`, "Selecting a build"). A `request_id` reused from the other process, or
