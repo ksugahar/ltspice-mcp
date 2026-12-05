@@ -636,7 +636,7 @@ MEAS_AC_REDUCE_REASON = (
     "In an AC .meas, LTspice compares values by their length and drops their sign, "
     "so MAX, MIN, PP and AVG of an expression that can be negative, such as a dB or "
     "a phase, give wrong numbers: over an RC low-pass, MAX of db(mag(V(out))) gives "
-    "-40 dB and AVG gives +31 (recorded on LTspice 26: log/meas_ac_reduce). Measure "
+    "-40 dB and AVG gives +31 (recorded: log/meas_ac_reduce). Measure "
     "MAX or MIN of mag(V(out)) and convert it to dB yourself, or read the curve with "
     "a recipe."
 )
@@ -696,7 +696,7 @@ def _op_step_last_only(
     context: _LintContext,
     rule: LintRule,
 ) -> list[LintFinding]:
-    """An .op deck with two or more .step lines: LTspice 26 steps only the last
+    """An .op deck with two or more .step lines: LTspice steps only the last
     one (recorded: log/op_step_two and log/op_step_two_swapped)."""
     heads = [(card, directive_head(card)) for card in context.cards if card.kind == "directive"]
     steps = [card for card, head in heads if head == ".step"]
@@ -713,7 +713,7 @@ def _op_step_last_only(
             evidence={
                 "kept_line": steps[-1].line_start,
                 "reason": (
-                    "When .op is the deck's only analysis, LTspice 26 steps only the last "
+                    "When .op is the deck's only analysis, LTspice steps only the last "
                     ".step line and drops the others without a word in the log "
                     "(recorded: log/op_step_two). Sweep one quantity with .dc (for "
                     "example .dc temp 0 100 50) and step the other with .step."
