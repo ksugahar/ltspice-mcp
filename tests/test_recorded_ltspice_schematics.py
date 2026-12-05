@@ -1848,6 +1848,9 @@ class TestExportedNames:
         assert rec.entry(build, "export/block_symbol")["exit_code"] == 0
         sheet = rec.stage_sheet(build, "export/block_symbol", tmp_path)
         # spicelib's own editor still refuses it: drop the workaround once it opens.
+        # It searches the working folder and everything under it for the
+        # block's sheet, so the search runs in the test's own folder.
+        monkeypatch.chdir(tmp_path)
         with pytest.raises(FileNotFoundError, match=r"probe4\.asc not found"):
             AscEditor(str(sheet))
         searched: list[Path] = []
