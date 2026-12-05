@@ -262,6 +262,30 @@ LTspice's own window, rather than imitating them ("The file on disk is
 authoritative" below). `tests/test_files_ltspice_reads_are_recorded.py` ties
 each such file to a recording of LTspice reading it.
 
+The same holds for the MCP bridge LTspice installs from 26.1
+(`ltspice-mcp-bridge.exe`). What it offers as tools (driving the window:
+listing, opening, reading and replacing open documents, bringing a window to
+the front; starting one simulation and reading its log; handing back a raw
+file's signals and numbers, or a SQLite copy of them; LTspice's own reference
+documents) the server does not offer again as tools of its own. Where it needs
+one of those, it calls the bridge, as it already does for open windows. Two
+conditions keep this from taking anything away:
+
+- **Only the tools, not the parts under them.** The server keeps its own
+  readers where its other work stands on them: the raw file reader under every
+  analysis recipe, the log reader under the diagnostics, the deck staging and
+  launch under `run_experiments`. That the bridge also reads a raw file is no
+  reason to drop the reader the measurements are computed from.
+- **The bridge sets the terms.** It is LTspice's, Windows-only and at its
+  version 1.0. What the server leaves to it follows the bridge as it changes,
+  with the calls the server makes recorded (`tests/fixtures/ltspice_bridge_recorded`)
+  and re-recorded on a new LTspice, as for LTspice itself.
+
+The server's own work is what the bridge does not do: sweeps, Monte Carlo and
+jobs that outlive a call; checking a deck before it runs; reading what a log
+says about a run; measurements and figures computed from the results;
+checked `.asc` editing; and ngspice.
+
 ### Evidence before assumption
 
 The server models only LTspice behaviour recorded from both supported builds
@@ -456,6 +480,8 @@ The server leaves these out by design, and none of them is planned.
   no OAuth flows and no per-tenant isolation.
 - **Generic cross-simulator EDA features** that PyLTSpice and ngspice's CLI
   already cover.
+- **Tools LTspice's own MCP bridge offers**, offered again under the server's
+  name ("LTspice's own tools as peers" above).
 
 ## Configuration
 
