@@ -37,9 +37,10 @@ from ltspice_mcp.lib.experiment_types import (
     SourceRecord,
     sample_index,
 )
+from ltspice_mcp.lib.format import cap_note
 from ltspice_mcp.lib.job_simulator import NOTE_CODES, JobSimulator, job_simulator
 from ltspice_mcp.lib.job_types import NON_TERMINAL_LIVE_STATUSES, TERMINAL_STATUSES
-from ltspice_mcp.lib.log_conditions import reply_fields
+from ltspice_mcp.lib.log_conditions import reply_fields, said_as, said_lines
 from ltspice_mcp.lib.log_parser import diagnostic_collapse_key
 from ltspice_mcp.lib.log_types import given_no_value
 from ltspice_mcp.lib.native_records import NativeCaseRecord
@@ -1094,6 +1095,70 @@ def _measurement_observations(cases: Sequence[ExperimentCase]) -> list[dict[str,
     return observations
 
 
+#: How many runs an ``error_in_produced_run`` observation names one by one.
+_ERROR_RUNS_NAMED = 10
+#: Where the runs an ``error_in_produced_run`` observation leaves unnamed are read.
+_ERROR_RUNS_REST = 'jobs(action="runs") lists every row with its diagnostics'
+
+
+def _error_in_produced_run_observations(cases: Sequence[ExperimentCase]) -> list[dict[str, Any]]:
+    """One observation per line the simulator called an error in the log of a
+    run that still wrote its results (``log_conditions.said_as``).
+
+    LTspice goes on after some errors: with a node that has no DC path
+    (``ERROR: Node a is floating and connected to current source I1``) it
+    solves the circuit anyway and exits 0 (recorded: log/err_floating_node),
+    so the row's ``status`` is ``produced`` and the line is only one of its
+    ``diagnostics``. This says it where the whole job's facts are read."""
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    for case in cases:
+        if case.status != "produced" or not case.log_diagnostics:
+            continue
+        for condition in case.log_diagnostics.get("diagnostics") or ():
+            for line in said_lines(condition):
+                if said_as(line) != "error":
+                    continue
+                entry = found.setdefault(
+                    (str(condition.get("code")), str(line["text"])),
+                    {"severity": line.get("severity"), "runs": []},
+                )
+                run = {"case_id": case.case_id, "run_index": case.run_index}
+                if run not in entry["runs"]:
+                    entry["runs"].append(run)
+    observations: list[dict[str, Any]] = []
+    for (code, text), entry in found.items():
+        runs = entry["runs"]
+        count = len(runs)
+        evidence: dict[str, Any] = {
+            "diagnostic": code,
+            "text": text,
+            "runs": runs[:_ERROR_RUNS_NAMED],
+            "count": count,
+        }
+        if entry["severity"] is not None:
+            evidence["severity"] = entry["severity"]
+        observations.append(
+            {
+                "code": "error_in_produced_run",
+                "kind": "relay",
+                "detail": (
+                    f"{count} run{'s' if count != 1 else ''} wrote results although the "
+                    f"simulator called a line of {'their' if count != 1 else 'its'} log an "
+                    f"error ({code}): {text!r}. The simulator went on with the run, so its "
+                    "values need not mean what the deck asks; correct the cause and run "
+                    "it again."
+                    + (
+                        f" Runs named: {cap_note(_ERROR_RUNS_NAMED, count, 'runs', _ERROR_RUNS_REST)}."
+                        if count > _ERROR_RUNS_NAMED
+                        else ""
+                    )
+                ),
+                "evidence": evidence,
+            }
+        )
+    return observations
+
+
 def _results_in_the_job_folder(job_id: str, sheets: list[str]) -> dict[str, Any]:
     """Say that a sheet's run left its results in the job folder, not beside
     the sheet, where LTspice's own window opens a sheet's results."""
@@ -1740,6 +1805,7 @@ def snapshot_receipt(
         observations.append(_results_in_the_job_folder(job.job_id, sheets))
     observations.extend(_sample_observations(job.cases))
     observations.extend(_measurement_observations(job.cases))
+    observations.extend(_error_in_produced_run_observations(job.cases))
 
     analysis = job.analysis
     return ReceiptSnapshot(

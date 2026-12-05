@@ -78,6 +78,7 @@ from ltspice_mcp.lib.spice_lex_views import (
 )
 from ltspice_mcp.lib.spice_validator import (
     _instance_terminals,
+    meas_crossing_window_refused,
     validate_directive,
     validate_netlist_arity,
     validate_netlist_bias_topology,
@@ -2131,6 +2132,50 @@ def test_a_step_with_values_and_a_comment_passes():
     assert validate_directive(".step param r list 1k 2k\n.op") is None
 
 
+#: What LTspice 26 says of each deck it refuses, and the rule that refuses it
+#: before the run.
+REFUSED_BEFORE_THE_RUN = {
+    "step-one-value": ("This results in only one step.", "step-one-value-ltspice"),
+    "meas-crossing-window": ("syntax error", "meas-crossing-window-ltspice"),
+}
+
+
+@pytest.mark.parametrize("build", rec.BUILDS)
+@pytest.mark.parametrize(
+    ("behaviour", "case_id"),
+    [
+        (behaviour, case_id)
+        for behaviour in REFUSED_BEFORE_THE_RUN
+        for case_id in rec.cases_of(behaviour)
+    ],
+)
+def test_a_one_step_sweep_and_a_crossing_given_a_range_are_refused_as_ltspice_refuses_them(
+    build: str, behaviour: str, case_id: str
+):
+    """``step-one-value`` and ``meas-crossing-window``: a deck LTspice stops on
+    is refused by its rule and by the directive check ``edit_schematic`` and
+    ``verify_circuit`` use, at the line LTspice names; a deck it runs
+    (``deck/step_past_stop``, ``deck/meas_when_td``) passes both."""
+    said, rule_id = REFUSED_BEFORE_THE_RUN[behaviour]
+    log = read_spice_text(rec.recorded(build, f"{case_id}.log"))
+    blocking = [f for f in lint_input(case_id) if f["severity"] == "error"]
+    cards = [
+        card
+        for card in lex_deck(deck_text(case_id)).cards
+        if card.kind == "meas" or directive_head(card) == ".step"
+    ]
+    if ran(build, case_id):
+        assert said not in log
+        assert blocking == []
+        assert all(validate_directive(card.body) is None for card in cards), case_id
+        return
+    assert said in log
+    (line,) = re.findall(r"\.cir\((\d+)\): ", log)
+    assert [(f["rule_id"], f["at"]["line"]) for f in blocking] == [(rule_id, int(line))]
+    refused = [card for card in cards if validate_directive(card.body) is not None]
+    assert [card.line_start for card in refused] == [int(line)]
+
+
 def test_no_recorded_step_that_ran_is_refused():
     """Every ``.step`` line of every recorded deck LTspice ran passes the
     check: it refuses only what LTspice refuses."""
@@ -2148,6 +2193,25 @@ def test_no_recorded_step_that_ran_is_refused():
                 assert validate_directive(card.body) is None, (case.case_id, card.body)
                 checked += 1
     assert checked > 10
+
+
+def test_no_recorded_meas_that_ran_is_refused_for_a_crossing_range():
+    """Every ``.meas`` of every recorded deck LTspice ran passes the crossing
+    check: it refuses only what LTspice refuses."""
+    checked = 0
+    for case in rec.CASES.cases:
+        if case.kind != "run" or not case.source.endswith(".cir"):
+            continue
+        if not all(
+            rec.has(build, f"{case.case_id}.log") and ran(build, case.case_id)
+            for build in rec.BUILDS
+        ):
+            continue
+        for card in lex_deck(deck_text(case.case_id)).cards:
+            if card.kind == "meas":
+                assert meas_crossing_window_refused(card) is None, (case.case_id, card.body)
+                checked += 1
+    assert checked > 50
 
 
 # --------------------------------------------------------------------------

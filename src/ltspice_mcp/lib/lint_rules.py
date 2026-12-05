@@ -62,9 +62,11 @@ from ltspice_mcp.lib.spice_lex_views import (
 from ltspice_mcp.lib.spice_validator import (
     ARITY_CHECKS,
     EXCLUSIVE_ANALYSIS_KINDS,
+    meas_crossing_window_refused,
     meas_functions_refused,
     meas_name_refused,
     meas_unclosed_paren_refused,
+    step_one_value_refused,
     step_refused,
     validate_netlist_arity,
     validate_netlist_duplicate_params,
@@ -74,7 +76,7 @@ from ltspice_mcp.lib.spice_validator import (
 Disposition = Literal["blocking", "warning", "observation"]
 LintFinding = dict[str, Any]
 
-linter_version = "15"
+linter_version = "16"
 
 # A capital M straight after a number is milli unless the letters after it
 # make it Meg or mil. Other letters do not: LTspice reads 1MHz as a millihertz.
@@ -940,6 +942,46 @@ def _step_without_values_ltspice(
     ]
 
 
+def _step_one_value_ltspice(
+    context: _LintContext,
+    rule: LintRule,
+) -> list[LintFinding]:
+    """A ``.step`` that results in one step, which LTspice refuses before the
+    run (``spice_validator.step_one_value_refused``)."""
+    return [
+        _finding(
+            context,
+            rule,
+            line=card.line_start,
+            subject=".step",
+            evidence={"directive": card.body, "reason": f"{error.message} {error.suggestion}"},
+        )
+        for card in context.cards
+        if card.kind == "directive"
+        and (error := step_one_value_refused(card.body, "LTspice")) is not None
+    ]
+
+
+def _meas_crossing_window_ltspice(
+    context: _LintContext,
+    rule: LintRule,
+) -> list[LintFinding]:
+    """A ``.meas`` crossing (WHEN, TRIG, TARG) given FROM or TO, which LTspice
+    refuses before the run (``spice_validator.meas_crossing_window_refused``)."""
+    return [
+        _finding(
+            context,
+            rule,
+            line=card.line_start,
+            subject=card.name or ".meas",
+            evidence={"directive": card.body, "reason": f"{error.message} {error.suggestion}"},
+        )
+        for card in context.cards
+        if card.kind == "meas"
+        and (error := meas_crossing_window_refused(card, "LTspice")) is not None
+    ]
+
+
 def _lib_section_ltspice(
     context: _LintContext,
     rule: LintRule,
@@ -1745,6 +1787,13 @@ RULES: tuple[LintRule, ...] = (
     LintRule("lib-section-ltspice", "blocking", _lib_section_ltspice, family="ltspice"),
     LintRule(
         "step-without-values-ltspice", "blocking", _step_without_values_ltspice, family="ltspice"
+    ),
+    LintRule("step-one-value-ltspice", "blocking", _step_one_value_ltspice, family="ltspice"),
+    LintRule(
+        "meas-crossing-window-ltspice",
+        "blocking",
+        _meas_crossing_window_ltspice,
+        family="ltspice",
     ),
     # A warning, not blocking: LTspice runs another circuit than the one the
     # server reads, and says nothing of it.

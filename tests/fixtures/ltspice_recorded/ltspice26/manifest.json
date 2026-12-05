@@ -3897,6 +3897,60 @@
         ".log"
       ]
     },
+    "deck/meas_ac_when_from": {
+      "behaviour": "meas-crossing-window",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/meas_ac_when_from.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/meas_ac_when_from.cir": "44463c1ad53eb02193b17f30b5556e215b90aacee56a5a8649892097d363eaa3"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/meas_ac_when_from.log": {
+          "bytes": 150,
+          "sha256": "ef5e82ca5ddcc190639374fc22e9fac328654cdffd48da1f1559dc8d2f56d6cd"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
+    "deck/meas_find_when_from": {
+      "behaviour": "meas-crossing-window",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/meas_find_when_from.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/meas_find_when_from.cir": "cbaa03c4eec26ee0d8d29ffd2251c4dfd3b85e41171fe842b3c2b2eaaa065742"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/meas_find_when_from.log": {
+          "bytes": 160,
+          "sha256": "0e5dfbe95cf89a66df5ed7a0a7aab6fcd14022d5ec532498c6c198ce58c9cdc5"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
     "deck/meas_function_group_delay": {
       "behaviour": "deck-forms",
       "command": [
@@ -4159,6 +4213,121 @@
         ".log",
         ".op.raw",
         ".raw"
+      ]
+    },
+    "deck/meas_trig_from": {
+      "behaviour": "meas-crossing-window",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/meas_trig_from.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/meas_trig_from.cir": "f97595e55641b8b4125da9327ebc76bdf4c9e4e15fc916d79ed2c440205089a2"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/meas_trig_from.log": {
+          "bytes": 193,
+          "sha256": "951b9844fcdc744d4e96879f016c00addc81db9c0301f1cc67e5bb7349c25f30"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
+    "deck/meas_when_from": {
+      "behaviour": "meas-crossing-window",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/meas_when_from.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/meas_when_from.cir": "da338f1bc1eb33e1e7d826c215ebcffb8d9d471b7aa674282bc62573568992fe"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/meas_when_from.log": {
+          "bytes": 135,
+          "sha256": "66159e0072c6ee9a977db1bd9c2f95af159846ecf9ac33eeb7a3c50591bba3be"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
+    "deck/meas_when_td": {
+      "behaviour": "meas-crossing-window",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/meas_when_td.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 0,
+      "inputs": {
+        "deck/meas_when_td.cir": "01d301832bff991dde782bcfd647fc23403df047173f55f8cf2ee16ab9eaa2a6"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/meas_when_td.log": {
+          "bytes": 526,
+          "sha256": "21ad84ccfcb06ce47945090deba8153ebc11acc77cd02cc4f21e94e5b71f699b"
+        },
+        "deck/meas_when_td.raw": {
+          "bytes": 101032,
+          "sha256": "252cb16041c62a5501717a0537e8f40bb0c5436cda408af25bdaaf93c7a7cde5"
+        }
+      },
+      "reported_build": "LTspice 26.1.1 for Windows",
+      "stopped": false,
+      "written": [
+        ".db",
+        ".log",
+        ".op.raw",
+        ".raw"
+      ]
+    },
+    "deck/meas_when_to": {
+      "behaviour": "meas-crossing-window",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/meas_when_to.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/meas_when_to.cir": "19a82268ad44fbbbf887e04b706eceb9a3b0d80d1611f51fb6324f7971096ff3"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/meas_when_to.log": {
+          "bytes": 129,
+          "sha256": "364394809a9009d6a42c33c608b4397c70d82af68e16b27c1d5e6afa883cda99"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
       ]
     },
     "deck/micro_cp1252": {
@@ -5901,6 +6070,114 @@
         ".log"
       ]
     },
+    "deck/step_one_dec": {
+      "behaviour": "step-one-value",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/step_one_dec.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/step_one_dec.cir": "fb1eea7ca90b8a25861fff3d5bc7935fa94c082a34225c2d51e5729881e7648d"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/step_one_dec.log": {
+          "bytes": 117,
+          "sha256": "f84244997d4400b068df14ea1148ec493bfe5f69cdd7de0e12a9544f5f32d0a9"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
+    "deck/step_one_lin": {
+      "behaviour": "step-one-value",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/step_one_lin.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/step_one_lin.cir": "52e535b27d2fc6e4408da8d9e082e4747b88bf249c0fbfb6e5d167264e47c605"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/step_one_lin.log": {
+          "bytes": 111,
+          "sha256": "9a834d5c29dfdb53fec6c065ca6c79e2a2c880c8eba2e6c15adf9248547bbb4a"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
+    "deck/step_one_list": {
+      "behaviour": "step-one-value",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/step_one_list.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/step_one_list.cir": "4746520c92013ddca614fb0ba1dab992aaadafb1123ce9ebed94e7a97810b07f"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/step_one_list.log": {
+          "bytes": 110,
+          "sha256": "c03c7d597a296e159a15dfde3ea24d1a2771f6bde07e266fa5e3ecd1bbef8001"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
+    "deck/step_one_temp": {
+      "behaviour": "step-one-value",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/step_one_temp.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 1,
+      "inputs": {
+        "deck/step_one_temp.cir": "35fd3a82ba1a6fbc215d09a8b745cdc92ca0793229824b52b74fa5f92199362d"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/step_one_temp.log": {
+          "bytes": 104,
+          "sha256": "56365ac3fe57f7d601a9395df22b78e2eff1a13ac0128097a240e1bcc7372dbd"
+        }
+      },
+      "reported_build": null,
+      "stopped": false,
+      "written": [
+        ".log"
+      ]
+    },
     "deck/step_param_bare": {
       "behaviour": "step-without-values",
       "command": [
@@ -5926,6 +6203,38 @@
       "stopped": false,
       "written": [
         ".log"
+      ]
+    },
+    "deck/step_past_stop": {
+      "behaviour": "step-one-value",
+      "command": [
+        "LTspice.exe",
+        "-Run",
+        "-b",
+        "<dir>/step_past_stop.cir",
+        "-ini",
+        "<settings>"
+      ],
+      "exit_code": 0,
+      "inputs": {
+        "deck/step_past_stop.cir": "6ed84ca78c0852ee3d4e40ff53b47279cd58a92a53cbd5705d4cd5a0e7ccab1d"
+      },
+      "kind": "run",
+      "outputs": {
+        "deck/step_past_stop.log": {
+          "bytes": 406,
+          "sha256": "c711a78cce8e29553202be165d890e0408e5f968a7dcdde7e87d1a82e108cee5"
+        },
+        "deck/step_past_stop.raw": {
+          "bytes": 706,
+          "sha256": "3029b8640df2d137fa55611799762b9acdc3e607dc924404e1414a97bc45a4f2"
+        }
+      },
+      "reported_build": "LTspice 26.1.1 for Windows",
+      "stopped": false,
+      "written": [
+        ".log",
+        ".raw"
       ]
     },
     "deck/subckt_defined_twice": {

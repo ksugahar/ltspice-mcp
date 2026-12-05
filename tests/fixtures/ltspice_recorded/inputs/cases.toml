@@ -706,6 +706,29 @@ model = [
 ]
 inputs = ["deck/step_bare.cir", "deck/step_param_bare.cir"]
 
+[behaviour.step-one-value]
+summary = "A .step that results in one step: a list of one value, and a linear or decade sweep whose start and stop are the same, of a parameter and of temp. LTspice stops before the run ('This results in only one step.'). A linear sweep whose increment passes its stop at once also makes one step, and LTspice runs it."
+model = ["lib/spice_validator.py", "lib/lint_rules.py"]
+inputs = [
+    "deck/step_one_list.cir",
+    "deck/step_one_lin.cir",
+    "deck/step_one_temp.cir",
+    "deck/step_one_dec.cir",
+    "deck/step_past_stop.cir",
+]
+
+[behaviour.meas-crossing-window]
+summary = "A .meas WHEN, FIND ... WHEN or TRIG ... TARG given FROM or TO, in a transient and an AC analysis: LTspice stops before the run with a syntax error at the FROM or TO. TD= on a WHEN, a TRIG and a TARG runs, and so does FROM and TO on a range measurement (MAX)."
+model = ["lib/spice_validator.py", "lib/lint_rules.py"]
+inputs = [
+    "deck/meas_when_from.cir",
+    "deck/meas_when_to.cir",
+    "deck/meas_find_when_from.cir",
+    "deck/meas_trig_from.cir",
+    "deck/meas_ac_when_from.cir",
+    "deck/meas_when_td.cir",
+]
+
 [behaviour.save-meas-node-pair]
 summary = "Whether a .meas of a node pair is taken when .save names both nodes but not the pair, whether .save accepts the pair itself and what the raw then holds, and whether a node measured against ground needs more than the node saved."
 model = ["lib/lint_rules.py", "lib/spice_validator.py"]
@@ -3176,6 +3199,17 @@ t_expr = { form = "when", level = "expression" }
 t_braced = { form = "when", level = "braced" }
 vmax = "max"
 t_meas = { form = "when", level = "measurement" }
+
+# A crossing given TD= and a range given FROM and TO, beside the decks LTspice
+# refuses for a crossing given FROM or TO (meas-crossing-window).
+[[grid.printed-measurement.cell]]
+cases = ["deck/meas_when_td"]
+at = { analysis = "tran", stepped = "no", outcome = "value", printed = "line" }
+[grid.printed-measurement.cell.items]
+t1 = { form = "when", level = "number" }
+t2 = "find_when"
+t3 = "trig_targ"
+t4 = "max"
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_when_threshold_tran_step"]

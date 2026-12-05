@@ -1158,7 +1158,11 @@ reports none and says why once in a `measurements_not_read` observation, and
 the `measurements` recipe and the Python API's `measurements` refuse, naming
 it. When a row names one, the receipt's hint names the `measurements`
 recipe, and a `meas_failed_in_every_run` observation names each `.meas` that
-gave no value in any run. Runs are rendered as `items: [RunRecord]`, each row an object
+gave no value in any run. A run that wrote results although the simulator
+called a line of its log an error (LTspice solves a circuit with a floating
+node and exits 0) is `produced`, with the line among its `diagnostics`; an
+`error_in_produced_run` observation names each such line once, with its
+diagnostic code, its severity and the runs that wrote it. Runs are rendered as `items: [RunRecord]`, each row an object
 with the same keys at every budget.
 
 A receipt is the job's complete answer at a moment, every run row in it
@@ -2824,6 +2828,8 @@ Suppression is per call, and `linter_version` is reported in provenance.
 | `meas-unclosed-paren-ltspice` | blocking | a `.meas` with a parenthesis left open. LTspice refused the recorded one before the run and ran nothing; any such `.meas` is refused, since LTspice's error names the parenthesis, not the form. `verify_circuit`'s `syntax` check reports the same as a `directive_syntax` error, and `edit_schematic` refuses to write it |
 | `lib-section-ltspice` | blocking | refused by LTspice: a `.lib` line of more than one word that names no file. LTspice reads the rest of the line as one path, quoted or not, so `.lib file section` looks for a file named `file section` and stops; a path holding a space that does exist runs |
 | `step-without-values-ltspice` | blocking | refused by LTspice: a `.step` with nothing after it, or `.step param <name>` with no values. `edit_schematic` refuses to write it and `verify_circuit`'s `syntax` check reports it |
+| `step-one-value-ltspice` | blocking | refused by LTspice ("This results in only one step."): a `.step` list of one value, or a sweep whose start and stop are the same plain number. A linear sweep whose increment passes its stop at once runs one step and passes. `edit_schematic` refuses to write it and `verify_circuit`'s `syntax` check reports it |
+| `meas-crossing-window-ltspice` | blocking | refused by LTspice (a syntax error at the word): a `.meas` that searches for a crossing (`WHEN`, `FIND ... WHEN`, `TRIG ... TARG`) and gives `FROM` or `TO`, in a transient or an AC analysis. `TD=` on the crossing runs, and so do `FROM` and `TO` on a range measurement such as `MAX`. `edit_schematic` refuses to write it and `verify_circuit`'s `syntax` check reports it |
 | `byte-85-ltspice` | warning | LTspice: a byte 0x85 in an 8-bit deck or include with a card after it on the line, which LTspice reads as a line break |
 | `node-control-byte-ltspice` | warning | LTspice: a node name in an 8-bit file containing a byte from 0x80 to 0x9F, a control character to LTspice, which LTspice refuses |
 | `model-missing` | blocking at staging | a missing model; the model token is read after a BJT/JFET/MOSFET area factor or `off`, and before a subckt call's `params:` |

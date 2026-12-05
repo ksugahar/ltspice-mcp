@@ -326,6 +326,12 @@ _CARD_TEXT_READERS: dict[str, str] = {
     "lib/lint_rules.py:_step_without_values_ltspice": (
         "moves to a view in a follow-up: a directive's arguments (.step)"
     ),
+    "lib/lint_rules.py:_step_one_value_ltspice": (
+        "moves to a view in a follow-up: a directive's arguments (.step)"
+    ),
+    "lib/lint_rules.py:_meas_crossing_window_ltspice": (
+        "display: the card's text shown in a finding, message or record, not read for a fact"
+    ),
     "lib/lint_rules.py:_suffix_mega_milli": (
         "moves to a view in a follow-up: free-text scan of a body for value suffixes"
     ),
