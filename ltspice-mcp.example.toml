@@ -33,11 +33,11 @@
 # ngbehavior = "hsa"
 
 # Additional executables of one simulator family. Select one per call with
-# execution.simulator = "ltspice:<name>"; the plain family name still runs
+# execution.simulator = "<family>:<name>"; the plain family name still runs
 # the executable above. The family is taken from the file name. If the file
 # name does not identify it, write the key as "family:name". Each executable
 # is probed at startup.
-# executables = {xvii = "C:/Program Files/LTC/LTspiceXVII/XVIIx64.exe"}
+# executables = {"ngspice:44" = "C:/ngspice-44/bin/ngspice_con.exe"}
 
 [security]
 # Sandbox. Every path given to a tool must be inside one of these

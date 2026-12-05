@@ -56,7 +56,7 @@ def manifest(build: str) -> dict[str, Any]:
 
 
 def generation(build: str) -> str:
-    """``current`` or ``xvii``: the server's own split of LTspice builds."""
+    """``current``: the only LTspice the server runs."""
     return manifest(build)["generation"]
 
 
@@ -66,8 +66,8 @@ def launcher(build: str) -> type:
     ``build`` was recorded with: its file name, and the file version the
     recording read from its version resource.
 
-    Before a run on it has reported its build, the server tells LTspice builds
-    apart by that resource (``simulator_build.which_ltspice``), so the
+    The server tells an LTspice before 24 by that resource
+    (``simulator_build.legacy_ltspice``), so the
     stand-in carries it and nothing is run. A test that uses this does the
     same on every machine; one that uses spicelib's class as imported gets
     whichever LTspice spicelib found installed. The stand-in lives in a
@@ -328,7 +328,7 @@ def stage_sheet(build: str, case_id: str, directory: Path) -> Path:
 
 def producer(build: str) -> Producer:
     """Who ran the recorded ``build``, as its own output names it: the banner
-    on LTspice 26's log, the writer in XVII's raw header."""
+    on LTspice 26's log."""
     case = "raw/save_subckt_names"
     reported = reported_build(recorded(build, f"{case}.log"), recorded(build, f"{case}.raw"))
     assert reported is not None

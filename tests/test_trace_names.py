@@ -71,7 +71,10 @@ def test_a_schematic_parts_netlist_spelling_reads_its_trace_on_ltspices_run_of_a
     names = ("V(out)", "Ix(x1:in)")
     sheet = operating_point(tmp_path, r"C:\work\sheet.net", names, command=LTSPICE_26)
     assert read_in_plot(sheet, "Ix(xx1:in)").traces == ("Ix(x1:in)",)
-    for command, title in ((LTSPICE_26, r"C:\work\deck.cir"), ("ngspice-42", r"* C:\work\sheet.asc")):
+    for command, title in (
+        (LTSPICE_26, r"C:\work\deck.cir"),
+        ("ngspice-42", r"* C:\work\sheet.asc"),
+    ):
         plot = operating_point(tmp_path, title, names, command=command)
         text = refusal(plot, "Ix(xx1:in)")
         assert text == (
@@ -83,7 +86,7 @@ def test_a_schematic_parts_netlist_spelling_reads_its_trace_on_ltspices_run_of_a
 def test_a_decks_nodes_named_like_a_sheets_get_no_note_on_labels(tmp_path: Path):
     """A deck may name its own nodes N001; its run is no schematic's, so a
     missing name gets no word on net labels. The same traces under a sheet's
-    title (XVII's ``* <sheet>.asc``, LTspice 26's exported ``.net``) do."""
+    title (``* <sheet>.asc``, or LTspice 26's exported ``.net``) do."""
     names = ("V(n001)", "V(n002)", "I(V1)")
     deck = operating_point(tmp_path, r"C:\work\deck.cir", names)
     assert not from_schematic(deck)

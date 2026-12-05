@@ -129,8 +129,8 @@ Guide section 'python' covers the rest of the API.
 
 - `M` is milli, not mega: `1M` is 0.001. Write `MEG` for 1e6. A suffix letter
   SPICE does not know is ignored without an error.
-- Write micro as `u`. LTspice 24 writes µ in UTF-8 and reads it back; LTspice
-  XVII misreads that µ and drops the scale, so `23µ` runs as 23.
+- Write micro as `u`: it is micro in every encoding and to every simulator.
+  LTspice writes µ in UTF-8 in saved files and reads it back.
 - A deck with `.step` writes all its steps to one raw; `analyze_results`
   reads the first step unless you name `step` or `all_steps`. The
   `measurements` recipe gives statistics over every step unless you name them.

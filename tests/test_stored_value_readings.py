@@ -9,14 +9,15 @@ session runs (``services.session_ltspice_builds``), one summary per file,
 build and kind of reading, whatever the number of values.
 
 The recorded decks of ``deck-encoding`` hold one micro sign or Greek mu each,
-in every encoding a build was recorded reading (``inputs/cases.toml``); each
-build's ``.op`` raw shows the number it took. Every route that reads a value
-from a stored deck and sends a number or a comparison runs each deck, in a
-session that runs LTspice XVII, LTspice 26, both, or ngspice alone, and its
-first reply states exactly the builds the session runs whose recorded number
-differs from the server's, with that number. The sheets' recordings
-(``export-encoding``) hold each build's export of a sheet of each encoding,
-which shows the text that build read from the sheet.
+in every encoding LTspice was recorded reading (``inputs/cases.toml``); its
+``.op`` raw shows the number it took. Every route that reads a value from a
+stored deck and sends a number or a comparison runs each deck, in a session
+that runs LTspice or ngspice alone, and its first reply states exactly the
+builds the session runs whose recorded number differs from the server's, with
+that number. A Greek mu in a deck stored as UTF-16 is recorded on no build, so
+its reading is stated as not established. The sheets' recordings
+(``export-encoding``) hold LTspice's export of a sheet of each encoding, which
+shows the text it read from the sheet.
 """
 
 from __future__ import annotations
@@ -40,7 +41,6 @@ from ltspice_mcp.lib.spice_lex_ops import value_suffix_sites
 from ltspice_mcp.lib.stored_values import (
     CODE,
     FILES,
-    UNIDENTIFIED,
     readings_of_bytes,
     readings_of_sheet,
     summaries,
@@ -61,7 +61,7 @@ DECKS = (
 )
 
 #: The name a statement gives each recorded build.
-BUILD_NAMES = {"ltspice26": "LTspice 26", "ltspice17": "LTspice XVII"}
+BUILD_NAMES = {"ltspice26": "LTspice 26"}
 
 #: What the server reads each deck's value as: its run spells the sign u.
 SERVER_NUMBER = 1e-6
@@ -77,34 +77,21 @@ class FakeUnidentified(FakeSim):
     spice_exe: ClassVar[list[str]] = ["C:\\tools\\spice\\sim.exe"]
 
 
-def _xvii() -> type:
-    """LTspice XVII, as the recordings' stand-in carries its version resource."""
-    return rec.launcher("ltspice17")
-
-
 def _26() -> type:
     """LTspice 26, as the recordings' stand-in carries its version resource."""
     return rec.launcher("ltspice26")
 
 
-XVII, L26 = "LTspice XVII", "LTspice 26"
+L26 = "LTspice 26"
 
 #: The sessions: their detected and named simulators, and the builds each
 #: may run with the note a statement about it carries.
-SESSIONS: dict[str, tuple[Callable[[], dict[str, type]], Callable[[], dict[str, type]], dict[str, str | None]]] = {
-    "xvii": (lambda: {"ltspice": _xvii()}, dict, {XVII: None}),
+SESSIONS: dict[
+    str, tuple[Callable[[], dict[str, type]], Callable[[], dict[str, type]], dict[str, str | None]]
+] = {
     "26": (lambda: {"ltspice": _26()}, dict, {L26: None}),
-    "both": (lambda: {"ltspice": _xvii()}, lambda: {"ltspice:26": _26()}, {XVII: None, L26: None}),
-    "26, xvii named": (
-        lambda: {"ltspice": _26()},
-        lambda: {"ltspice:xvii": _xvii()},
-        {XVII: None, L26: None},
-    ),
-    "unidentified": (
-        lambda: {"ltspice": FakeUnidentified},
-        dict,
-        {L26: UNIDENTIFIED, XVII: UNIDENTIFIED},
-    ),
+    "26 named": (lambda: {"ngspice": FakeSim}, lambda: {"ltspice:26": _26()}, {L26: None}),
+    "unidentified": (lambda: {"ltspice": FakeUnidentified}, dict, {L26: None}),
     "ngspice": (lambda: {"ngspice": FakeSim}, dict, {}),
 }
 
@@ -245,9 +232,8 @@ async def test_every_route_states_each_build_the_session_runs_that_reads_the_val
     config: ServerConfig,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A session that runs LTspice XVII is told the number XVII takes for a
-    micro sign stored as UTF-8; a session that runs LTspice 26 or ngspice
-    alone is told nothing, since no build it runs reads the value otherwise."""
+    """LTspice 26 takes every recorded deck's micro sign or Greek mu as the
+    server does, so no session is told any build's number for them."""
     state = _session(config, session)
     fake_simulator(monkeypatch)
     builds = SESSIONS[session][2]
@@ -283,9 +269,9 @@ async def test_every_route_states_each_build_the_session_runs_that_reads_the_val
 
 
 def test_the_session_runs_the_builds_its_ltspice_executables_stand_for(config: ServerConfig):
-    """The one answer to which builds a session may run: each LTspice
-    executable, the detected one and every named one, identified as XVII or
-    as 26, and one nothing identifies standing for both, with its note."""
+    """The one answer to which builds a session may run: LTspice 26 for an
+    LTspice executable, detected or named, whatever shows its build, and
+    none for a session with no LTspice."""
     for name, (_available, _named, builds) in SESSIONS.items():
         assert session_ltspice_builds(_session(config, name)) == builds, name
 
@@ -293,26 +279,31 @@ def test_the_session_runs_the_builds_its_ltspice_executables_stand_for(config: S
 # The size of a statement ----------------------------------------------------------
 
 
-def _many(count: int, first: int = 1) -> bytes:
-    return "".join(f"C{n} n{n} 0 1µ\n" for n in range(first, first + count)).encode()
+#: The codec of the files below: a Greek mu stored as UTF-16, whose reading by
+#: LTspice no recording establishes, so every route states it.
+_STATED = "utf-16"
+
+
+def _many(count: int, first: int = 1) -> str:
+    return "".join(f"C{n} n{n} 0 1μ\n" for n in range(first, first + count))
 
 
 def _write_many(folder: Path, where: str, count: int) -> Path:
-    """A deck with ``count`` micro-sign values: in the deck, in one included
-    file, or one in each of ``count`` included files."""
+    """A deck with ``count`` Greek-mu values stored as UTF-16: in the deck, in
+    one included file, or one in each of ``count`` included files."""
     folder.mkdir()
     deck = folder / "deck.cir"
     if where == "inline":
-        deck.write_bytes(b"* many\n" + _many(count) + b".op\n.end\n")
+        deck.write_text(f"* many\n{_many(count)}.op\n.end\n", encoding=_STATED)
     elif where == "included":
-        (folder / "parts.inc").write_bytes(_many(count))
-        deck.write_bytes(b"* many\n.include parts.inc\n.op\n.end\n")
+        (folder / "parts.inc").write_text(_many(count), encoding=_STATED)
+        deck.write_text("* many\n.include parts.inc\n.op\n.end\n", encoding=_STATED)
     else:
         includes = []
         for n in range(1, count + 1):
-            (folder / f"part{n}.inc").write_bytes(f"C{n} n{n} 0 1µ\n".encode())
+            (folder / f"part{n}.inc").write_text(f"C{n} n{n} 0 1μ\n", encoding=_STATED)
             includes.append(f".include part{n}.inc\n")
-        deck.write_bytes(b"* many\n" + "".join(includes).encode() + b".op\n.end\n")
+        deck.write_text(f"* many\n{''.join(includes)}.op\n.end\n", encoding=_STATED)
     return deck
 
 
@@ -325,8 +316,7 @@ def _shape(stated: list[dict[str, Any]]) -> str:
             {
                 **{k: v for k, v in s.items() if k not in (*totals, "by_file")},
                 "by_file": [
-                    {k: v for k, v in f.items() if k not in per_file}
-                    for f in s.get("by_file", ())
+                    {k: v for k, v in f.items() if k not in per_file} for f in s.get("by_file", ())
                 ],
             }
             for s in stated
@@ -345,7 +335,7 @@ async def test_a_statement_does_not_grow_with_the_number_of_values_or_files(
     config: ServerConfig,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """The same deck with 3 and with 300 micro-sign values, inline, in one
+    """The same deck with 3 and with 300 Greek-mu values, inline, in one
     included file, or one in each of 300 included files: the statement is one
     summary per build and kind of reading either way, naming the same
     examples and at most three files, and only its totals differ."""
@@ -353,7 +343,7 @@ async def test_a_statement_does_not_grow_with_the_number_of_values_or_files(
         pytest.skip("the Monte Carlo draw targets R1, which these decks do not hold")
     if "structural_diff" in route and where != "inline":
         pytest.skip("a structural diff reads no included file, and its not_compared says so")
-    state = _session(config, "xvii")
+    state = _session(config, "26")
     fake_simulator(monkeypatch)
     ascii_deck = work_dir / "ascii.cir"
     ascii_deck.write_text(ASCII_DECK, encoding="ascii")
@@ -410,14 +400,14 @@ def test_a_sheet_is_stated_as_each_build_reads_its_own_bytes(exporter: str, name
     server_micro = {
         site.card.name for site in value_suffix_sites(cards) if site.micro and site.card.name
     }
-    # What each build read from the sheet: its own export, as it reads its
-    # export (LTspice 26's is UTF-8, XVII's is 8-bit text).
+    # What each build read from the sheet: its own export, which LTspice 26
+    # writes as UTF-8.
     read_by = {}
     for build in rec.BUILDS:
         if not rec.has(build, f"export/{name}.net"):
             continue
         raw = rec.recorded(build, f"export/{name}.net").read_bytes()
-        text = raw.decode("utf-8") if build == "ltspice26" else raw.decode("cp1252")
+        text = raw.decode("utf-8")
         read_by[BUILD_NAMES[build]] = _token_as_read(text.replace("\r\n", "\n"))
     sheet_text, _ = read_spice_text_with_encoding(sheet)
     expected = {
@@ -451,13 +441,11 @@ def _sheet_with_export(folder: Path, name: str, exporter: str) -> tuple[Path, Pa
     return sheet, export
 
 
-#: The sheets a build's export makes the server read as micro, and the
-#: sheets it does not: the UTF-8 sheet LTspice XVII exported, against the
-#: same sheet exported by LTspice 26 and a cp1252 sheet XVII exported.
+#: The sheets a build's export makes the server read as micro: none, as
+#: LTspice 26 exports a UTF-8 sheet's sign as the letters it read (1Âµ), and a
+#: cp1252 sheet's as the sign it read alike.
 SHEET_CASES = {
-    ("ltspice17", "micro_utf8"): {"LTspice XVII", "LTspice 26"},
     ("ltspice26", "micro_utf8"): set(),
-    ("ltspice17", "micro_cp1252"): set(),
     ("ltspice26", "micro_cp1252"): set(),
 }
 
@@ -472,7 +460,7 @@ async def test_every_route_that_reads_a_sheet_as_its_export_states_the_sheet(
     from ltspice_mcp.lib.deck_staging import stage_deck
     from ltspice_mcp.tools.verify import VerifyCompareSpec, compare_netlists
 
-    state = _session(config, "both")
+    state = _session(config, "26")
     expected = SHEET_CASES[(exporter, name)]
     sheet, export = _sheet_with_export(work_dir / "sheet", name, exporter)
     reference = work_dir / "reference.cir"
@@ -509,9 +497,10 @@ async def test_every_route_that_reads_a_sheet_as_its_export_states_the_sheet(
             )
         )
         assert failure is None and comparison is not None
-        assert "values_read_otherwise_not_checked" not in comparison or not comparison[
-            "values_read_otherwise_not_checked"
-        ]
+        assert (
+            "values_read_otherwise_not_checked" not in comparison
+            or not comparison["values_read_otherwise_not_checked"]
+        )
         answers[label] = comparison.get("values_read_otherwise", [])
 
     for label, stated in answers.items():
@@ -532,7 +521,7 @@ async def test_a_sheet_with_no_micro_sign_is_stated_nothing_on_any_route(
     the sheet says 'u', which every build reads alike."""
     from ltspice_mcp.lib.deck_staging import stage_deck
 
-    state = _session(config, "both")
+    state = _session(config, "26")
     builds = session_ltspice_builds(state)
     checked = 0
     for net in sorted(rec.recorded(exporter, "export").glob("*.net")):
@@ -566,67 +555,22 @@ async def test_a_sheet_with_no_micro_sign_is_stated_nothing_on_any_route(
 
 
 def test_a_reading_no_recording_shows_is_stated_as_not_established():
-    """A micro sign in braces or in a directive, read by XVII as letters,
-    takes a number no recording shows; a Greek mu stored as UTF-16 is
-    recorded on no build. Each is stated, with established false, never
-    assumed alike or otherwise."""
+    """A Greek mu stored as UTF-16 is recorded on no build: it is stated, with
+    established false, never assumed alike or otherwise. A micro sign in
+    braces or in a directive of a UTF-8 deck LTspice reads as the server does."""
     braces = readings_of_bytes(
         "* t\nR1 a 0 {1µ}\n.param p=1µ\n.end\n".encode(), root=True, file="d.cir"
     )
-    assert [(r.build, r.line, r.build_reads, r.established) for r in braces] == [
-        ("LTspice XVII", 2, "1Âµ", False),
-        ("LTspice XVII", 3, "1Âµ", False),
-    ]
+    assert braces == ()
     utf16 = readings_of_bytes("* t\nR1 a 0 1μ\n.end\n".encode("utf-16"), root=True, file="u.cir")
     assert [(r.build, r.build_reads, r.established) for r in utf16] == [
-        ("LTspice 26", None, False),
-        ("LTspice XVII", None, False),
+        ("LTspice 26", None, False)
     ]
-    stated = summaries((*braces, *utf16), {L26: None, XVII: None})
+    stated = summaries(utf16, {L26: None})
     assert [
         (s["build"], s["reading"], s["count"], [(f["file"], f["count"]) for f in s["by_file"]])
         for s in stated
-    ] == [
-        (L26, "not_established", 1, [("u.cir", 1)]),
-        (XVII, "not_established", 3, [("d.cir", 2), ("u.cir", 1)]),
-    ]
-
-
-def test_a_sign_outside_an_instances_own_value_is_not_established():
-    """The bare number is recorded for a two-terminal part's own value; a
-    parameter, a source function's argument or a transistor's area is a
-    position no recording shows."""
-    deck = "* t\nC1 a 0 1µ Rser=1µ\nV1 a 0 SIN(0 1 1µ)\nQ1 c b 0 QN 1µ\n.end\n".encode()
-    assert [(r.line, r.offset, r.build_number) for r in readings_of_bytes(deck, root=True)] == [
-        (2, 8, 1.0),
-        (2, 16, None),
-        (3, 16, None),
-        (4, 13, None),
-    ]
-
-
-async def test_two_equal_values_on_one_line_each_carry_their_own_reading(
-    work_dir: Path, config: ServerConfig
-):
-    """verify_circuit's finding for each of two equal values on one line
-    carries that value's reading: the capacitor's own value is established,
-    its Rser is not."""
-    state = _session(config, "xvii")
-    deck = work_dir / "deck.cir"
-    deck.write_bytes("* t\nC1 a 0 1µ Rser=1µ\n.op\n.end\n".encode())
-
-    data = await dispatched(state, "verify_circuit", path=str(deck), checks=["syntax"])
-
-    read = [
-        (reading["reading"], finding["evidence"]["card"])
-        for finding in data.get("findings", [])
-        if finding["rule_id"] == "value_suffix_micro_sign"
-        for reading in finding["evidence"]["read_otherwise"]
-    ]
-    assert read == [
-        ("established", "C1 a 0 1µ Rser=1µ"),
-        ("not_established", "C1 a 0 1µ Rser=1µ"),
-    ]
+    ] == [(L26, "not_established", 1, [("u.cir", 1)])]
 
 
 def test_a_comparison_states_only_the_sections_of_a_library_the_deck_reads(work_dir: Path):
@@ -635,9 +579,10 @@ def test_a_comparison_states_only_the_sections_of_a_library_the_deck_reads(work_
     (ngspice reads sections; LTspice has none)."""
     from ltspice_mcp.lib.netlist_graph import parse_netlist_graph
 
-    (work_dir / "parts.lib").write_bytes(
-        ".lib used\n.subckt cap a b\nC1 a b 2µ\n.ends\n.endl used\n"
-        ".lib unused\n.subckt big a b\nC1 a b 3µ\n.ends\n.endl unused\n".encode()
+    (work_dir / "parts.lib").write_text(
+        ".lib used\n.subckt cap a b\nC1 a b 2μ\n.ends\n.endl used\n"
+        ".lib unused\n.subckt big a b\nC1 a b 3μ\n.ends\n.endl unused\n",
+        encoding=_STATED,
     )
     deck = work_dir / "deck.cir"
     deck.write_bytes(b"* t\n.lib parts.lib used\nX1 a 0 cap\nR1 a 0 1k\n.op\n.end\n")
@@ -647,8 +592,7 @@ def test_a_comparison_states_only_the_sections_of_a_library_the_deck_reads(work_
     hierarchy = load_hierarchy(str(deck), None, reader)
 
     compared = {(r.value, r.build) for r in graph.readings}
-    assert compared == {(r.value, r.build) for r in hierarchy.readings} == {("2µ", "LTspice XVII")}
-
+    assert compared == {(r.value, r.build) for r in hierarchy.readings} == {("2μ", L26)}
 
 
 # A run states every file -----------------------------------------------------------
@@ -658,14 +602,16 @@ def test_a_comparison_states_only_the_sections_of_a_library_the_deck_reads(work_
 async def test_a_run_states_every_file_whose_values_a_build_reads_otherwise(
     status: bool, work_dir: Path, config: ServerConfig, monkeypatch: pytest.MonkeyPatch
 ):
-    """A deck and the file it includes each hold a value XVII reads
-    otherwise: the receipt, and the job's status, name both files, as
+    """A deck and the file it includes each hold a value whose reading by
+    LTspice is stated: the receipt, and the job's status, name both files, as
     inspect does, never one statement for the two."""
-    state = _session(config, "xvii")
+    state = _session(config, "26")
     fake_simulator(monkeypatch)
-    (work_dir / "part.inc").write_bytes("C2 n1 0 1µ\n".encode())
+    (work_dir / "part.inc").write_text("C2 n1 0 1μ\n", encoding=_STATED)
     deck = work_dir / "two.cir"
-    deck.write_bytes("* two\nC1 n1 0 1µ\n.include part.inc\nR1 n1 0 1k\n.op\n.end\n".encode())
+    deck.write_text(
+        "* two\nC1 n1 0 1μ\n.include part.inc\nR1 n1 0 1k\n.op\n.end\n", encoding=_STATED
+    )
     ascii_deck = work_dir / "ascii.cir"
     ascii_deck.write_text(ASCII_DECK, encoding="ascii")
 
@@ -681,7 +627,7 @@ async def test_a_run_states_every_file_whose_values_a_build_reads_otherwise(
 # A call named in listed_by lists every value with its reading ---------------------
 
 
-@pytest.mark.parametrize("session", ["xvii", "26, xvii named", "unidentified"])
+@pytest.mark.parametrize("session", ["26", "26 named", "unidentified"])
 async def test_listed_by_is_named_only_where_its_call_lists_each_value_with_its_reading(
     session: str, work_dir: Path, config: ServerConfig
 ):
@@ -690,14 +636,14 @@ async def test_listed_by_is_named_only_where_its_call_lists_each_value_with_its_
     as its LTspice, as a named executable, or as an LTspice it cannot
     identify. An included library has no such call, so names none."""
     state = _session(config, session)
-    (work_dir / "caps.inc").write_bytes(_many(5, first=100))
+    (work_dir / "caps.inc").write_text(_many(5, first=100), encoding=_STATED)
     deck = work_dir / "deck.cir"
-    deck.write_bytes(b"* d\n" + _many(4) + b".include caps.inc\n.op\n.end\n")
+    deck.write_text(f"* d\n{_many(4)}.include caps.inc\n.op\n.end\n", encoding=_STATED)
 
     stated = await _inspect(state, deck, deck)
 
-    xvii = next(s for s in stated if s["build"] == XVII and s["reading"] == "established")
-    entries = {Path(entry["file"]).name: entry for entry in xvii["by_file"]}
+    (summary,) = (s for s in stated if s["build"] == L26)
+    entries = {Path(entry["file"]).name: entry for entry in summary["by_file"]}
     assert "listed_by" not in entries["caps.inc"]
     listed_by = entries["deck.cir"]["listed_by"]
     assert listed_by["tool"] == "verify_circuit"
@@ -707,7 +653,7 @@ async def test_listed_by_is_named_only_where_its_call_lists_each_value_with_its_
         for finding in data.get("findings", [])
         if finding["rule_id"] == "value_suffix_micro_sign"
         for reading in finding["evidence"].get("read_otherwise", [])
-        if reading["build"] == XVII and reading["reading"] == "established"
+        if reading["build"] == L26 and reading["reading"] == summary["reading"]
     }
     assert len(listed) == entries["deck.cir"]["count"] == 4, data
 
@@ -756,7 +702,7 @@ def test_a_sheets_value_is_read_from_its_parts_attribute_not_any_text(work_dir: 
     )
     found = readings_of_sheet(cards, sheet)
     assert found is not None
-    assert {(r.value, r.line) for r in found if r.build == XVII} == {("11µ", 5), ("1µ", 8)}
+    assert {(r.value, r.line) for r in found if r.build == L26} == {("11µ", 5), ("1µ", 8)}
 
 
 # verify_circuit reads its candidate once ---------------------------------------------
@@ -769,9 +715,9 @@ async def test_the_syntax_check_and_the_comparison_read_the_same_bytes(
     findings and its comparison both describe the bytes it read."""
     from ltspice_mcp.tools import verify as verify_module
 
-    state = _session(config, "xvii")
+    state = _session(config, "26")
     deck = work_dir / "deck.cir"
-    deck.write_bytes("* d\nC1 n1 0 1µ\nR1 n1 0 1k\n.op\n.end\n".encode())
+    deck.write_text("* d\nC1 n1 0 1μ\nR1 n1 0 1k\n.op\n.end\n", encoding=_STATED)
     reference = work_dir / "ascii.cir"
     reference.write_text(ASCII_DECK, encoding="ascii")
     from ltspice_mcp.lib.stored_values import read_stored_deck as read
@@ -780,7 +726,7 @@ async def test_the_syntax_check_and_the_comparison_read_the_same_bytes(
         stored = read(path, **kwargs)
         if path == deck:
             # The handshake: the file changes once its read has returned.
-            deck.write_bytes("* d\nC1 n1 0 2µ\nR1 n1 0 1k\n.op\n.end\n".encode())
+            deck.write_text("* d\nC1 n1 0 2μ\nR1 n1 0 1k\n.op\n.end\n", encoding=_STATED)
         return stored
 
     monkeypatch.setattr(verify_module, "read_stored_deck", read_then_change)
@@ -794,10 +740,11 @@ async def test_the_syntax_check_and_the_comparison_read_the_same_bytes(
     )
 
     syntax = {
-        finding["subject"]
+        token
         for finding in data["findings"]
         if finding["rule_id"] == "value_suffix_micro_sign"
+        for token in finding["evidence"]["tokens"]
     }
     (summary,) = data["comparison"]["values_read_otherwise"]
     compared = {example["value"] for entry in summary["by_file"] for example in entry["examples"]}
-    assert syntax == compared == {"1µ"}, data
+    assert syntax == compared == {"1μ"}, data

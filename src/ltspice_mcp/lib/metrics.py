@@ -69,7 +69,6 @@ from ltspice_mcp.lib.device_names import (
     owner_path,
     parse_device_param,
     path_text,
-    writes_xvii_names,
 )
 from ltspice_mcp.lib.format import (
     format_spice_value,
@@ -717,22 +716,21 @@ def signal_stats_defined(analysis: str, *, windowed: bool = False) -> bool:
 OP_BUCKETS = ("voltages", "currents", "device_op_points", "other")
 
 
-def filter_operating_point(op_data: dict, device: str, *, xvii: bool, schematic: bool) -> bool:
+def filter_operating_point(op_data: dict, device: str, *, schematic: bool) -> bool:
     """Narrow ``op_data`` (in place) to one device's operating-point params +
     terminal currents. Returns whether anything matched.
 
     Each name is read back to the device path it belongs to
-    (``device_names.device_query``; ``xvii`` for a build that names devices as
-    XVII does, ``schematic`` for a run of a schematic), so ``device`` matches a
-    device as the simulator spells it, a top-level device (``m1``), a device in
-    a subcircuit by its own name or path (``mtail``, ``xin.mtail``,
-    ``xa.xin.mtail``, or as XVII writes it, ``in:tail``) whichever build or
-    simulator wrote it, or an instance, which keeps everything inside it and
+    (``device_names.device_query``; ``schematic`` for a run of a schematic),
+    so ``device`` matches a device as the simulator spells it, a top-level
+    device (``m1``), a device in a subcircuit by its own name or path
+    (``mtail``, ``xin.mtail``, ``xa.xin.mtail``) whichever simulator wrote
+    it, or an instance, which keeps everything inside it and
     its port currents.
     """
     every = [name for bucket in OP_BUCKETS for name in op_data.get(bucket, {})]
     try:
-        names_device = device_query(device, xvii=xvii, schematic=schematic, among=every)
+        names_device = device_query(device, schematic=schematic, among=every)
     except AmbiguousName as exc:
         raise ResultError(str(exc), show_hint=False) from None
     matched = False
@@ -887,14 +885,9 @@ def measurements_at_step(meas_data: MeasurementsOutput, step: int) -> Measuremen
 
     one: dict[str, Any] = {}
     for name, entry in meas_data.get("measurements", {}).items():
-        # failed_steps and not_established name steps rather than holding a
-        # field per step: the step's own failed_measurements says the one, and
-        # its null value the other (metrics.measurement_rows names it).
-        row = {
-            key: at_step(field)
-            for key, field in entry.items()
-            if key not in ("failed_steps", "not_established")
-        }
+        # failed_steps names steps rather than holding a field per step: the
+        # step's own failed_measurements says it.
+        row = {key: at_step(field) for key, field in entry.items() if key != "failed_steps"}
         row["values"] = [row["values"]]
         one[name] = row
     failed = [
@@ -1200,16 +1193,6 @@ def _row_answer_unknown(
     return {name: table["measurements"][name]["answer_unknown"] for name in named}
 
 
-def _row_not_established(
-    table: Mapping[str, Any], named: Mapping[str, list[int]]
-) -> dict[str, Any]:
-    """The row's steps whose printed value is not established, and why."""
-    return {
-        name: {"steps": steps, "reason": table["measurements"][name]["not_established"]["reason"]}
-        for name, steps in named.items()
-    }
-
-
 #: How a measurements row gives each reason a value has no number
 #: (log_types.NO_NUMBER_REASONS), from the log's answered table and the
 #: measurements it holds at the row's steps, by those steps. Every reason has
@@ -1218,7 +1201,6 @@ _ROW_REASONS: dict[str, Callable[[Mapping[str, Any], Mapping[str, list[int]]], A
     "failed_measurements": _row_failed,
     "unreadable": _row_unreadable,
     "answer_unknown": _row_answer_unknown,
-    "not_established": _row_not_established,
 }
 assert set(_ROW_REASONS) == {reason.field for reason in NO_NUMBER_REASONS}
 
@@ -1249,8 +1231,7 @@ async def measurement_rows(
     the run's log: ``None`` aggregates every step, an index reads that step's
     row (:func:`measurements_at_step`). Each names the measurements LTspice
     printed as failed at its steps in ``failed_measurements``, and those it
-    printed as other than a number in ``unreadable``, and the steps whose
-    printed value is not established as the result in ``not_established``.
+    printed as other than a number in ``unreadable``.
     The deck and the build that wrote the run are read once for all of them."""
     logs = await services.load_logs(source, state)
     decoded = services.read_measurements(source, logs)
@@ -1260,8 +1241,8 @@ async def measurement_rows(
     tables = [whole if step is None else measurements_at_step(whole, step) for step in steps]
 
     # Why each step has no number is the log decoder's answer, read over the
-    # whole run (a step's row keeps the run's step numbers in ``unreadable``
-    # and ``not_established``) and taken at the step a row reads.
+    # whole run (a step's row keeps the run's step numbers in ``unreadable``)
+    # and taken at the step a row reads.
     whole_reasons: dict[str, list[str | None]] = {}
     # The same, by measurement and reason: the steps it holds at, in one pass.
     steps_by_reason: dict[str, dict[str, list[int]]] = {}
@@ -1334,8 +1315,7 @@ async def measurement_rows(
                 named = {
                     name: [step]
                     for name in stats
-                    if step < len(why := whole_reasons.get(name, ()))
-                    and why[step] == reason.field
+                    if step < len(why := whole_reasons.get(name, ())) and why[step] == reason.field
                 }
             if named:
                 row[reason.field] = _ROW_REASONS[reason.field](whole, named)
@@ -1420,8 +1400,8 @@ async def _value_from_operating_point(
     # read through this path is the one case where the params come from the
     # .log and never appear as a trace, so refusing the documented spelling
     # here refuses it everywhere it is the only route.
-    xvii, schematic = writes_xvii_names(raw), names_sheet_parts(raw.raw_params, raw.dialect)
-    found = find_trace(list(flat), recipe.expr, xvii=xvii, schematic=schematic)
+    schematic = names_sheet_parts(raw.raw_params, raw.dialect)
+    found = find_trace(list(flat), recipe.expr, schematic=schematic)
     match = (found, flat[found]) if found is not None else None
     if match is None and services.is_node_pair(recipe.expr):
         # The pair resolves like it does on any raw; both node voltages are
@@ -1438,9 +1418,7 @@ async def _value_from_operating_point(
                 "warnings": op.get("warnings", []),
             }
     if match is None:
-        candidates = ambiguous_candidates(
-            list(flat), recipe.expr, xvii=xvii, schematic=schematic
-        )
+        candidates = ambiguous_candidates(list(flat), recipe.expr, schematic=schematic)
         if candidates:
             raise ResultError(ambiguous_detail(recipe.expr, candidates), show_hint=False)
         present = ", ".join(sorted(flat)[:8])
@@ -2864,7 +2842,6 @@ async def operating_point(
     # Refuse with the list of devices present rather than returning a
     # misleading empty result when nothing matches. ``available_devs`` is
     # gathered before the filter, which empties the buckets in place.
-    xvii = writes_xvii_names(raw)
     schematic = names_sheet_parts(raw.raw_params, raw.dialect)
     if recipe.device is not None:
         available_devs = sorted(
@@ -2872,10 +2849,10 @@ async def operating_point(
                 path_text(path)
                 for bucket in ("currents", "device_op_points")
                 for name in op_data.get(bucket, {})
-                if (path := owner_path(name, xvii=xvii, schematic=schematic)) is not None
+                if (path := owner_path(name, schematic=schematic)) is not None
             }
         )
-        if not filter_operating_point(op_data, recipe.device, xvii=xvii, schematic=schematic):
+        if not filter_operating_point(op_data, recipe.device, schematic=schematic):
             dev_list = ", ".join(available_devs) if available_devs else "none found"
             raise ResultError(
                 f"No operating-point params or terminal currents for device "
@@ -2894,14 +2871,8 @@ async def operating_point(
     if table:
         op_data["device_op_significant_digits"] = DEVICE_OP_TABLE_DIGITS
     # A device inside a subcircuit is named differently in the table and in
-    # the raw, and differently on each build: say which names are one device.
-    # The table is read with the raw writer's spelling: both are one run's,
-    # and the raw names its writer. api.device_op_points has the log alone
-    # and reads the build its first line names (device_names.table_naming);
-    # the two differ only for a raw and a log of different runs.
-    if names := device_names(
-        table, op_data.get("currents", {}), xvii=xvii, schematic=schematic
-    ):
+    # the raw: say which names are one device.
+    if names := device_names(table, op_data.get("currents", {}), schematic=schematic):
         op_data["device_names"] = names
 
     # Unit per trace, only where the simulator declared the type.

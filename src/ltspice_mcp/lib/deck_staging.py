@@ -35,13 +35,10 @@ from ltspice_mcp.lib.spice_lex import (
     unreadable_cards,
 )
 from ltspice_mcp.lib.spice_lex_ops import (
-    MICRO_SIGN_READERS,
-    ValueSuffixSite,
     fold_micro_suffix_cards,
 )
 from ltspice_mcp.lib.spice_lex_views import WAVEFILE
 from ltspice_mcp.lib.stored_values import (
-    CP1252_BUILD,
     SHEET_UNREAD,
     OtherReading,
     SessionBuilds,
@@ -151,32 +148,6 @@ class IncludeReference:
     first_word: str | None = None
 
 
-def _micro_fold_observation(
-    path: Path, folded: Sequence[ValueSuffixSite], reader: str
-) -> dict[str, Any]:
-    """The fact that a staged copy spells a source's micro-sign suffixes ``u``.
-
-    Reported only for a simulator that decodes decks as cp1252 (``reader``),
-    the one reader for which the staged copy and its source mean different
-    things.
-    """
-    return {
-        "code": "micro_sign_folded",
-        "kind": "provenance",
-        "detail": (
-            f"The staged copy of {path.name} spells {len(folded)} micro-sign "
-            f"suffix(es) as 'u'. {MICRO_SIGN_READERS} This job's simulator decodes "
-            "decks as cp1252, so there the source and its staged copy can differ."
-        ),
-        "evidence": {
-            "file": str(path),
-            "tokens": [site.token for site in folded],
-            "lines": [site.line for site in folded],
-            "reader": reader,
-        },
-    }
-
-
 def _read_otherwise_observations(
     readings: Sequence[OtherReading], builds: SessionBuilds | None
 ) -> list[dict[str, Any]]:
@@ -264,7 +235,6 @@ def stage_deck(
     windows_paths: bool = False,
     simulator_roots: Sequence[Path] = (),
     compact_digests: Collection[str] = (),
-    cp1252_reader: str | None = None,
     stated_builds: SessionBuilds | None = None,
 ) -> StagedDeck:
     """Copy a primary deck, its include/lib closure and the data files it
@@ -325,12 +295,7 @@ def stage_deck(
 
     Every staged copy spells a micro-sign scale suffix ``u``, and a copy that
     had to be rewritten is written in its source's encoding, so the characters
-    it did not rewrite keep their bytes. ``cp1252_reader`` names the target
-    simulator when it decodes decks as cp1252 (``services.cp1252_ltspice``):
-    only then, and only for a file whose signs that build reads otherwise
-    (``stored_values``: UTF-8, not cp1252 or UTF-16), does the fold change what
-    a value means to the simulator, and only then is it reported, as a
-    ``micro_sign_folded`` observation. ``stated_builds`` are the LTspice
+    it did not rewrite keep their bytes. ``stated_builds`` are the LTspice
     builds the session runs (``services.session_ltspice_builds``): a value of
     a source that one of them reads as another number is reported as a
     ``value_read_otherwise`` observation.
@@ -608,8 +573,7 @@ def stage_deck(
             destination.parent.mkdir(parents=True, exist_ok=True)
             # Every staged SPICE file is a simulator input. A micro-sign suffix
             # is spelled 'u', which every simulator in every encoding reads as
-            # micro: a UTF-8 µ reaches LTspice XVII as the two cp1252
-            # characters 'Âµ' and silently loses its scale.
+            # micro.
             # Read before the fold, which spells the signs the readings name.
             # A sheet's export is the server's file, not one the caller stored:
             # how a build reads its bytes says nothing of how it reads the sheet.
@@ -624,15 +588,8 @@ def stage_deck(
                     stated.extend(of_sheet)
             else:
                 stated.extend(readings)
-            folded = fold_micro_suffix_cards(parsed.read)
-            if folded:
+            if fold_micro_suffix_cards(parsed.read):
                 changed = True
-                # The fold changes what a value means only where the cp1252
-                # reader reads the file's sign otherwise (stored_values).
-                if cp1252_reader is not None and any(
-                    reading.build == CP1252_BUILD for reading in readings
-                ):
-                    observations.append(_micro_fold_observation(resolved, folded, cp1252_reader))
             codec = rewrite_codec(encoding)
             staged_text = emit(parsed.cards) if changed else text
             staged_bytes = encode_spice_text(staged_text, codec) if changed else data

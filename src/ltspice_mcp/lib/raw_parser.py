@@ -96,8 +96,8 @@ _RAW_HEADER_UTF16 = (b"\xff\xfe" + _RAW_TITLE_UTF16, _RAW_TITLE_UTF16)
 
 
 #: The raws LTspice is recorded writing beside a run's raw, as
-#: ``<stem>.<kind>.raw``, by kind: a transient's initial operating point (both
-#: builds) and LTspice 26's frequency response analysis results (the
+#: ``<stem>.<kind>.raw``, by kind: a transient's initial operating point and
+#: the frequency response analysis results (the
 #: ``written`` list of the recorded ``raw/fra``).
 OtherRawKind = Literal["op", "fra_1"]
 OTHER_RAW_KINDS: tuple[OtherRawKind, ...] = get_args(OtherRawKind)
@@ -939,9 +939,7 @@ def build_simulation_summary(
             for name in ("temp_c", "tnom_c"):
                 if temperatures[name] is not None:
                     summary[name] = temperatures[name]
-        stepped, temperature = (
-            (False, None) if raw is None else _step_temperature(raw, step, logs)
-        )
+        stepped, temperature = (False, None) if raw is None else _step_temperature(raw, step, logs)
         if stepped:
             # The header holds one step's temperature (parse_temperatures),
             # never the step summarised here unless by chance.
@@ -950,9 +948,7 @@ def build_simulation_summary(
                 summary["temp_c"] = temperature
 
         meas_data = (
-            section_value("measurements", "measurements")
-            if measurements_unread is None
-            else None
+            section_value("measurements", "measurements") if measurements_unread is None else None
         )
         if meas_data is not None:
             # The whole run's measurements, whichever ``step`` this summarises:
@@ -1036,8 +1032,8 @@ def build_simulation_summary(
         # not checked here) keeps the error — the
         # first step's finite data can't clear a failure that belongs to another.
         # The rungs of the bias-point search are one condition
-        # (``operating_point_fallback``); no recorded build writes an error
-        # word on them, so this demotes nothing a recording shows. A build that
+        # (``operating_point_fallback``); no recorded LTspice run writes an error
+        # word on them, so this demotes nothing a recording shows. A run that
         # did, on a run whose raw holds finite data, found the point after all.
         errs = summary.get("errors")
         if errs:
@@ -1067,12 +1063,7 @@ def build_simulation_summary(
                     for d in demoted
                 )
 
-        if (
-            raw is not None
-            and op_solve_count > 1
-            and step_count <= 1
-            and is_operating_point(raw)
-        ):
+        if raw is not None and op_solve_count > 1 and step_count <= 1 and is_operating_point(raw):
             if op_log_steps:
                 param_name = next(iter(op_log_steps[0].keys()), "param")
                 suggestion = (
@@ -1185,7 +1176,7 @@ def _first_header_fields(path: Path) -> dict[str, str] | None:
 def raw_writer_command(path: Path) -> str | None:
     """The first plot header's ``Command:`` value: the writer naming itself.
 
-    ``Linear Technology Corporation LTspice XVII`` from LTspice XVII, or
+    ``Linear Technology Corporation LTspice`` from LTspice 26, or
     ``ngspice-46, Build Mar 29 2026 15:02:07`` from ngspice 44 and later. None
     when the file is not a raw, has no such field (ngspice before 44), or
     cannot be read. Only the header text before the variables block is
@@ -1780,8 +1771,7 @@ def _progress_of_plot(
     else:
         at = header.data_start + (points - 1) * record
         # LTspice's own reader reads a stopped run's file as far as its
-        # header's count, and LTspice XVII's records past that count need not
-        # run on in time (recorded: raw/tran_killed), so an LTspice file keeps
+        # header's count (recorded: raw/tran_killed), so an LTspice file keeps
         # what its count declares. ngspice's count stays 0 until the plot ends.
         kept = min(declared, points) if writer == "ltspice" else points
         if kept > 0 and writer in ("ltspice", "ngspice"):

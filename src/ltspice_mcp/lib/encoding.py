@@ -48,9 +48,10 @@ def leading_byte_order_mark(data: bytes) -> str | None:
     return next((encoding for bom, encoding in _BOM_ENCODINGS if data.startswith(bom)), None)
 
 
-#: The byte order marks neither LTspice 26 nor LTspice XVII reads a sheet
-#: behind, by the codec each names, with the name a message gives it
-#: (``export/micro_utf8_bom`` and ``export/micro_utf16le_bom`` in the recordings).
+#: The byte order marks LTspice does not read a sheet behind, by the codec
+#: each names, with the name a message gives it
+#: (``export/micro_utf8_bom``, ``export/micro_utf16le_bom`` and the ``save``
+#: cases of the same names in the LTspice 26 recordings).
 _MARKS_LTSPICE_REFUSES = {"utf-8-sig": "UTF-8", "utf-16-le": "UTF-16 LE"}
 
 
@@ -62,8 +63,8 @@ def refused_sheet_mark(data: bytes) -> str | None:
 def refused_sheet_mark_note(name: str) -> str:
     """What a refusal or a finding says of a sheet that starts with the mark ``name``."""
     return (
-        f"starts with a {name} byte order mark; neither LTspice 26 nor LTspice XVII reads "
-        'a sheet that does (26 exports nothing from it, XVII stops on "Unknown schematic '
+        f"starts with a {name} byte order mark; LTspice does not read a sheet that "
+        'does (it exports nothing from it, and opening it stops on "Unknown schematic '
         'syntax"). Save it without the mark.'
     )
 
@@ -91,7 +92,7 @@ def detect_utf16_endianness(probe: bytes) -> str | None:
 
 
 #: The five bytes cp1252 gives no character. Windows reads each as the control
-#: character of the same number, and so do LTspice 26 and LTspice XVII
+#: character of the same number, and so does LTspice 26
 #: (``deck/bytes_in_node_names`` in the recordings).
 _CP1252_UNDEFINED = (0x81, 0x8D, 0x8F, 0x90, 0x9D)
 
@@ -115,7 +116,7 @@ _LATIN_1_OVER_WINDOWS_1252 = {ord(char): byte for byte, char in _WINDOWS_1252_OV
 def latin1_reading(text: str) -> str:
     """``text`` decoded from an 8-bit file, as LTspice reads the same bytes.
 
-    Both recorded builds read an 8-bit deck as Latin-1: every byte from 0x80
+    LTspice 26 reads an 8-bit deck as Latin-1: every byte from 0x80
     to 0x9F is the control character of the same number, where the table this
     module decodes with shows cp1252's character (``€``, curly quotes,
     dashes). Every other character is the same either way.
@@ -184,8 +185,8 @@ def rewrite_codec(encoding: str) -> str:
 
     ``encoding`` is the name ``decode_spice_bytes_with_encoding`` gave. The
     copy keeps it, so the characters a rewrite does not touch keep their
-    bytes: a ``§`` in a cp1252 deck stays the one byte A7 LTspice XVII reads,
-    rather than becoming the two UTF-8 bytes it reads as ``Â§``. A UTF-16 or
+    bytes: a ``§`` in a cp1252 deck stays the one byte A7, rather than
+    becoming the two UTF-8 bytes a cp1252 reader takes as ``Â§``. A UTF-16 or
     UTF-32 deck is rewritten as UTF-8, which spells every character it held and
     is what every simulator here reads.
     """
@@ -219,7 +220,7 @@ def encode_spice_text(text: str, codec: str) -> bytes:
 
     UTF-8 is the fallback for text the codec cannot spell, such as a rewritten
     include path naming a character outside cp1252: it is the encoding LTspice
-    24 and later write and read. ``cp1252`` here is the whole-byte table the
+    writes and reads. ``cp1252`` here is the whole-byte table the
     decoder reads 8-bit files with, so text it decoded comes back as its bytes.
     """
     try:

@@ -562,7 +562,7 @@ def _reference_taken(
     """The reference of a part, other than ``other_than``, that ``reference``
     names to LTspice (``sheet.references_named``); None when no part has it.
 
-    LTspice compares references without case: neither build netlists a sheet
+    LTspice compares references without case: it does not netlist a sheet
     with parts named ``R1`` and ``r1`` (recorded as
     ``connectivity/shared_reference_case``).
     """
@@ -1022,7 +1022,7 @@ def _unreadable_record(path: Path, exc: NotImplementedError) -> NetlistError:
     file nor its number (docs/spicelib_bugs.md, Bug 26). The read that refused
     names the sheet and its codec, and its ``line`` the record.
 
-    Both LTspice builds read a sheet holding a bus tap or an empty line
+    LTspice reads a sheet holding a bus tap or an empty line
     (recorded as ``export/bus_tap`` and ``export/blank_line``), so this refuses
     sheets that LTspice opens.
     """
@@ -1063,8 +1063,8 @@ def _unrecognised_sheet(path: Path, exc: EncodingDetectError) -> NetlistError:
 
     spicelib looks for the ``Version`` line in each codec it tries, and none of
     them reads past a UTF-8 byte order mark, so such a sheet is refused as if
-    it had no ``Version`` line (docs/spicelib_bugs.md, Bug 27). Both LTspice
-    builds refuse it too, recorded as ``export/micro_utf8_bom``.
+    it had no ``Version`` line (docs/spicelib_bugs.md, Bug 27). LTspice
+    refuses it too, recorded as ``export/micro_utf8_bom``.
     """
     names = _refusing_read(exc, AscEditor.__init__.__code__)
     sheet = Path(names["self"].asc_file_path) if names else path
@@ -1089,7 +1089,7 @@ class _ShortWindowLine(Exception):
     """A WINDOW line LTspice reads past (``asc_document.window_read_past``),
     found in a sheet or symbol file spicelib's readers stopped on.
 
-    Both LTspice builds read past a WINDOW line short of its justification or
+    LTspice reads past a WINDOW line short of its justification or
     size, and spicelib's readers raise ``ValueError`` unpacking one
     (docs/spicelib_bugs.md, Bug 41), naming neither the file nor the line.
     The reader that was opening the file raises this instead, and
@@ -1154,8 +1154,7 @@ class _AscEditor(AscEditor):
     and the drawing read, and a block's own sheet the one it finds for the
     block (``SymbolResolver.block_sheet``). spicelib's own searches walked
     every folder under the sheet's and the folder the server runs in, so they
-    found a file where neither LTspice build looks; kept the folder a name
-    gives, so they missed a symbol XVII finds beside the sheet; and cached
+    found a file where LTspice does not look; and cached
     each symbol's file for the whole process (``docs/spicelib_bugs.md``, Bugs
     17 and 37).
 
@@ -1392,11 +1391,11 @@ def _text_record_body(text: str) -> str:
     """``text``, as it reads, written as a TEXT record holds it: each backslash
     doubled, then each line break as a ``\\n`` escape.
 
-    The inverse of ``decode_text_lines``, which is how both LTspice builds read
-    the record: they draw ``\\\\`` as one backslash and break the line at
-    ``\\n``, even inside a path such as ``C:\\new``, and keep any other
-    backslash as it is (``text-backslash``). The example sheets both builds
-    install write a backslash doubled too (``.\\\\ring.wav``). The record is
+    The inverse of ``decode_text_lines``, which is how LTspice reads
+    the record: it draws ``\\\\`` as one backslash and breaks the line at
+    ``\\n``, even inside a path such as ``C:\\new``, and keeps any other
+    backslash as it is (``text-backslash``). The example sheets LTspice
+    installs write a backslash doubled too (``.\\\\ring.wav``). The record is
     one line of the file, so a raw line break would split it.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -1505,6 +1504,7 @@ def _listed_texts(texts: Sequence[Text], shown: int = 10) -> str:
         "; ",
         shown,
     )
+
 
 def _text_place(text: Text) -> dict[str, Any]:
     return {"kind": _text_kind(text), "x": int(text.coord.X), "y": int(text.coord.Y)}
@@ -1645,7 +1645,9 @@ def _replace_found_words(editor: AscEditor, op: "OpReplaceDirective", find: str)
     return result
 
 
-def _undo_found_words(editor: AscEditor, text: Text, shown: str, was: str, now: str) -> dict[str, Any]:
+def _undo_found_words(
+    editor: AscEditor, text: Text, shown: str, was: str, now: str
+) -> dict[str, Any]:
     """The replace_directive op that gives ``text`` back the words ``shown`` it
     had: ``now`` as ``find`` when it is found once on the text's anchor, else
     the whole new text as ``instruction`` (a pattern of its record when it
@@ -1654,11 +1656,15 @@ def _undo_found_words(editor: AscEditor, text: Text, shown: str, was: str, now: 
     break the op also gives the whole new text as ``find``, whose ``text`` is
     written as given."""
     x, y = _xy(text.coord)
-    if now and sum(
-        len(_occurrences(_shown_text(other.text), now))
-        for other in editor.directives
-        if _xy(other.coord) == (x, y)
-    ) == 1:
+    if (
+        now
+        and sum(
+            len(_occurrences(_shown_text(other.text), now))
+            for other in editor.directives
+            if _xy(other.coord) == (x, y)
+        )
+        == 1
+    ):
         return {"op": "replace_directive", "x": x, "y": y, "find": now, "text": was}
     new = _shown_text(text.text)
     instruction = f"regex:^{re.escape(text.text)}\\Z" if new.startswith("regex:") else new
@@ -1685,7 +1691,6 @@ def _words_not_found(find: str, searched: Sequence[Text], *, named: bool) -> Net
             f"backslash doubled; as the text reads it is {reading!r}."
         )
     return NetlistError(message)
-
 
 
 # ---------------------------------------------------------------------------
@@ -2020,7 +2025,9 @@ def _drop_dangling_wires_at(
 
     freed = set(freed)
     kept = set(copies)
-    by_end: dict[tuple[int, int], list[tuple[tuple[int, int], tuple[int, int]]]] = defaultdict(list)
+    by_end: dict[tuple[int, int], list[tuple[tuple[int, int], tuple[int, int]]]] = defaultdict(
+        list
+    )
     for key in copies:
         for end in key:
             by_end[end].append(key)
@@ -2083,7 +2090,9 @@ def _drop_dangling_wires_at(
     editor.labels = labels_kept
     found = {
         "removed_wires": removed_wires,
-        "removed_labels": sorted(removed_labels, key=lambda label: (label["x"], label["y"], label["text"])),
+        "removed_labels": sorted(
+            removed_labels, key=lambda label: (label["x"], label["y"], label["text"])
+        ),
         "kept_wires": kept_wires,
     }
     return {name: items for name, items in found.items() if items}
@@ -2907,9 +2916,7 @@ class OpReplaceDirective(StrictModel):
         ),
     )
     text: _ExactText = Field(description="The new text, or with find the words that replace it.")
-    x: int | None = Field(
-        default=None, description="With y, picks the text anchored there."
-    )
+    x: int | None = Field(default=None, description="With y, picks the text anchored there.")
     y: int | None = None
 
     @model_validator(mode="after")
@@ -3715,7 +3722,7 @@ def _no_wire_text(editor: AscEditor, ends: set[tuple[int, int]]) -> str:
     if not there:
         return (
             f"No wire to remove: no wire has an end at {named}. To see the wires of a "
-            "net with their ends, call inspect(kind=\"net\", at=[x, y]) on a point of it."
+            'net with their ends, call inspect(kind="net", at=[x, y]) on a point of it.'
         )
     return (
         f"No wire to remove: the wires with an end at {named} are {_listed(there)}. "
@@ -3726,9 +3733,7 @@ def _no_wire_text(editor: AscEditor, ends: set[tuple[int, int]]) -> str:
 def _no_label_text(editor: AscEditor, point: tuple[int, int]) -> str:
     """The refusal of a ``remove_net_label`` that finds nothing: what is at the
     point instead."""
-    pins = sorted(
-        pin.qualified_name for pin in sheet_nets(editor).nets.pins if pin.point == point
-    )
+    pins = sorted(pin.qualified_name for pin in sheet_nets(editor).nets.pins if pin.point == point)
     wires = [
         segment_text((*_xy(w.V1), *_xy(w.V2)))
         for w in editor.wires
@@ -3738,7 +3743,7 @@ def _no_label_text(editor: AscEditor, point: tuple[int, int]) -> str:
     at = f"({point[0]},{point[1]})"
     fix = (
         "To see the labels of a net with their points, call "
-        "inspect(kind=\"net\", at=[x, y]) on a point of it."
+        'inspect(kind="net", at=[x, y]) on a point of it.'
     )
     if not there:
         return f"No net label at {at}, and nothing else is there. {fix}"

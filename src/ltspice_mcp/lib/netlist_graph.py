@@ -34,8 +34,8 @@ one name is defined more than once, the definition the deck's reader keeps in
 force is read, with its own body only, and the others are recorded
 (``spice_lex.definition_rule``): ngspice 42 warns ``redefinition of .subckt X,
 ignored`` and keeps whichever definition came first, so an inline block only
-wins when it precedes the include, not because it is inline; LTspice XVII runs
-the last of two in one deck, and LTspice 26 refuses the deck. Where the reader
+wins when it precedes the include, not because it is inline; LTspice 26
+refuses the deck. Where the reader
 keeps none, or what it does is not recorded, no definition is read and the
 record says why.
 - :func:`compare_graphs` flattens both sides and reports what differs:
@@ -52,10 +52,9 @@ case-insensitive, per SPICE.
 
 A transistor drawn with a three-pin symbol is exported with four nodes: a BJT's
 substrate at ``0``, a MOSFET's bulk at its source. A three-node ``Q`` card is
-read with its substrate at ``0``, because both LTspice builds run it as that
-card. A three-node ``M`` card is left as written: with a level-1 model LTspice
-26 refuses it and LTspice XVII runs it with the bulk at ground, so it is not the
-card the export wrote, and the arity error that follows says to write the bulk.
+read with its substrate at ``0``, because LTspice runs it as that card. A
+three-node ``M`` card is left as written: with a level-1 model LTspice 26
+refuses it, so it is not the card the export wrote, and the arity error that follows says to write the bulk.
 Both are recorded (``deck/bjt_three_node``, ``deck/mos_three_node``).
 
 Canonical labeling / limitations
@@ -280,7 +279,7 @@ class DuplicateSubckt:
 
     Which definition is in force is the deck's reader's answer
     (``spice_lex.definition_rule``): ngspice keeps the first in textual
-    order, LTspice XVII the last of two in one deck. ``used`` names the
+    order. ``used`` names the
     source whose definition is read and ``ignored`` the others, surfaced as
     a fact so the pick is never silent. When the reader keeps none (LTspice
     26 refuses the deck; for other readers and places it is not recorded),
@@ -428,8 +427,8 @@ class RenamedInstance:
     """A subcircuit instance matched across the ``X`` LTspice puts in front of it.
 
     LTspice exports a subcircuit symbol's instance with an ``X`` before its
-    name whatever the name is: ``Xe`` is ``X§Xe`` from LTspice 24 on and ``XXe``
-    from XVII. A netlist written by hand names it ``Xe``. Not a difference.
+    name whatever the name is: ``Xe`` is ``X§Xe``. A netlist written by hand
+    names it ``Xe``. Not a difference.
     """
 
     reference_ref: str
@@ -1564,8 +1563,8 @@ def rekey_across_added_x(
     LTspice's added ``X`` re-keyed to that reference key, and those keys.
 
     LTspice exports a subcircuit symbol's instance with an ``X`` before its
-    name whatever the name is: ``Xe`` is ``X§Xe`` from LTspice 24 on and ``XXe``
-    from XVII, where a netlist written by hand names it ``Xe``. Keys are
+    name whatever the name is: ``Xe`` is ``X§Xe``, where a netlist written by
+    hand names it ``Xe``. Keys are
     :func:`canon_ref` keys, hierarchical ones included. Only keys left unmatched
     by name on both sides are paired, and only one to one, so a netlist that
     really holds both ``Xe`` and ``XXe`` is compared by name. The re-keyed
@@ -1685,7 +1684,7 @@ def _coerce_capturing_arity(
 def _with_bjt_substrate(flat: FlatNetlist) -> FlatNetlist:
     """Give every three-node ``Q`` card its substrate at ground.
 
-    Both LTspice builds run ``Q1 c b e QN`` as ``Q1 c b e 0 QN``, the card the
+    LTspice runs ``Q1 c b e QN`` as ``Q1 c b e 0 QN``, the card the
     export writes for a three-pin transistor symbol, so the two compare equal.
     Applied after flattening, where ``0`` inside a subcircuit is already the
     global ground it is to the simulator.
@@ -1716,7 +1715,7 @@ def _type_signature(comp: FlatComponent) -> str:
 _THREE_NODE_MOSFET = (
     " A three-node M card is not the card an export writes for a three-pin MOSFET"
     " symbol, which puts the bulk at the source: with a level-1 model LTspice 26"
-    " refuses it and LTspice XVII puts the bulk at ground. Write the bulk as the"
+    " refuses it. Write the bulk as the"
     " fourth node, at the source to match the export. A VDMOS card runs the same"
     " either way, since LTspice requires its bulk to be its source."
 )

@@ -175,9 +175,9 @@ async def test_every_page_of_run_rows_rebuilds_the_jobs_table(
 
 _STANDING = [
     {
-        "code": "micro_sign_folded",
-        "kind": "staging",
-        "detail": "The deck spelled a micro sign as 'u' in 3 values; it was read as micro.",
+        "code": "value_read_otherwise",
+        "kind": "provenance",
+        "detail": "The deck holds 3 values another LTspice build reads otherwise.",
     },
     {
         "code": "ngspice_mode_unverified",
@@ -326,8 +326,8 @@ async def test_a_note_whose_text_changed_is_new(state_no_sim: SessionState):
 
     (placement,) = _observations(again, "results_not_beside_sheet")
     assert placement["detail"] == changed["detail"]
-    (micro,) = _observations(again, "micro_sign_folded")
-    assert micro["said_before"] == 1
+    (unchanged,) = _observations(again, "value_read_otherwise")
+    assert unchanged["said_before"] == 1
 
 
 # ---------------------------------------------------------------------------

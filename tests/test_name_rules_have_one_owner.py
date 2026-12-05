@@ -9,7 +9,6 @@ result. Outside them no code:
 
 - names the ground set, or compares a node name with ``0`` or ``gnd``;
 - joins path segments into a trace or device name;
-- sets ``xvii_names``, or passes a literal for ``xvii``;
 - holds a constant that stands for a simulator when it reads names;
 - adds or removes ``§`` or the added ``X``;
 - builds a ``hierarchy.SemanticProfile`` but through ``SemanticProfile.of``.
@@ -118,10 +117,6 @@ def _rules(node: ast.AST) -> set[str]:
         ):
             found.add("path")
         for keyword in node.keywords:
-            if keyword.arg == "xvii_names":
-                found.add("xvii")
-            if keyword.arg == "xvii" and isinstance(keyword.value, ast.Constant):
-                found.add("xvii")
             if (
                 keyword.arg == "simulator"
                 and _constant(keyword.value) is not None
@@ -146,22 +141,6 @@ def _rules(node: ast.AST) -> set[str]:
         found.add("section_sign")
     if isinstance(node, ast.Call) and _callee(node) == "SemanticProfile":
         found.add("profile")
-    if isinstance(node, ast.arguments):
-        named = [*node.posonlyargs, *node.args]
-        defaults = dict(
-            zip(
-                [a.arg for a in named][len(named) - len(node.defaults) :],
-                node.defaults,
-                strict=True,
-            )
-        )
-        defaults.update(
-            (a.arg, d)
-            for a, d in zip(node.kwonlyargs, node.kw_defaults, strict=True)
-            if d is not None
-        )
-        if isinstance(defaults.get("xvii"), ast.Constant):
-            found.add("xvii")
     return found
 
 

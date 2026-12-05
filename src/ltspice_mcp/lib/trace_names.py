@@ -34,7 +34,6 @@ from ltspice_mcp.lib.device_names import (
     parse_shorthand,
     section_sign_spellings,
     trace_keys,  # noqa: TID251 - names read literally, then told apart by an X
-    writes_xvii_command,
 )
 from ltspice_mcp.lib.raw_header import RawPlotHeader, leading_parameters
 from ltspice_mcp.lib.result_kinds import header_analysis, step_variables
@@ -168,15 +167,14 @@ def is_node_voltage(name: str, declared: str | None, *, axis: bool = False) -> b
     return trace_quantity(name, declared, axis=axis) == "node_voltage"
 
 
-def find_trace(names: Sequence[str], signal: str, *, xvii: bool, schematic: bool) -> str | None:
+def find_trace(names: Sequence[str], signal: str, *, schematic: bool) -> str | None:
     """The name among ``names`` that ``signal`` addresses, or None.
 
     Lookup is case-insensitive: SPICE node names are case-insensitive per
     SPICE conventions, but spicelib preserves the case the simulator wrote.
     LTspice writes ``V(out)`` for transient/AC/DC sweep raws but ``v(onoise)``
     for ``.NOISE`` raws — case-sensitive match would reject the user's
-    ``V(onoise)`` even though the data exists. ``xvii`` is for names a build
-    wrote that names subcircuit members as XVII does, ``schematic`` for a
+    ``V(onoise)`` even though the data exists. ``schematic`` is for a
     result of a run of a schematic, whose instances a name may read two ways
     (``device_names.instance_readings``). A name the result writes reads that
     trace first; one whose other readings reach more than one trace reads
@@ -196,8 +194,6 @@ def find_trace(names: Sequence[str], signal: str, *, xvii: bool, schematic: bool
     #   - noise: LTspice V(onoise)/V(inoise) <-> ngspice onoise_spectrum/
     #     inoise_spectrum, plus bare onoise/inoise shorthand
     #   - hierarchical separator: LTspice ':' (V(X1:mid)) <-> ngspice '.'
-    #   - a path through subcircuits, which XVII writes without each
-    #     instance's X (V(xa.xin.mid) is its V(a:in:mid))
     candidates: list[str] = []
     for kind in ("onoise", "inoise"):
         if sig_lower in (kind, f"v({kind})", f"{kind}_spectrum"):
@@ -216,27 +212,25 @@ def find_trace(names: Sequence[str], signal: str, *, xvii: bool, schematic: bool
         found = {
             trace
             for spelled in spellings
-            if (trace := find_trace(names, spelled, xvii=xvii, schematic=schematic)) is not None
+            if (trace := find_trace(names, spelled, schematic=schematic)) is not None
         }
         return found.pop() if len(found) == 1 else None
     try:
-        return find_trace_by_path(
-            names, signal, xvii=xvii, schematic=schematic
-        ) or device_param_name(names, signal, xvii=xvii, schematic=schematic)
+        return find_trace_by_path(names, signal, schematic=schematic) or device_param_name(
+            names, signal, schematic=schematic
+        )
     except AmbiguousName:
         return None
 
 
-def ambiguous_candidates(
-    names: Sequence[str], signal: str, *, xvii: bool, schematic: bool
-) -> tuple[str, ...]:
+def ambiguous_candidates(names: Sequence[str], signal: str, *, schematic: bool) -> tuple[str, ...]:
     """The instances ``signal`` could name among ``names`` when it names none
     as the result writes them and more than one once an instance's X is read
     otherwise, each as the result writes it; empty otherwise. What a refusal
     of such a name says (:func:`find_trace`)."""
     try:
-        find_trace_by_path(names, signal, xvii=xvii, schematic=schematic)
-        device_param_name(names, signal, xvii=xvii, schematic=schematic)
+        find_trace_by_path(names, signal, schematic=schematic)
+        device_param_name(names, signal, schematic=schematic)
     except AmbiguousName as exc:
         return exc.candidates
     return ()
@@ -273,11 +267,10 @@ class NameRead:
 def read_in_plot(plot: RawPlotHeader, signal: str) -> NameRead:
     """What ``signal`` reads of ``plot``'s traces (``read_name``), from what
     the plot's header says: its signals, its step variables, whether it is a
-    noise result and whether its writer names subcircuit members as XVII does."""
+    noise result and whether it is of a run of a schematic."""
     return read_name(
         signal_names(plot),
         signal,
-        xvii=writes_xvii_command(dict(plot.fields)),
         schematic=plot_names_sheet_parts(plot),
         step_values=step_variables(plot),
         noise=header_analysis(plot) == "noise",
@@ -288,7 +281,6 @@ def read_name(
     names: Sequence[str],
     signal: str,
     *,
-    xvii: bool,
     schematic: bool,
     step_values: Sequence[str] = (),
     noise: bool = False,
@@ -299,9 +291,9 @@ def read_name(
     included; otherwise a node pair reads as ``V(a) - V(b)``, each side found
     like any single trace. ``step_values`` are the names of the variables that
     hold each step's stepped value, and ``noise`` says the traces are noise
-    densities; ``xvii`` is ``find_trace``'s.
+    densities; ``schematic`` is ``find_trace``'s.
     """
-    trace = find_trace(names, signal, xvii=xvii, schematic=schematic)
+    trace = find_trace(names, signal, schematic=schematic)
     if trace is not None:
         return NameRead(trace, trace)
     pair = NODE_PAIR_RE.fullmatch(signal)
@@ -311,7 +303,6 @@ def read_name(
             signal,
             pair.group(1),
             pair.group(2),
-            xvii=xvii,
             schematic=schematic,
             noise=noise,
         )
@@ -328,7 +319,6 @@ def _node_pair(
     plus_node: str,
     minus_node: str,
     *,
-    xvii: bool,
     schematic: bool,
     noise: bool,
 ) -> NameRead:
@@ -336,7 +326,7 @@ def _node_pair(
     ``names``. A name a deck reads as ground (``deck_nodes``) that the result
     carries no voltage for contributes nothing, so ``V(a,0)`` is ``V(a)``."""
     traces = {
-        node: find_trace(names, f"V({node})", xvii=xvii, schematic=schematic)
+        node: find_trace(names, f"V({node})", schematic=schematic)
         for node in (plus_node, minus_node)
     }
     grounded = {
@@ -425,7 +415,6 @@ def _missing_note(plot: RawPlotHeader, signal: str) -> str:
     if candidates := ambiguous_candidates(
         signal_names(plot),
         signal,
-        xvii=writes_xvii_command(dict(plot.fields)),
         schematic=plot_names_sheet_parts(plot),
     ):
         return f" {ambiguous_detail(signal, candidates)}"
@@ -535,16 +524,13 @@ def _respelled(plot: RawPlotHeader, signal: str) -> _Respelled | None:
     when no trace does, or more than one.
 
     A part placed on a schematic is named in a raw by its reference, without
-    the X its netlist line puts in front: block X1, exported as ``X§X1`` by
-    LTspice 26 and ``XX1`` by XVII, is ``Ix(x1:in)`` (XVII: ``Ix(x1:IN)``),
-    and resistor Load, exported as ``R§Load``, is ``I(Load)`` (recorded:
-    ``export/hier_plain_top_run``, ``export/load_name_op``). LTspice 26 names
-    an instance a deck calls with X by that whole name (``Id(xa:Mdrv)``), and
-    XVII every instance without its X (``Id(a:Mdrv)``; recorded:
-    ``raw/subckt_names_tran_saved``). ``find_trace`` already reads a deck's
-    spelling of an instance on XVII, so a name gets here there only when it
-    mixes the two spellings. Only an instance is matched this way: the last
-    name on a path is a node or a device, which no X marks.
+    the X its netlist line puts in front: block X1, exported as ``X§X1``, is
+    ``Ix(x1:in)``, and resistor Load, exported as ``R§Load``, is ``I(Load)``
+    (recorded: ``export/hier_plain_top_run``, ``export/load_name_op``).
+    LTspice names an instance a deck calls with X by that whole name
+    (``Id(xa:Mdrv)``; recorded: ``raw/subckt_names_tran_saved``). Only an
+    instance is matched this way: the last name on a path is a node or a
+    device, which no X marks.
 
     The reason given is the rule of the result's own source
     (``from_schematic``): a schematic's rule for a sheet's run on LTspice, a
@@ -553,12 +539,12 @@ def _respelled(plot: RawPlotHeader, signal: str) -> _Respelled | None:
     """
     # Both read literally, as LTspice 26 and a deck spell them: what differs
     # is told apart below, by the X each instance gains or loses.
-    ((asked_function, asked_path),) = trace_keys(signal, xvii=False, schematic=False)
+    ((asked_function, asked_path),) = trace_keys(signal, schematic=False)
     if not asked_function or len(asked_path) < 2:
         return None
     found: list[tuple[str, list[tuple[str, str]]]] = []
     for name in signal_names(plot):
-        ((function, path),) = trace_keys(name, xvii=False, schematic=False)
+        ((function, path),) = trace_keys(name, schematic=False)
         if function != asked_function or len(path) != len(asked_path):
             continue
         if path[-1] != asked_path[-1]:
@@ -573,12 +559,7 @@ def _respelled(plot: RawPlotHeader, signal: str) -> _Respelled | None:
     added = any(asked == f"x{spelled}" for asked, spelled in differ)
     kept = any(spelled == f"x{asked}" for asked, spelled in differ)
     why: list[str] = []
-    if writes_xvii_command(dict(plot.fields)):
-        why.append(
-            "The LTspice build that wrote this result names each subcircuit instance "
-            "without the X that starts its name in the netlist."
-        )
-    elif plot.dialect == "ltspice" and from_schematic(plot):
+    if plot.dialect == "ltspice" and from_schematic(plot):
         if added:
             why.append(
                 "LTspice names a part placed on a schematic by its reference, without the X "
@@ -665,15 +646,13 @@ def titled_from_schematic(fields: Mapping[str, object]) -> bool:
     """Whether the raw whose header's fields are ``fields`` (names in any
     case) is of a run of a schematic, as its title says.
 
-    LTspice XVII titles a raw with its deck's first line, which a sheet's
-    export writes as ``* <sheet>.asc``. LTspice 26 titles it with the path of
-    the deck it ran, which for a sheet is the ``.net`` it exported; the server
-    runs a sheet's export under that suffix too (``deck_prep``). A deck's run
-    is titled by the deck's own first line or path (recorded on both builds:
-    ``export/hier_plain_top_run`` and ``export/load_name_op`` against every
-    deck's run). LTspice 26's title says no more than the suffix, so a deck its
-    author named ``.net`` reads as a schematic's. Either title names a Windows
-    path, read as one on any platform.
+    LTspice titles a raw with the path of the deck it ran, which for a sheet
+    is the ``.net`` it exported; the server runs a sheet's export under that
+    suffix too (``deck_prep``). A deck's run is titled by the deck's own path
+    (recorded: ``export/hier_plain_top_run`` and ``export/load_name_op``
+    against every deck's run). The title says no more than the suffix, so a
+    deck its author named ``.net`` reads as a schematic's. The title names a
+    Windows path, read as one on any platform.
     """
     title = next((value for key, value in fields.items() if key.casefold() == "title"), "")
     path = PureWindowsPath(str(title).strip())
@@ -689,8 +668,7 @@ def _pin_note(plot: RawPlotHeader, signal: str) -> str:
     pin is known as one by the current into it (``Ix(<instance>:<pin>)``), or
     by the ``Backannotation`` line LTspice writes for the instance, which lists
     its pins in the order the instance line lists their nets (the
-    ``export-hierarchical-block`` recordings; XVII writes that line for a
-    sheet's block but not for a netlist's instance, ``raw/subckt_names_tran``).
+    ``export-hierarchical-block`` recordings).
     An instance asked for with an X more or less than the result names it
     (``_respelled``) is known by its current under the result's name, and
     the note says how the result names it.
@@ -700,11 +678,9 @@ def _pin_note(plot: RawPlotHeader, signal: str) -> str:
         return ""
     instance, _, pin = match.group(1).strip().rpartition(":")
     pins = _instance_pins(plot, instance)
-    # Found as any trace is, so XVII's spelling (Ix(a:TOP) for xa's TOP) counts.
     current = find_trace(
         signal_names(plot),
         f"Ix({instance}:{pin})",
-        xvii=writes_xvii_command(dict(plot.fields)),
         schematic=plot_names_sheet_parts(plot),
     )
     respelled = None
@@ -717,8 +693,7 @@ def _pin_note(plot: RawPlotHeader, signal: str) -> str:
             instance = _current_instance(current)
             pins = _instance_pins(plot, instance)
     elif current is not None and not pins:
-        # XVII reads a deck's spelling (xx1 for its x1); its Backannotation
-        # line names the instance as the result does.
+        # The Backannotation line names the instance as the result does.
         pins = _instance_pins(plot, _current_instance(current))
     if current is None and fold_name(pin) not in (fold_name(p) for p in pins):
         return ""

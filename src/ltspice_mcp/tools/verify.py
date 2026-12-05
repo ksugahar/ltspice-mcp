@@ -102,7 +102,6 @@ from ltspice_mcp.lib.lint_rules import (
     MEAS_ANGLE_REASON,
     deck_generator,
     definition_sites,
-    export_writer,
     meas_angle_sites,
     rule_severity,
     unreadable_card_sites,
@@ -133,7 +132,7 @@ from ltspice_mcp.lib.schematic_scene import (
     build_scene,
     sheet_view,
 )
-from ltspice_mcp.lib.services import cp1252_ltspice, session_ltspice_builds, session_reader
+from ltspice_mcp.lib.services import session_ltspice_builds, session_reader
 from ltspice_mcp.lib.sheet_findings import (
     RULES,
     Finding,
@@ -142,7 +141,6 @@ from ltspice_mcp.lib.sheet_findings import (
     findings as sheet_findings,
 )
 from ltspice_mcp.lib.simulator import DEFAULT_FAMILY, family_for
-from ltspice_mcp.lib.simulator_build import executable_identity, is_cp1252_ltspice_build
 from ltspice_mcp.lib.spice_lex import DefinitionRule, SpiceCard, SpiceLexError, lex_deck
 from ltspice_mcp.lib.spice_lex_ops import (
     MICRO_SIGN_READERS,
@@ -159,7 +157,6 @@ from ltspice_mcp.lib.spice_validator import (
     validate_netlist_repeated_references,
 )
 from ltspice_mcp.lib.stored_values import (
-    CP1252_BUILD,
     NOT_CHECKED_SCHEMA,
     SHEET_UNREAD,
     SUMMARIES_SCHEMA,
@@ -725,7 +722,7 @@ _DUPLICATE_SUBCKT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
         "A subcircuit defined more than once, read as the session's simulator "
-        "reads it: ngspice keeps the first, LTspice XVII the last of two in one deck. "
+        "reads it: ngspice keeps the first, and LTspice refuses two in one deck. "
         "A fact, not a difference: it does not change 'equivalent'."
     ),
     "properties": {
@@ -1388,9 +1385,8 @@ def _micro_sign_observation(
 ) -> dict[str, Any]:
     """One file's micro-sign suffixes as a single fact, for a reader known to read them."""
     readers = (
-        # Every recorded build reads these signs as micro (stored_values), as
-        # LTspice XVII does a cp1252 B5 or a UTF-16 sign.
-        f"Every recorded LTspice build reads them as micro in {encoding}, and 'u' is "
+        # LTspice reads these signs as micro (stored_values).
+        f"LTspice reads them as micro in {encoding}, and 'u' is "
         "micro in every encoding and to every simulator."
         if not readings_of_sites(sites, encoding)
         else MICRO_SIGN_READERS
@@ -1422,7 +1418,6 @@ def _value_suffix_findings(
     text: str,
     encoding: str,
     *,
-    cp1252_reader: str | None,
     exported: bool = False,
     builds: SessionBuilds | None = None,
 ) -> list[dict[str, Any]]:
@@ -1437,30 +1432,20 @@ def _value_suffix_findings(
     it means.
 
     A micro sign is micro to a reader that decodes the file in the encoding it
-    was written in. It is a warning per value only when a reader this server
-    knows of decodes it otherwise: an LTspice XVII the session drives
-    (``cp1252_reader``, from ``services.cp1252_ltspice``) or the one the deck
-    shows exported it (``export_writer``), where ``stored_values`` says that
-    build reads the value otherwise or that no recording shows how it reads
-    it. Otherwise
-    the file's micro signs are one observation, with their count and lines,
-    which leaves the outcome alone, except in an ``exported`` netlist: both
-    builds write a part's ``u`` suffix as a micro sign there whatever the
-    sheet spells, so the sheet cannot change it, and only a reader that
-    misreads it is worth a finding. ``encoding`` is the codec the file decoded
+    was written in. The file's micro signs are one observation, with their
+    count and lines and how LTspice reads them (``stored_values``), which
+    leaves the outcome alone, except in an ``exported`` netlist: LTspice
+    writes a part's ``u`` suffix as a micro sign there whatever the sheet
+    spells, so the sheet cannot change it. ``encoding`` is the codec the file decoded
     as. ``cards`` has its title card dropped already.
     """
     sites = value_suffix_sites(cards)
     if not sites:
         return []
     generated_by = deck_generator(text)
-    writer = export_writer(text)
-    if cp1252_reader is None and writer and is_cp1252_ltspice_build(writer):
-        cp1252_reader = writer
     # Which builds read each micro sign otherwise is stored_values' answer,
-    # from the recordings; each value's finding gives its reading by every
-    # build the session may run (``builds``), and a value the cp1252 reader
-    # reads otherwise is a warning, as before.
+    # from the recordings; the observation gives its reading by every build
+    # the session may run (``builds``).
     by_site: dict[tuple[int, int], list[OtherReading]] = {}
     for reading in readings_of_sites([site for site in sites if site.micro], encoding, file=path):
         by_site.setdefault((reading.line, reading.offset), []).append(reading)
@@ -1468,23 +1453,13 @@ def _value_suffix_findings(
     findings: list[dict[str, Any]] = []
     micro: list[ValueSuffixSite] = []
     for site in sites:
-        readings = by_site.get((site.line, site.offset), []) if site.micro else []
-        misread = cp1252_reader is not None and any(
-            reading.build == CP1252_BUILD for reading in readings
-        )
-        if site.micro and not misread:
+        if site.micro:
             micro.append(site)
             continue
         evidence = value_suffix_evidence(site, generated_by=generated_by)
         evidence["card"] = site.card.body
         evidence["encoding"] = encoding
-        if misread:
-            evidence["reader"] = cp1252_reader
-            evidence["read_otherwise"] = value_readings(
-                readings, {CP1252_BUILD: None, **session}
-            )
-            rule_id, severity = "value_suffix_micro_sign", "warning"
-        elif site.mojibake:
+        if site.mojibake:
             rule_id, severity = "value_suffix_mojibake", rule_severity("value-suffix-mojibake")
         else:
             rule_id, severity = "value_suffix_nonascii", rule_severity("value-suffix-nonascii")
@@ -1514,7 +1489,6 @@ def _syntax_findings(
     deck: _LexedDeck,
     encoding: str,
     *,
-    cp1252_reader: str | None,
     family: str,
     definitions: DefinitionRule,
     builds: SessionBuilds | None = None,
@@ -1574,11 +1548,7 @@ def _syntax_findings(
         _rule_finding(issue, path, rule_id="element_arity", severity=str(issue["severity"]))
         for issue in validate_netlist_arity(deck.cards, simulator=simulator)
     )
-    findings.extend(
-        _value_suffix_findings(
-            deck.cards, path, text, encoding, cp1252_reader=cp1252_reader, builds=builds
-        )
-    )
+    findings.extend(_value_suffix_findings(deck.cards, path, text, encoding, builds=builds))
     if simulator == "LTspice":
         findings.extend(_meas_angle_findings(deck.cards, path))
     # The linter's subckt-defined-twice rules: the same sites, severity and
@@ -1840,17 +1810,13 @@ def _file_digest(path: Path, length: int | None = None) -> str | None:
     return digest[:length] if length is not None else digest
 
 
-def _exported_value_suffix_findings(
-    net_path: Path, *, cp1252_reader: str | None
-) -> list[dict[str, Any]]:
+def _exported_value_suffix_findings(net_path: Path) -> list[dict[str, Any]]:
     """Value-suffix findings over an exported netlist.
 
-    Both builds write a part's value suffix ``u`` as a micro sign in the
-    export (the recorded ``benchmark/nmos_mirror_drawn`` export of a sheet
-    whose value is ``100u``), LTspice 24 and later in UTF-8 (C2 B5), which
-    they read back as micro. Those micro signs are reported only as a warning
-    per value for a reader that misreads them, an LTspice XVII decoding a
-    UTF-8 export as cp1252; the build that wrote them reads them as meant.
+    LTspice writes a part's value suffix ``u`` as a micro sign in the export
+    (the recorded ``benchmark/nmos_mirror_drawn`` export of a sheet whose
+    value is ``100u``), in UTF-8 (C2 B5), which it reads back as micro: the
+    build that wrote them reads them as meant.
     """
     try:
         text, encoding = read_spice_text_with_encoding(net_path)
@@ -1861,7 +1827,6 @@ def _exported_value_suffix_findings(
         net_path,
         text,
         encoding,
-        cp1252_reader=cp1252_reader,
         exported=True,
     )
 
@@ -1875,9 +1840,7 @@ class _MeasuredNetlist(NamedTuple):
     findings: list[dict[str, Any]]
 
 
-def _measure_netlist(
-    net_path: Path, *, cp1252_reader: str | None, reader: SemanticProfile
-) -> _MeasuredNetlist | None:
+def _measure_netlist(net_path: Path, reader: SemanticProfile) -> _MeasuredNetlist | None:
     """Component count, net count, digest and value-suffix findings of a
     just-exported netlist.
 
@@ -1897,7 +1860,7 @@ def _measure_netlist(
         components,
         nets,
         _file_digest(net_path),
-        _exported_value_suffix_findings(net_path, cp1252_reader=cp1252_reader),
+        _exported_value_suffix_findings(net_path),
     )
 
 
@@ -1921,8 +1884,6 @@ async def _run_export(
     state: SessionState,
     export_to: str,
     simulator_cls: Any,
-    *,
-    cp1252_reader: str | None,
 ) -> _ExportOutcome:
     """Export a schematic to a netlist, managed (scratch copy) or sidecar (in place).
 
@@ -1967,9 +1928,7 @@ async def _run_export(
                     )
                     warnings.extend(diff_warnings)
                 net_path = new_path
-                measured = await asyncio.to_thread(
-                    _measure_netlist, net_path, cp1252_reader=cp1252_reader, reader=reader
-                )
+                measured = await asyncio.to_thread(_measure_netlist, net_path, reader=reader)
         else:
             scratch = (
                 _scratch_dir(state, "export") / f"{asc_path.stem}.{_file_digest(asc_path, 8)}"
@@ -1981,9 +1940,7 @@ async def _run_export(
                 net_path = await asyncio.to_thread(
                     _create_netlist, simulator_cls, staged_asc, timeout
                 )
-                measured = await asyncio.to_thread(
-                    _measure_netlist, net_path, cp1252_reader=cp1252_reader, reader=reader
-                )
+                measured = await asyncio.to_thread(_measure_netlist, net_path, reader=reader)
                 if measured is not None:
                     delta, diff_warnings = await _diff_vs_last_managed(asc_path, net_path, state)
                     if delta is not None:
@@ -2434,9 +2391,7 @@ def compare_netlists(
         stated, unchecked = _sheet_readings(
             readings, reference, candidate, ref_source, cand_source
         )
-        comparison["values_read_otherwise"] = summaries(
-            stated, session_ltspice_builds(state)
-        )
+        comparison["values_read_otherwise"] = summaries(stated, session_ltspice_builds(state))
         comparison["values_read_otherwise_not_checked"] = unchecked
     return compared
 
@@ -2954,17 +2909,6 @@ async def evaluate_verify_circuit(
         deck = await asyncio.to_thread(_lexed_deck, text)
         observations.extend(deck.notes)
 
-    # The LTspice this session drives, when it decodes decks as cp1252: the one
-    # reader known to misread a UTF-8 micro sign. Identified off the loop (the
-    # first identification in a process digests the executable), and only for
-    # a check that reads value suffixes.
-    cp1252_reader: str | None = None
-    ltspice = state.available_simulators.get("ltspice")
-    if ltspice is not None and (wanted.get("syntax") or wanted.get("export")):
-        executable = await asyncio.to_thread(executable_identity, ltspice)
-        # Off the loop: it may read the program file (its version resource).
-        cp1252_reader = await asyncio.to_thread(cp1252_ltspice, state, executable)
-
     if wanted.get("syntax") and decoded is not None and deck is not None:
         text, encoding = decoded
         # The simulator a run_experiments call with no override would use, by
@@ -2990,7 +2934,6 @@ async def evaluate_verify_circuit(
                 path,
                 deck,
                 encoding,
-                cp1252_reader=cp1252_reader,
                 family=family,
                 definitions=reader.subckt_rule,
                 builds=await asyncio.to_thread(session_ltspice_builds, state),
@@ -3072,9 +3015,7 @@ async def evaluate_verify_circuit(
             if simulator_cls is None:
                 skip("export", "LTspice not detected")
             else:
-                export = await _run_export(
-                    path, state, args.export_to, simulator_cls, cp1252_reader=cp1252_reader
-                )
+                export = await _run_export(path, state, args.export_to, simulator_cls)
                 observations.extend(export.observations)
                 warnings.extend(export.warnings)
                 findings.extend(export.findings)

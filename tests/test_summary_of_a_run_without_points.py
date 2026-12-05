@@ -1,8 +1,7 @@
 """The ``summary`` of a run whose results file holds no point: what its log says.
 
-LTspice stops some runs before their first solution: XVII then writes a
-results file whose plot declares no point (``ltspice17/log/err_timestep``),
-and 26 an empty one (``ltspice26/log/err_source_loop`` and the others below).
+LTspice stops some runs before their first solution: LTspice 26 then writes
+an empty results file (``ltspice26/log/err_source_loop`` and the others below).
 The question is "what does this run's summary say", answered by
 ``metrics.summary`` on every route: by path, by job, and through the Python
 API. Each gives the errors and conditions the log reader extracts, and says
@@ -31,7 +30,6 @@ from tests.test_log_condition_grid import REPORTED, _replaying, _staged
 
 #: The recorded runs whose results file holds no point.
 _NO_POINT = [
-    ("ltspice17", "log/err_timestep"),
     ("ltspice26", "log/err_source_loop"),
     ("ltspice26", "log/err_inductor_loop"),
     ("ltspice26", "log/err_zero_resistance"),
@@ -119,7 +117,7 @@ async def test_a_results_file_without_points_and_no_log_says_no_log_was_found(
     state_no_sim: SessionState, work_dir: Path
 ):
     raw = work_dir / "alone.raw"
-    shutil.copyfile(rec.recorded("ltspice17", "log/err_timestep.raw"), raw)
+    shutil.copyfile(rec.recorded("ltspice26", "log/err_source_loop.raw"), raw)
     reply = await dispatched(
         state_no_sim, "analyze_results", sources=[{"path": str(raw), "label": "p"}], **_SUMMARY
     )
@@ -154,13 +152,13 @@ async def test_a_results_file_without_points_fails_every_other_recipe(
     state_no_sim: SessionState, work_dir: Path
 ):
     raw = work_dir / "alone.raw"
-    shutil.copyfile(rec.recorded("ltspice17", "log/err_timestep.raw"), raw)
+    shutil.copyfile(rec.recorded("ltspice26", "log/err_source_loop.raw"), raw)
     reply = await dispatched(
         state_no_sim, "analyze_results", sources=[{"path": str(raw), "label": "p"}], **_VALUE
     )
     assert "items" not in reply["results"].get("v", {}).get("per_run", {}), reply
     (failure,) = reply["failures"]
-    assert "declares no point" in failure["message"], failure
+    assert "holds no point" in failure["message"], failure
 
 
 @pytest.mark.asyncio

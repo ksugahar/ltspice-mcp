@@ -135,8 +135,8 @@ class TestAssignExpansion:
 
     def test_case_files_are_written_in_the_staged_codec(self, tmp_path: Path):
         """A case deck and the include copy a case edits keep the bytes of every
-        character the case did not change: a cp1252 '§' stays the one byte A7
-        LTspice XVII reads, and each recorded digest is of the bytes written."""
+        character the case did not change: a cp1252 '§' stays the one byte A7,
+        and each recorded digest is of the bytes written."""
         include = tmp_path / "core.inc"
         include_text = "R§2 out 0 1k\n.param rload=1k\n"
         include.write_bytes(include_text.encode("cp1252"))
@@ -795,9 +795,8 @@ _MICRO_DECK = (
 
 class TestMicroSuffixInCaseDecks:
     """A case deck is always written as UTF-8, so a micro sign in it reaches
-    the simulator as bytes C2 B5 whatever the source used. LTspice XVII
-    decodes a deck as cp1252, reads 'Âµ', and runs 23µ as 23. The case deck
-    must spell the suffix 'u', which no reader or encoding can change."""
+    the simulator as bytes C2 B5 whatever the source used. The case deck
+    spells the suffix 'u', which no reader or encoding can change."""
 
     @pytest.mark.parametrize("codec", ["cp1252", "utf-8"])
     def test_zero_variation_case_spells_micro_as_u(self, tmp_path: Path, codec: str):

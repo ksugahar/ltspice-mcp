@@ -136,7 +136,7 @@ class TestTheClassAServerLaunches:
         inherits the launch; binding it does not touch the family's program."""
         family_program = list(LTspice.spice_exe)
         python, _ = python_launch()
-        named = bind_named_executable(SIMULATORS["ltspice"], "ltspice:xvii", Path(python))
+        named = bind_named_executable(SIMULATORS["ltspice"], "ltspice:26", Path(python))
         assert named.run.__func__ is LTspice.run.__func__
         assert named.create_netlist.__func__ is LTspice.create_netlist.__func__
         assert LTspice.spice_exe == family_program
@@ -267,8 +267,8 @@ class TestCreateNetlist:
 
     @pytest.mark.usefixtures("quick_looks")
     def test_a_message_box_ends_the_export_with_what_it_said(self, tmp_path: Path, stand_in: Path):
-        """What LTspice XVII does with a sheet that starts with a byte order
-        mark: it says so in a box and waits."""
+        """What an LTspice that cannot read a sheet does with it: it says so
+        in a box and waits."""
         sheet = tmp_path / "asks.asc"
         sheet.write_text("Version 4\n")
         with pytest.raises(DialogError) as stopped:

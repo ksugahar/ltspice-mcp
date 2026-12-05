@@ -1,27 +1,24 @@
 """Which device of a deck an operating-point name belongs to.
 
 A device inside a subcircuit has a different name in each place a result
-reports it, and the two LTspice builds name it differently again. Recorded on
-both builds (behaviour ``subckt-device-names``) for ``Mtail`` inside ``Xin``
-inside ``Xa``:
+reports it. Recorded (behaviour ``subckt-device-names``) for ``Mtail`` inside
+``Xin`` inside ``Xa``:
 
-=============================  ======================  ====================
-where                          LTspice 26              LTspice XVII
-=============================  ======================  ====================
-the log's device table         ``xa:xin:Mtail``        ``m:a:in:tail``
-a device current in the raw    ``Id(xa:xin:Mtail)``    ``Id(a:in:Mtail)``
-a port current in the raw      ``Ix(xa:xin:n)``        ``Ix(a:in:N)``
-=============================  ======================  ====================
+=============================  ======================
+where                          LTspice
+=============================  ======================
+the log's device table         ``xa:xin:Mtail``
+a device current in the raw    ``Id(xa:xin:Mtail)``
+a port current in the raw      ``Ix(xa:xin:n)``
+=============================  ======================
 
-LTspice 26 writes the path of instance names and the device's own name. XVII
-drops each instance's ``X``, and in the table also the device's letter, which
-it writes first instead. Every subcircuit instance's name starts with ``X``,
-so both read back to one path, here ``("xa", "xin", "mtail")``. ngspice names
-the same device ``m.xa.xin.mtail`` (its class letter, then the path).
+LTspice writes the path of instance names and the device's own name, which
+reads back to the path ``("xa", "xin", "mtail")``. ngspice names the same
+device ``m.xa.xin.mtail`` (its class letter, then the path).
 
-A raw holds the currents of devices inside subcircuits only when the build's
-"save subcircuit device currents" setting is on; it is off by default on both
-builds, and the raw then holds only the instances' port currents.
+A raw holds the currents of devices inside subcircuits only when LTspice's
+"save subcircuit device currents" setting is on; it is off by default, and
+the raw then holds only the instances' port currents.
 """
 
 from __future__ import annotations
@@ -36,7 +33,6 @@ from typing import TYPE_CHECKING
 from ltspice_mcp.lib.spice_lex_ops import SECTION_SIGN, section_sign_names
 
 if TYPE_CHECKING:
-    from ltspice_mcp.lib.decoded_raw import RawData
     from ltspice_mcp.lib.simulator_build import Producer
 
 DevicePath = tuple[str, ...]
@@ -59,6 +55,7 @@ def fold_name(name: str) -> str:
     """
     return name.translate(_ASCII_FOLD)
 
+
 #: A ``@device[param]`` name, bare or as ngspice wraps it (``v(@m1[vth])``).
 _DEVICE_PARAM = re.compile(r"@([^\[\]()]+)\[([^\]]*)\]")
 #: A caller's ``dev.param`` shorthand: everything before the last dot is the
@@ -69,118 +66,33 @@ _CURRENT = re.compile(r"^(i[a-z]?)\(([^)]+)\)$", re.IGNORECASE)
 _TRACE = re.compile(r"^([a-z]+)\(([^(),]+)\)$", re.IGNORECASE)
 
 
-#: An LTspice build its own run names, ``LTspice 26.0.2 for Windows``.
-_NUMBERED_LTSPICE = re.compile(r"(?i)\bLTspice\s+(\d+)\.")
-#: The LTspice builds whose names are recorded (``tests/fixtures/ltspice_recorded``).
-_RECORDED_LTSPICE = {26: "LTspice 26"}
-
-
 @dataclass(frozen=True)
 class Naming:
     """How a reader of a deck, or the writer of a result, spells a name
     inside subcircuit instances (:func:`naming_for`).
 
     ``family`` is the simulator family (``ltspice``, ``ngspice``) or None.
-    ``xvii`` says each instance is spelled without its X, as LTspice XVII
-    and IV spell it. ``read_as`` is the recorded build whose spelling this
-    follows, and ``note`` says why that is not the build's own, when it is
-    not: a build with no recording is read as its nearest recorded one.
+    ``read_as`` is the reader whose spelling this follows.
     """
 
     family: str | None
-    xvii: bool
     read_as: str | None
-    note: str | None = None
 
 
 def naming_for(producer: Producer) -> Naming:
     """The spelling ``producer`` reads a deck's names in and writes a
-    result's names in: the one derivation of a build's naming facts, for the
-    deck side (``hierarchy.SemanticProfile.of``) and to check a result's
-    writer (:func:`naming_disagreement`).
+    result's names in: the one derivation of a reader's naming facts, for the
+    deck side (``hierarchy.SemanticProfile.of``) and a result's writer.
 
-    LTspice XVII and IV write each instance without its X; LTspice 26 and
-    every build from 24 on write it with its X (recorded:
-    ``raw/save_subckt_names*``, ``raw/subckt_names_tran_saved``). Only 26 and
-    XVII are recorded, so IV is read as XVII, and 24, 25, a build after 26 and
-    one whose number is not known yet are read as 26, each with a note.
-    ngspice spells a path with dots and keeps every X.
+    LTspice writes each instance with its X (recorded:
+    ``raw/save_subckt_names*``, ``raw/subckt_names_tran_saved``). ngspice
+    spells a path with dots and keeps every X.
     """
-    # Here, not at the top: the raw parser reads device names through this
-    # module, and simulator_build reads a raw's writer through the raw parser.
-    from ltspice_mcp.lib.simulator_build import which_ltspice
-
     if producer.family == "ngspice":
-        return Naming("ngspice", xvii=False, read_as="ngspice")
+        return Naming("ngspice", read_as="ngspice")
     if producer.family != "ltspice":
-        return Naming(producer.family, xvii=False, read_as=None)
-    found = which_ltspice(producer.program, producer.build)
-    generation = found.generation if found is not None else None
-    if generation == "xvii":
-        return Naming("ltspice", xvii=True, read_as="LTspice XVII")
-    if generation == "iv":
-        return Naming(
-            "ltspice",
-            xvii=True,
-            read_as="LTspice XVII",
-            note=(
-                "LTspice IV's names inside subcircuits are not recorded; they are "
-                "spelled as LTspice XVII, the nearest recorded build, spells them"
-            ),
-        )
-    numbered = _NUMBERED_LTSPICE.search(producer.build or "")
-    if numbered is not None and int(numbered[1]) in _RECORDED_LTSPICE:
-        return Naming("ltspice", xvii=False, read_as=_RECORDED_LTSPICE[int(numbered[1])])
-    which = (
-        f"LTspice {numbered[1]}'s names inside subcircuits are not recorded"
-        if numbered is not None
-        else "the LTspice build is not known until a run on it names itself"
-    )
-    return Naming(
-        "ltspice",
-        xvii=False,
-        read_as="LTspice 26",
-        note=f"{which}; they are spelled as LTspice 26, the nearest recorded build, spells them",
-    )
-
-
-def naming_disagreement(expected_xvii: bool, command: str | None) -> str | None:
-    """Why the raw whose header's ``Command`` is ``command`` names subcircuit
-    members otherwise than the spelling its deck was read with
-    (``expected_xvii``, :func:`naming_for`'s ``xvii`` at submission), or None
-    when they agree or the raw names no LTspice writer. For a run the server
-    made, where the two must agree."""
-    from ltspice_mcp.lib.simulator_build import is_cp1252_ltspice_build
-
-    if not command or "ltspice" not in command.casefold():
-        return None
-    written = is_cp1252_ltspice_build(command)
-    if written == expected_xvii:
-        return None
-    return (
-        f"The raw's writer ({command}) names each subcircuit instance "
-        f"{'without' if written else 'with'} its X, but the job's decks were read with "
-        f"each instance spelled {'without' if expected_xvii else 'with'} it: a name "
-        "inside a subcircuit the deck spelled, a .save among them, may have saved "
-        "nothing. Names in the results are read as the raw's writer spells them."
-    )
-
-
-def writes_xvii_names(raw: RawData) -> bool:
-    """Whether the build that wrote ``raw`` names devices as XVII does:
-    LTspice XVII, and LTspice IV before it, by the header's ``Command``."""
-    return writes_xvii_command(raw.raw_params)
-
-
-def writes_xvii_command(fields: Mapping[str, object]) -> bool:
-    """The same, from a raw header's fields, whose names are read in any case:
-    what the parser worker reads before a raw is decoded."""
-    # Here, not at the top: the raw parser reads device names through this
-    # module, and simulator_build reads a raw's writer through the raw parser.
-    from ltspice_mcp.lib.simulator_build import is_cp1252_ltspice_build
-
-    command = next((value for key, value in fields.items() if key.lower() == "command"), None)
-    return isinstance(command, str) and is_cp1252_ltspice_build(command)
+        return Naming(producer.family, read_as=None)
+    return Naming("ltspice", read_as="LTspice 26")
 
 
 def split_path(text: str) -> DevicePath:
@@ -188,71 +100,59 @@ def split_path(text: str) -> DevicePath:
     return tuple(segment for segment in re.split(r"[.:]", fold_name(text)) if segment)
 
 
-def instance_readings(written: Sequence[str], *, xvii: bool, schematic: bool) -> tuple[DevicePath, ...]:
+def instance_readings(written: Sequence[str], *, schematic: bool) -> tuple[DevicePath, ...]:
     """Every path of instances that the instances ``written`` (as a result of
     LTspice writes them, folded) may stand for, each instance by the name it
     has where it was placed: a deck's card, a sheet's reference. The one
     answer to which instances a name inside subcircuits names, for a trace,
-    a current and a device-table name alike, on each build.
+    a current and a device-table name alike.
 
-    On a deck's run there is one reading: XVII writes every card without its
-    X (``Xa`` is ``a``; ``raw/subckt_names_tran_saved``), LTspice 26 writes it
-    whole. On a run of a schematic (``schematic``) an instance written ``s``
-    is a part the sheet names ``s``, which the export writes ``XS`` (XVII) or
-    ``X§S`` (LTspice 26), or a card a directive on the sheet writes, which
-    XVII writes without its X and LTspice 26 whole: the name does not say
-    which, on either build (recorded: ``export/sheet_part_names``,
+    On a deck's run there is one reading: LTspice writes every card whole.
+    On a run of a schematic (``schematic``) an instance written ``s`` is a
+    part the sheet names ``s``, which the export writes ``X§S``, or a card a
+    directive on the sheet writes, which LTspice writes whole: the name does
+    not say which (recorded: ``export/sheet_part_names``,
     ``export/hier_plain_top_run``, ``export/hier_device_logopinfo``), so the
     instance is read both ways, ``s`` and ``xs``, the first reading as written.
     """
     segments = tuple(fold_name(segment) for segment in written)
     if schematic:
         return tuple(itertools.product(*((segment, f"x{segment}") for segment in segments)))
-    if xvii:
-        return (tuple(f"x{segment}" for segment in segments),)
     return (segments,)
 
 
-def card_path(written: Sequence[str], *, xvii: bool) -> DevicePath:
+def card_path(written: Sequence[str]) -> DevicePath:
     """The instances ``written`` as the netlist's cards name them, without
-    LTspice 26's ``§``: the one name a device or instance is listed and keyed
-    by, on either build. XVII drops every card's X; LTspice 26 writes a deck's
-    card whole and a sheet's part by its reference, which its export writes
-    ``X§U1`` (``export/hier_device_logopinfo``), so a segment written without
-    an X is read as a part's and given one. One read as a reading of
+    LTspice's ``§``: the one name a device or instance is listed and keyed
+    by. LTspice writes a deck's card whole and a sheet's part by its
+    reference, which its export writes ``X§U1``
+    (``export/hier_device_logopinfo``), so a segment written without an X is
+    read as a part's and given one. One read as a reading of
     :func:`instance_readings` on a schematic's run."""
     segments = tuple(fold_name(segment) for segment in written)
-    if xvii:
-        return tuple(f"x{segment}" for segment in segments)
     return tuple(segment if segment.startswith("x") else f"x{segment}" for segment in segments)
 
 
-def _table_written(name: str, *, xvii: bool) -> tuple[DevicePath, str] | None:
+def _table_written(name: str) -> tuple[DevicePath, str] | None:
     """The instances and the device's own name a name of the log's device
     table (or an ngspice ``@`` trace) writes, or None for one of no
-    instances in LTspice's form. XVII writes the device's letter first and
-    drops it from its name (``m:a:in:tail``); LTspice 26 the path, then the
-    device's own name (``xa:xin:mtail``)."""
+    instances in LTspice's form: the path, then the device's own name
+    (``xa:xin:mtail``)."""
     low = fold_name(name)
     if ":" not in low:
         return None
-    if xvii:
-        first, *instances, last = low.split(":")
-        return tuple(instances), first + last
     *instances, last = low.split(":")
     return tuple(instances), last
 
 
-def table_device_path(name: str, *, xvii: bool) -> DevicePath:
+def table_device_path(name: str) -> DevicePath:
     """The device a name in the log's device table (or an ngspice ``@`` trace)
-    belongs to, read as the build that wrote it spells the table (``xvii``,
-    :func:`table_naming`), each instance its card (:func:`card_path`):
-    ``xa:xin:mtail`` and ``m:a:in:tail`` are both ``("xa", "xin", "mtail")``,
-    ngspice's ``m.xa.xin.mtail`` too. LTspice 26 writes a block placed as U1,
-    which its export names ``X§U1``, as ``u1`` (recorded:
-    ``export/hier_device_logopinfo``, ``u1:D1``), where XVII exports it ``XU1``
-    and writes ``d:u1:1``: both are the instance ``xu1``."""
-    written = _table_written(name, xvii=xvii)
+    belongs to, each instance its card (:func:`card_path`): ``xa:xin:mtail``
+    is ``("xa", "xin", "mtail")``, ngspice's ``m.xa.xin.mtail`` too. LTspice
+    writes a block placed as U1, which its export names ``X§U1``, as ``u1``
+    (recorded: ``export/hier_device_logopinfo``, ``u1:D1``): the instance
+    ``xu1``."""
+    written = _table_written(name)
     if written is None:
         segments = [segment for segment in fold_name(name).split(".") if segment]
         # ngspice writes the device's class letter first: m.x1.mn.
@@ -260,39 +160,7 @@ def table_device_path(name: str, *, xvii: bool) -> DevicePath:
             segments = segments[1:]
         return tuple(segments)
     instances, own = written
-    return (*card_path(instances, xvii=xvii), own)
-
-
-def table_naming(writer: Producer, printed_by: str | None) -> Naming:
-    """The spelling of the names in an LTspice log's device table, written by
-    ``writer`` (a job case's producer, or what a bare path names) whose log
-    opens with ``printed_by`` (``simulator_build.log_banner_build``), None
-    when its first line names no build.
-
-    The build ``writer`` names, else the one the banner names; a log with a
-    device table, no banner and nothing else naming its build was written by
-    an LTspice before 24, as 24 and later open the log of every run they
-    start with the banner (every LTspice 26 recording of a run does; only a
-    deck refused before its run lacks it, and prints no table; no XVII
-    recording has one), and is read as XVII writes it.
-    """
-    # Here, not at the top: the raw parser reads device names through this
-    # module, and simulator_build reads a raw's writer through the raw parser.
-    from ltspice_mcp.lib.simulator_build import Producer, which_ltspice
-
-    if writer.build is None and printed_by is not None:
-        writer = Producer(writer.family or "ltspice", printed_by, writer.program)
-    if writer.family not in (None, "ltspice") or which_ltspice(writer.program, writer.build):
-        return naming_for(writer)
-    return Naming(
-        "ltspice",
-        xvii=True,
-        read_as="LTspice XVII",
-        note=(
-            "the log's first line names no build, as every log of LTspice 24 and later "
-            "does, so its device table is read as LTspice XVII writes one"
-        ),
-    )
+    return (*card_path(instances), own)
 
 
 @dataclass(frozen=True)
@@ -330,17 +198,15 @@ def parse_shorthand(signal: str) -> tuple[str, str] | None:
     return None if match is None else (match.group(1), match.group(2))
 
 
-def device_param_name(
-    names: Iterable[str], signal: str, *, xvii: bool, schematic: bool
-) -> str | None:
+def device_param_name(names: Iterable[str], signal: str, *, schematic: bool) -> str | None:
     """The one name among ``names`` a ``dev.param`` shorthand addresses, or None.
 
     Its literal forms first: ngspice writes a device parameter bare
     (``@m1[gm]``), v-wrapped (``v(@m1[vth])``) or i-wrapped (``i(@m1[id])``)
     depending on the quantity, and LTspice's ``.log`` block is folded into
     ``device_op_points`` under the bare form. Then the device by the end of
-    its path (``x1.mn.gm`` for ngspice's ``@m.x1.mn[gm]``, LTspice 26's
-    ``@x1:mn[gm]`` or XVII's ``@m:1:n[gm]``), refused when more than one
+    its path (``x1.mn.gm`` for ngspice's ``@m.x1.mn[gm]``, LTspice's
+    ``@x1:mn[gm]``), refused when more than one
     matches: never a guess.
     The one rule behind both readers of the shorthand.
     """
@@ -352,44 +218,43 @@ def device_param_name(
     for form in (f"@{dev}[{param}]", f"v(@{dev}[{param}])", f"i(@{dev}[{param}])"):
         if form in by_lower:
             return by_lower[form]
-    return find_device_param(by_lower.values(), *parsed, xvii=xvii, schematic=schematic)
+    return find_device_param(by_lower.values(), *parsed, schematic=schematic)
 
 
-def _param_owner(name: str, *, xvii: bool, schematic: bool) -> _Owner | None:
+def _param_owner(name: str, *, schematic: bool) -> _Owner | None:
     """The device a ``@device[param]`` name holds a parameter of, as the log's
-    table writes it on the build ``xvii`` says, or ngspice spells it; None for
-    any other name. Its instances are read as a trace's are
-    (:func:`instance_readings`): the table and the raw name one instance alike
-    on each build (``export/sheet_part_names``, ``export/hier_device_logopinfo``)."""
+    table writes it, or ngspice spells it; None for any other name. Its
+    instances are read as a trace's are (:func:`instance_readings`): the table
+    and the raw name one instance alike (``export/sheet_part_names``,
+    ``export/hier_device_logopinfo``)."""
     parsed = parse_device_param(name)
     if parsed is None:
         return None
     device, param = parsed
-    path = table_device_path(device, xvii=xvii)
-    written = _table_written(device, xvii=xvii)
+    path = table_device_path(device)
+    written = _table_written(device)
     if written is None:
         return _Owner(device, path, path, (path,), param=param)
     instances, own = written
     readings = tuple(
-        (*reading, own)
-        for reading in instance_readings(instances, xvii=xvii, schematic=schematic)
+        (*reading, own) for reading in instance_readings(instances, schematic=schematic)
     )
     return _Owner(device, path, (*instances, own), readings, param=param)
 
 
-def _owner(name: str, *, xvii: bool, schematic: bool) -> _Owner | None:
+def _owner(name: str, *, schematic: bool) -> _Owner | None:
     """What the value ``name`` belongs to: a device for ``@device[param]`` or
     ``Id(xa:xin:Mtail)``, the instance for a port current ``Ix(xa:out)``. Its
     instances are read by :func:`instance_readings` (``schematic`` for a
     result of a run of a schematic)."""
-    if (owner := _param_owner(name, xvii=xvii, schematic=schematic)) is not None:
+    if (owner := _param_owner(name, schematic=schematic)) is not None:
         return owner
     current = _CURRENT.match(name)
     if current is None:
         return None
     text = current.group(2)
-    written, readings = _trace_paths(text, xvii=xvii, schematic=schematic)
-    path = _card_of(written, xvii=xvii, colons=":" in text)
+    written, readings = _trace_paths(text, schematic=schematic)
+    path = _card_of(written, colons=":" in text)
     if fold_name(current.group(1)) == "ix" and len(written) > 1:
         # The port's name follows the instance's path.
         return _Owner(
@@ -402,9 +267,7 @@ def _owner(name: str, *, xvii: bool, schematic: bool) -> _Owner | None:
     return _Owner(text, path, written, readings)
 
 
-def _trace_paths(
-    text: str, *, xvii: bool, schematic: bool
-) -> tuple[DevicePath, tuple[DevicePath, ...]]:
+def _trace_paths(text: str, *, schematic: bool) -> tuple[DevicePath, tuple[DevicePath, ...]]:
     """The path a raw's name for a node or device writes (LTspice's ``:`` or
     ngspice's ``.`` between instances), folded, and every path it may stand
     for (:func:`instance_readings`). A name with no colon, ngspice's dotted
@@ -413,23 +276,22 @@ def _trace_paths(
         path = split_path(text)
         return path, (path,)
     *instances, last = fold_name(text).split(":")
-    readings = instance_readings(instances, xvii=xvii, schematic=schematic)
+    readings = instance_readings(instances, schematic=schematic)
     return (*instances, last), tuple((*reading, last) for reading in readings)
 
 
-def _card_of(written: DevicePath, *, xvii: bool, colons: bool) -> DevicePath:
+def _card_of(written: DevicePath, *, colons: bool) -> DevicePath:
     if not colons:
         return written
-    return (*card_path(written[:-1], xvii=xvii), written[-1])
+    return (*card_path(written[:-1]), written[-1])
 
 
-def raw_name(scope: Iterable[str], name: str, *, xvii: bool) -> str:
+def raw_name(scope: Iterable[str], name: str) -> str:
     """How an LTspice raw, and so ``.save``, names a node or device inside
     subcircuit instances, the reverse of :func:`trace_keys`'s reading: the
-    instances as written on LTspice 26 (``xa:xin:mid``), each without its X on
-    XVII (``a:in:mid``). Each build's ``.save`` takes only its own spelling
+    instances as written (``xa:xin:mid``). ``.save`` takes only this spelling
     (recorded: ``raw/save_subckt_names*``)."""
-    instances = (fold_name(segment)[1:] if xvii else fold_name(segment) for segment in scope)
+    instances = (fold_name(segment) for segment in scope)
     return ":".join((*instances, fold_name(name)))
 
 
@@ -439,7 +301,7 @@ def spelled_name(scope: Iterable[str], name: str, naming: Naming) -> str:
     ngspice's dotted path (``xa.xin.mid``). The one speller of a path."""
     if naming.family == "ngspice":
         return ".".join((*(fold_name(segment) for segment in scope), fold_name(name)))
-    return raw_name(scope, name, xvii=naming.xvii)
+    return raw_name(scope, name)
 
 
 def device_address(path: Sequence[str], naming: Naming) -> str:
@@ -458,30 +320,24 @@ def device_address(path: Sequence[str], naming: Naming) -> str:
 TraceKey = tuple[str, DevicePath]
 
 
-def trace_keys(name: str, *, xvii: bool, schematic: bool) -> tuple[TraceKey, ...]:
+def trace_keys(name: str, *, schematic: bool) -> tuple[TraceKey, ...]:
     """Every key the trace ``name`` may stand for, however a build or
     simulator spells it: its function and the path to its node or device, an
     instance by the name it has where it was placed (a deck's card name, a
     sheet's reference). The one answer to which instance path a trace's name
-    names; ``xvii`` for a result an XVII-spelling build wrote, ``schematic``
-    for one of a run of a schematic (``trace_names.from_schematic``).
+    names; ``schematic`` for a result of a run of a schematic
+    (``trace_names.from_schematic``).
 
-    LTspice 26's ``V(xa:xin:mid)``, XVII's ``V(a:in:mid)``, ngspice's
-    ``v(xa.xin.mid)`` and a caller's ``V(xa.xin.mid)`` are all
-    ``("v", ("xa", "xin", "mid"))``. A name of another form is its own key.
+    LTspice's ``V(xa:xin:mid)``, ngspice's ``v(xa.xin.mid)`` and a caller's
+    ``V(xa.xin.mid)`` are all ``("v", ("xa", "xin", "mid"))``. A name of
+    another form is its own key.
 
-    XVII writes every instance without the X of its netlist card. A deck's
-    card is the instance's own name (``Xa`` is ``a``: ``raw/subckt_names_tran_saved``),
-    so a deck's trace has one key. A sheet's export writes a part given a
-    Prefix of X as ``X`` and its reference (block ``X1`` as ``XX1``, part
-    ``MB1`` as ``XMB1``), which XVII writes as the reference (``Ix(x1:IN)``,
-    ``Id(mb1:M1)``; LTspice 26 writes ``x1`` and ``mb1`` too), and a card a
-    directive on the sheet writes (``XMB2``) without its X (``mb2``, which
-    LTspice 26 writes ``xmb2``; recorded: ``export/hier_plain_top_run``,
+    A deck's trace has one key. LTspice writes a sheet's part by its reference
+    (``Ix(x1:IN)``, ``Id(mb1:M1)``) and a card a directive on the sheet writes
+    (``XMB2``) whole (``xmb2``; recorded: ``export/hier_plain_top_run``,
     ``export/sheet_part_names``). The name alone does not say which an
-    instance of a schematic's run is, and XVII's own netlist neither
-    (``XMB1`` and ``XMB2`` alike), so each instance is read both ways and the
-    name has a key for each reading, as written first
+    instance of a schematic's run is, so each instance is read both ways and
+    the name has a key for each reading, as written first
     (:func:`instance_readings`). Two results' traces are paired by these keys
     only through :func:`pair_traces`.
     """
@@ -489,15 +345,15 @@ def trace_keys(name: str, *, xvii: bool, schematic: bool) -> tuple[TraceKey, ...
     if match is None:
         return (("", (fold_name(name.strip()),)),)
     function = fold_name(match.group(1))
-    _, readings = _trace_paths(match.group(2), xvii=xvii, schematic=schematic)
+    _, readings = _trace_paths(match.group(2), schematic=schematic)
     return tuple((function, reading) for reading in readings)
 
 
-def _deck_key(name: str, *, xvii: bool) -> TraceKey:
+def _deck_key(name: str) -> TraceKey:
     """The one key of ``name`` read as a deck's run writes it, each instance
     its card (:func:`trace_keys` with no schematic): what a deck's own
     ``.save`` and ``.meas`` name, and what its cards are."""
-    (key,) = trace_keys(name, xvii=xvii, schematic=False)
+    (key,) = trace_keys(name, schematic=False)
     return key
 
 
@@ -574,12 +430,12 @@ def pair_traces(
     )
 
 
-def owner_path(name: str, *, xvii: bool, schematic: bool) -> DevicePath | None:
+def owner_path(name: str, *, schematic: bool) -> DevicePath | None:
     """The device or instance an operating-point value's name belongs to, as
     the netlist's cards name it (:func:`card_path`): a device for
     ``@device[param]`` or ``Id(xa:xin:Mtail)``, the instance for a port
     current ``Ix(xa:out)``. None for a node voltage."""
-    owner = _owner(name, xvii=xvii, schematic=schematic)
+    owner = _owner(name, schematic=schematic)
     return None if owner is None else owner.path
 
 
@@ -587,7 +443,7 @@ def current_device(name: str) -> str | None:
     """The device's own name a device current belongs to: ``mtail`` for
     ``Id(xa:xin:Mtail)`` on either build. None for a port current or any other
     name."""
-    owner = _owner(name, xvii=False, schematic=False)
+    owner = _owner(name, schematic=False)
     if owner is None or owner.port or owner.param is not None:
         return None
     return owner.path[-1]
@@ -648,17 +504,6 @@ def _name_readings(want: DevicePath) -> list[DevicePath]:
     return [reading for reading in itertools.product(*options) if reading != want]
 
 
-def _fragment(owner: _Owner) -> DevicePath | None:
-    """A device's path with its own name less its type letter, as XVII's device
-    table splits it (``m:a:in:tail`` for ``Mtail`` in ``a:in``): ``a:in:tail``,
-    for the table's name and the device's currents alike. None for an
-    instance, and for a device outside every subcircuit, whose name the table
-    writes whole."""
-    if owner.port or len(owner.written) < 2 or len(owner.written[-1]) < 2:
-        return None
-    return (*owner.written[:-1], owner.written[-1][1:])
-
-
 def _select(
     wanted: str,
     owned: Sequence[tuple[str, _Owner]],
@@ -666,7 +511,6 @@ def _select(
     match: Callable[[DevicePath, DevicePath], int | None],
     *,
     readings: bool,
-    fragments: bool,
     literal: Callable[[_Owner], bool] = lambda _owner: False,
 ) -> frozenset[str]:
     """The names of ``owned`` that ``wanted`` (its path ``want``) selects. The
@@ -679,11 +523,8 @@ def _select(
     result writes a device (``literal``, or ``want`` matching to the end of a
     device's written path); the name as the result writes an instance; then
     each other reading: where the result's instances may be read otherwise
-    (``readings``: XVII's, which drop each card's X, and a schematic's run,
-    :func:`instance_readings`), the name with an instance's X dropped
-    (:func:`_name_readings`); and where the result is XVII's (``fragments``),
-    a device named as its table splits it (:func:`_fragment`: ``tail`` for
-    ``Mtail``). One reading matched as a part of a path is one selection,
+    (``readings``: a schematic's run, :func:`instance_readings`), the name
+    with an instance's X dropped (:func:`_name_readings`). One reading matched as a part of a path is one selection,
     under however many parents it reaches (``xin`` under ``xa`` and ``xb``).
     Two other readings that select different things raise
     :class:`AmbiguousName`, naming the places."""
@@ -720,16 +561,6 @@ def _select(
                 and not (reading[-1] != want[-1] and ends_a_device(owner, reading))
             ]
         )
-    # The table's split spelling is a reading of the name as written: a name
-    # that already lost an X names an instance, not a device's split name.
-    for reading in [want] if fragments else ():
-        take(
-            [
-                (name, len(owner.written))
-                for name, owner in owned
-                if (form := _fragment(owner)) is not None and match(form, reading) == len(form)
-            ]
-        )
     if len(chosen) > 1:
         raise AmbiguousName(wanted, sorted(set().union(*chosen.values())))
     return next(iter(chosen), frozenset())
@@ -755,9 +586,7 @@ def _own(segment: str, which: int) -> str:
     return names[which] if names else segment
 
 
-def device_query(
-    wanted: str, *, xvii: bool, schematic: bool, among: Iterable[str]
-) -> Callable[[str], bool]:
+def device_query(wanted: str, *, schematic: bool, among: Iterable[str]) -> Callable[[str], bool]:
     """A test of whether an operating-point value's name belongs to what
     ``wanted`` names: the device as the simulator spells it (``m.xa.xleaf.m0``,
     which ``inspect``'s hierarchy addresses use), its path or part of it
@@ -772,9 +601,7 @@ def device_query(
     ``RLoad`` in ngspice's. Where both are there, they are two parts and the
     name answers to neither, as ``trace_names.find_trace`` refuses it."""
     owned = [
-        (name, owner)
-        for name in among
-        if (owner := _owner(name, xvii=xvii, schematic=schematic)) is not None
+        (name, owner) for name in among if (owner := _owner(name, schematic=schematic)) is not None
     ]
 
     def query(spelled: str) -> frozenset[str]:
@@ -784,8 +611,7 @@ def device_query(
             owned,
             split_path(spelled),
             _within,
-            readings=xvii or schematic,
-            fragments=xvii,
+            readings=schematic,
             literal=lambda owner: fold_name(owner.text) == literal,
         )
 
@@ -799,7 +625,7 @@ def device_query(
 
 
 def find_device_param(
-    names: Iterable[str], device: str, param: str, *, xvii: bool, schematic: bool
+    names: Iterable[str], device: str, param: str, *, schematic: bool
 ) -> str | None:
     """The one name among ``names`` that holds ``param`` of ``device``: the
     device as the simulator spells it, or the end of its path (``x1.mn`` for
@@ -812,7 +638,7 @@ def find_device_param(
     owned = [
         (name, owner)
         for name in names
-        if (owner := _param_owner(name, xvii=xvii, schematic=schematic)) is not None
+        if (owner := _param_owner(name, schematic=schematic)) is not None
         and owner.param is not None
         and fold_name(owner.param) == fold_name(param)
     ]
@@ -824,8 +650,7 @@ def find_device_param(
             owned,
             want,
             _ending,
-            readings=xvii or schematic,
-            fragments=xvii,
+            readings=schematic,
             literal=lambda owner: fold_name(owner.text) in literals,
         )
         if found:
@@ -834,9 +659,7 @@ def find_device_param(
     # each device it reaches.
     if len(found) > 1:
         reached = dict(owned)
-        raise AmbiguousName(
-            device, sorted({":".join(reached[name].written) for name in found})
-        )
+        raise AmbiguousName(device, sorted({":".join(reached[name].written) for name in found}))
     return next(iter(found)) if found else None
 
 
@@ -857,17 +680,14 @@ class DeckSignal:
     why: str | None = None
     established: bool = True
     spelled: str | None = None
-    #: The reader refuses the whole ``.save`` that names it and saves every
-    #: signal instead, as XVII does.
-    voids_save: bool = False
 
 
-#: Where each LTspice build's spelling of a name inside subcircuit instances
-#: is recorded, for a ``.save`` and a ``.meas``.
+#: Where LTspice's spelling of a name inside subcircuit instances is
+#: recorded, for a ``.save`` and a ``.meas``.
 _SPELLING_RECORDED = (
-    "recorded: raw/save_subckt_names*, deck/meas_subckt_node_*: LTspice 26 "
+    "recorded: raw/save_subckt_names*, deck/meas_subckt_node_*: LTspice "
     "stores and measures a node inside instances only spelled with each "
-    "instance's X (xa:xin:mid), XVII only without it (a:in:mid)"
+    "instance's X (xa:xin:mid)"
 )
 
 
@@ -896,24 +716,21 @@ def deck_signal(
       ("can't parse 'x1:mid': ignored", measured), but a run in batch mode
       with a raw evaluates no top-level ``.meas`` (lint
       ``meas-ngspice-batch``), so the server's reading is the one that counts.
-    - Each LTspice build stores and measures a path only in its own spelling
+    - LTspice stores and measures a path only in its own spelling
       (:data:`_SPELLING_RECORDED`), whose first segment must name an instance
-      of the deck. Otherwise LTspice 26 stores and reads nothing for it, and
-      XVII reads nothing for it in a ``.meas`` and refuses the whole ``.save``
-      that names it, saving every signal instead ("Invalid .save command.
-      Just saving everything...", ``voids_save``). Which spelling a build of
-      no known spelling takes, a dotted path in an LTspice deck, and a
-      segment that names an instance in both spellings or one exported with
-      a ``§`` are not recorded: the reading is not established.
+      of the deck. Otherwise it stores and reads nothing for it. A dotted
+      path in an LTspice deck, and a segment that names an instance in both
+      spellings or one exported with a ``§``, are not recorded: the reading
+      is not established.
     """
     # A probe's spaces are no part of its name: ``v( a )`` is ``v(a)``.
     text = re.sub(r"\s+", "", text)
     match = _TRACE.match(text)
     if match is None:
-        return DeckSignal(_deck_key(text, xvii=naming.xvii))
+        return DeckSignal(_deck_key(text))
     function, node = match.group(1), match.group(2).strip()
     if ":" not in node and "." not in node:
-        return DeckSignal(_deck_key(text, xvii=naming.xvii))
+        return DeckSignal(_deck_key(text))
     if naming.family == "ngspice":
         if ":" in node and saved:
             dotted = f"{function}({node.replace(':', '.')})"
@@ -923,7 +740,7 @@ def deck_signal(
                 f"a .save of {text.strip()} stores nothing (ngspice-42, measured)",
                 spelled=dotted,
             )
-        return DeckSignal(_deck_key(text, xvii=False))
+        return DeckSignal(_deck_key(text))
     if naming.family != "ltspice":
         return DeckSignal(
             None,
@@ -949,24 +766,16 @@ def deck_signal(
             established=False,
         )
     if not with_x and not without_x and not saved:
-        # The same on both builds: neither measures a path through no instance.
         return DeckSignal(
             None,
             f"{text} names no instance of the deck ({first!r} or {('x' + first)!r}), "
-            f"so neither LTspice build measures it ({_SPELLING_RECORDED})",
+            f"so LTspice measures nothing for it ({_SPELLING_RECORDED})",
         )
-    if naming.note is not None:
-        return DeckSignal(
-            None,
-            f"which spelling the build that runs the deck takes is not established "
-            f"({naming.note}; {_SPELLING_RECORDED})",
-            established=False,
-        )
-    if (with_x if not naming.xvii else without_x):
-        return DeckSignal(_deck_key(text, xvii=naming.xvii))
+    if with_x:
+        return DeckSignal(_deck_key(text))
     spelled = None
     if with_x or without_x:
-        key = _deck_key(text, xvii=not naming.xvii)
+        key = _deck_key(text)
         *scope, name = key[1]
         spelled = f"{function}({spelled_name(scope, name, naming)})"
     names = (
@@ -974,15 +783,6 @@ def deck_signal(
         if spelled is not None
         else f"names no instance of the deck ({first!r} as {naming.read_as} spells it)"
     )
-    if naming.xvii and saved:
-        return DeckSignal(
-            None,
-            f"to {naming.read_as} {text} {names}, so it refuses the whole .save "
-            "(\"Invalid .save command. Just saving everything...\") and saves every "
-            f"signal outside subcircuits instead ({_SPELLING_RECORDED})",
-            spelled=spelled,
-            voids_save=True,
-        )
     return DeckSignal(
         None,
         f"to {naming.read_as} {text} {names}, and it stores and measures nothing for it "
@@ -991,20 +791,16 @@ def deck_signal(
     )
 
 
-def find_trace_by_path(
-    names: Iterable[str], signal: str, *, xvii: bool, schematic: bool
-) -> str | None:
+def find_trace_by_path(names: Iterable[str], signal: str, *, schematic: bool) -> str | None:
     """The one trace among ``names`` that ``signal`` names by a path through
-    subcircuit instances, as either build writes it, read by :func:`_select`
+    subcircuit instances, as LTspice writes it, read by :func:`_select`
     (as written first, then by the readings of :func:`instance_readings`):
-    ``V(xa.xin.mid)`` is LTspice 26's ``V(xa:xin:mid)`` and XVII's
-    ``V(a:in:mid)``, ``Id(xa.xin.mtail)`` is ``Id(a:in:Mtail)`` on XVII, and
-    ``Ix(xa.top)`` is ``Ix(a:TOP)``. None when ``signal`` names no such path or
+    ``V(xa.xin.mid)`` is LTspice's ``V(xa:xin:mid)``. None when ``signal`` names no such path or
     not exactly one trace; :class:`AmbiguousName` where the readings reach
     more than one."""
     if _TRACE.match(signal.strip()) is None:
         return None
-    function, want = _deck_key(signal, xvii=False)
+    function, want = _deck_key(signal)
     if len(want) < 2:
         return None
     # Every match ends with the path's last segment: a cheap test first.
@@ -1016,9 +812,9 @@ def find_trace_by_path(
             continue
         if fold_name(match.group(1)) != function:
             continue
-        written, readings = _trace_paths(match.group(2), xvii=xvii, schematic=schematic)
+        written, readings = _trace_paths(match.group(2), schematic=schematic)
         owned.append((name, _Owner(name, written, written, readings)))
-    found = _select(signal, owned, want, _equal, readings=xvii or schematic, fragments=xvii)
+    found = _select(signal, owned, want, _equal, readings=schematic)
     return next(iter(found)) if len(found) == 1 else None
 
 
@@ -1028,7 +824,7 @@ def path_text(path: DevicePath) -> str:
 
 
 def device_names(
-    table_names: Iterable[str], raw_traces: Iterable[str], *, xvii: bool, schematic: bool
+    table_names: Iterable[str], raw_traces: Iterable[str], *, schematic: bool
 ) -> dict[str, dict[str, str | None]]:
     """Each device's name in the log's device table and in the raw's currents.
 
@@ -1042,11 +838,11 @@ def device_names(
     names: dict[str, dict[str, str | None]] = {}
     for name in table_names:
         entry = names.setdefault(
-            path_text(table_device_path(name, xvii=xvii)), {"op_table": None, "raw": None}
+            path_text(table_device_path(name)), {"op_table": None, "raw": None}
         )
         entry["op_table"] = name
     for trace in raw_traces:
-        owner = _owner(trace, xvii=xvii, schematic=schematic)
+        owner = _owner(trace, schematic=schematic)
         if owner is None or owner.port or owner.param is not None:
             continue
         key = path_text(owner.path)

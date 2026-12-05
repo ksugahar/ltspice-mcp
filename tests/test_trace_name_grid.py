@@ -3,7 +3,7 @@
 The question is the trace-name grid's (``[grid.trace-name]`` in
 ``inputs/cases.toml``; ``docs/TESTING.md``, "Grids"). A build's spelling of a
 name inside subcircuit instances is read off who wrote the result
-(``device_names.naming_for``, and from a raw's header ``writes_xvii_command``);
+(``device_names.naming_for``);
 two spellings of one trace share a key (``device_names.trace_keys``); a name
 finds its trace (``trace_names.find_trace``, through ``read_in_plot`` for
 every reader of a plot); and what the trace holds is read off its name and
@@ -34,7 +34,7 @@ from typing import Any
 import pytest
 
 from ltspice_mcp.lib.decoded_raw import declared_unit
-from ltspice_mcp.lib.device_names import naming_for, trace_keys, writes_xvii_command
+from ltspice_mcp.lib.device_names import naming_for, trace_keys
 from ltspice_mcp.lib.raw_header import RawPlotHeader, preflight_raw
 from ltspice_mcp.lib.raw_parser import node_voltages
 from ltspice_mcp.lib.result_kinds import header_analysis, sampled_axis, step_variables
@@ -58,7 +58,7 @@ GRID = grid("trace-name")
 #: How many routes answer otherwise than a cell, per build, each declared on
 #: its cell (``differs``, with the route and the reason). A count may only
 #: fall: a fix lowers it here in the same change.
-KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 0, "ltspice17": 0}
+KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 0}
 
 _DIRECTIVES = {".tran": "tran", ".ac": "ac", ".dc": "dc", ".noise": "noise", ".op": "op"}
 
@@ -192,8 +192,7 @@ def _expected(cell: Cell, build: str) -> dict[str, Any]:
     quantity, voltage, _ = _HOLDS[cell.coordinates["what"]]
     unit = _expected_unit(cell)
     want: dict[str, Any] = {
-        "naming_for xvii": build == "ltspice17",
-        "raw header xvii": build == "ltspice17",
+        "naming_for read_as": "LTspice 26",
         "find_trace": trace,
         "trace_keys": True,
         "read_in_plot": (trace,),
@@ -230,27 +229,22 @@ async def _every_route(
     not_run: dict[str, str],
 ) -> dict[str, Any]:
     user = cell.item
-    xvii = naming_for(rec.producer(build)).xvii
     names = [variable.name for variable in plot.variables]
-    routes: dict[str, Any] = {
-        "naming_for xvii": xvii,
-        "raw header xvii": writes_xvii_command(dict(plot.fields)),
-    }
-    found = find_trace(names, user, xvii=xvii, schematic=from_schematic(plot))
+    routes: dict[str, Any] = {"naming_for read_as": naming_for(rec.producer(build)).read_as}
+    found = find_trace(names, user, schematic=from_schematic(plot))
     routes["find_trace"] = found
     trace = _trace(cell, build)
     if cell.coordinates["form"] == "section_sign" or _NAME.fullmatch(user) is None:
         # A section sign and a bare noise name are find_trace's own aliases;
         # a key is one name's function and path, compared between results.
-        not_run["trace_keys"] = "the name is an alias find_trace resolves, not a spelling of a path"
+        not_run["trace_keys"] = (
+            "the name is an alias find_trace resolves, not a spelling of a path"
+        )
     else:
         # The user's name is LTspice 26's spelling, of one reading; the
-        # trace's may stand for more than one (an XVII run of a schematic),
-        # and one of them is the user's.
-        (asked,) = trace_keys(user, xvii=False, schematic=False)
-        routes["trace_keys"] = asked in trace_keys(
-            trace, xvii=xvii, schematic=from_schematic(plot)
-        )
+        # trace's keys include it.
+        (asked,) = trace_keys(user, schematic=False)
+        routes["trace_keys"] = asked in trace_keys(trace, schematic=from_schematic(plot))
     routes["read_in_plot"] = read_in_plot(plot, user).traces
     decoded = rec.decode_file(staged, scratch, log=None).raw
     descriptor = decoded.descriptor
@@ -394,31 +388,17 @@ def what_by_rule(plot: RawPlotHeader, index: int) -> str | None:
     return None
 
 
-def user_spelling(trace: str, build: str) -> str:
-    """The name a user writes for a recorded trace: LTspice 26's own, and
-    XVII's with each instance's X put back (every instance of a deck is
-    named with an X; ``subckt-device-names``)."""
-    if build != "ltspice17":
-        return trace
-    match = _NAME.fullmatch(trace)
-    if match is None or ":" not in match.group(2):
-        return trace
-    *instances, last = match.group(2).split(":")
-    return f"{match.group(1)}({':'.join(f'x{segment}' for segment in instances)}:{last})"
-
-
 #: Recorded traces of the grid's cases that no rule names, by build: each is
 #: reported. None today.
-UNNAMED: dict[str, frozenset[str]] = {"ltspice26": frozenset(), "ltspice17": frozenset()}
+UNNAMED: dict[str, frozenset[str]] = {"ltspice26": frozenset()}
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_every_recorded_trace_is_found_under_the_name_a_user_writes(build: str):
     """Every trace of every recorded raw of the grid's cases is named by a
     rule, and found by ``find_trace`` under the name a user writes: a cell's
-    own name where a cell names the trace, else the build's spelling with
-    each instance's X."""
-    xvii = naming_for(rec.producer(build)).xvii
+    own name where a cell names the trace, else the trace's own name, which
+    LTspice writes with each instance's X."""
     unnamed: set[str] = set()
     missed: list[str] = []
     for case_id in sorted({cell.case for cell in GRID.cells}):
@@ -438,11 +418,10 @@ def test_every_recorded_trace_is_found_under_the_name_a_user_writes(build: str):
                 continue
             if what == "step_value":
                 continue
-            user = named.get(variable.name, user_spelling(variable.name, build))
-            if find_trace(names, user, xvii=xvii, schematic=from_schematic(plot)) != variable.name:
-                missed.append(
-                    f"{case_id}: {user!r} -> {find_trace(names, user, xvii=xvii, schematic=from_schematic(plot))!r}, not {variable.name!r}"
-                )
+            user = named.get(variable.name, variable.name)
+            found = find_trace(names, user, schematic=from_schematic(plot))
+            if found != variable.name:
+                missed.append(f"{case_id}: {user!r} -> {found!r}, not {variable.name!r}")
     assert not missed, missed
     assert unnamed == UNNAMED[build], sorted(unnamed)
 
@@ -465,15 +444,16 @@ def test_ngspice_names_a_node_at_every_depth_as_a_user_writes_it(analysis: str, 
     header = preflight_raw(raw, limits=rec.RAW_LIMITS, producing_dialect="ngspice")
     plot = header.plots[-1]
     naming = naming_for(Producer("ngspice", None, None))
-    assert naming.family == "ngspice" and not naming.xvii
+    assert (naming.family, naming.read_as) == ("ngspice", "ngspice")
     names = [variable.name for variable in plot.variables]
     decoded = rec.decode_file(raw, tmp_path, producing="ngspice").raw
     for user in _NGSPICE_NAMES:
-        found = find_trace(names, user, xvii=False, schematic=False)
+        found = find_trace(names, user, schematic=False)
         assert found is not None, (user, names)
-        assert trace_keys(user, xvii=False, schematic=False) == trace_keys(
-            found, xvii=False, schematic=False
-        ), (user, found)
+        assert trace_keys(user, schematic=False) == trace_keys(found, schematic=False), (
+            user,
+            found,
+        )
         (described,) = [t for t in decoded.descriptor.traces if t.name == found]
         assert trace_quantity(found, described.declared_type) == "node_voltage", found
         assert found in node_voltages(decoded), found

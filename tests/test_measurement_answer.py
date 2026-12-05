@@ -4,7 +4,7 @@ A ``.meas ... WHEN`` with no ``FIND`` searches for a crossing: LTspice prints
 the level it looked for after ``=`` and the point it found after an uppercase
 ``AT``, so the point is the result. A ``FIND``, a ``DERIV`` or a ``FIND ...
 WHEN`` prints its result after ``=`` and the point it read at after a
-lowercase ``at`` (LTspice 26 and XVII, recorded as ``log/meas_forms`` and the
+lowercase ``at`` (LTspice 26, recorded as ``log/meas_forms`` and the
 other logs below). In a stepped table each row prints the result alone, the
 crossing of a WHEN included (``log/meas_when_threshold_tran_step``).
 
@@ -54,9 +54,6 @@ from tests._recorded_grids import Cell, grid
 from tests.conftest import FIXTURES_DIR, SyncApi, dispatched, make_experiment_job
 from tests.ltspice_recorder import INPUTS
 
-#: What a route gives for a step whose result it names as not established.
-NOT_ESTABLISHED = "not established"
-
 Answer = list[float | str | None] | str
 
 
@@ -94,9 +91,6 @@ def _entry_answer(entry: dict[str, Any]) -> Answer:
         numbers: list[float | str | None] = list(_numbers(entry.get("at"), len(values)))
     else:
         numbers = list(values)
-    for step in entry.get("not_established", {}).get("steps", ()):
-        assert numbers[step] is None, (entry, step)
-        numbers[step] = NOT_ESTABLISHED
     return numbers
 
 
@@ -113,9 +107,6 @@ def _recipe_answers(reply: dict[str, Any]) -> dict[str, Answer]:
             else:
                 held = answers.setdefault(name, [])
                 assert isinstance(held, list)
-                if step in value.get("not_established", {}).get(name, {}).get("steps", ()):
-                    assert number is None, (name, step)
-                    number = NOT_ESTABLISHED
                 held.append(number)
     return answers
 
@@ -131,9 +122,6 @@ def _inspect_answers(item: dict[str, Any]) -> dict[str, Answer]:
         held = answers.setdefault(name, [])
         assert isinstance(held, list)
         number = row.get("at") if row.get("answer", "value") == "at" else row.get("value")
-        if "not_established" in row:
-            assert number is None, row
-            number = NOT_ESTABLISHED
         held.append(number)
     return answers
 
@@ -393,9 +381,8 @@ def _printed(text: str, name: str) -> _Printed | None:
 def _expected(cell: Cell, build: str, shown: _Printed) -> Answer:
     """The result per step the log gives ``cell``, read as its form means:
     the value after ``=`` or the point after ``AT`` on a line, the first
-    column of each row of a table. A row XVII prints 0 in is not established
-    (it prints 0 both for a step that failed and for a result of 0), and a
-    row LTspice 26 prints ``failed`` in has no result."""
+    column of each row of a table. A row LTspice 26 prints ``failed`` in has
+    no result."""
     at = cell.at(build)
     result = GRID.expected(cell, build)
     complex_format = at.get("complex_format", "")
@@ -406,8 +393,6 @@ def _expected(cell: Cell, build: str, shown: _Printed) -> Answer:
         for row in shown.rows:
             if row == "failed":
                 numbers.append(None)
-            elif rec.generation(build) == "xvii" and _printed_number(row, complex_format) == 0:
-                numbers.append(NOT_ESTABLISHED)
             else:
                 numbers.append(_printed_number(row, complex_format))
         return numbers
@@ -442,10 +427,6 @@ def _check_outcome(cell: Cell, build: str, shown: _Printed) -> None:
             assert row != "failed", (cell.id, build, step, row)
             assert not zero or cell.extra.get("zero_by_form"), (cell.id, build, step, row)
         elif outcome == "step_zero":
-            assert zero, (cell.id, build, step, row)
-        elif rec.generation(build) == "xvii":
-            # XVII prints a step whose measurement failed as 0
-            # (log/meas_when_step_fails).
             assert zero, (cell.id, build, step, row)
         else:
             assert row == "failed", (cell.id, build, step, row)
@@ -592,39 +573,6 @@ async def test_one_value_printed_for_a_stepped_op_names_its_step_and_the_steps_o
             assert statement.get("step") == 0, (route, name, statement)
             assert statement["step_count"] == 3, (route, name, statement)
             assert "'value'" in statement["reason"], (route, name, statement)
-
-
-async def test_one_value_printed_by_a_build_no_evidence_names_says_its_step_is_not_established(
-    state_no_sim: SessionState, work_dir: Path
-):
-    """The same log with its banner removed names no build: a recording
-    establishes the step for LTspice 26 alone, so the value keeps
-    no step. The recipe's row names none either, and each route says the run
-    had three steps and how to read them."""
-    log = work_dir / "meas_step_op.log"
-    lines = rec.recorded("ltspice26", "log/meas_step_op.log").read_bytes().splitlines(True)
-    assert lines[0].startswith(b"LTspice 26")
-    log.write_bytes(b"".join(lines[1:]))
-    reply = await dispatched(
-        state_no_sim,
-        "analyze_results",
-        sources=[{"path": str(log), "label": "log"}],
-        recipes=_RECIPE,
-        all_steps=True,
-        include=_EACH_STEP,
-    )
-    (row,) = reply["results"]["m"]["values"]
-    assert "step_index" not in row, row
-    read = await asyncio.to_thread(lambda: SyncApi(state_no_sim).measurements(path=log))
-    for name in ("vout", "iin"):
-        for statement in (
-            row["value"]["printed_once"][name],
-            read["measurements"][name]["printed_once"],
-        ):
-            assert "step" not in statement, statement
-            assert statement["step_count"] == 3, statement
-            assert "not established" in statement["reason"], statement
-            assert "'value'" in statement["reason"], statement
 
 
 async def test_a_step_asked_of_a_stepped_op_log_is_refused_with_what_the_log_holds(
@@ -871,16 +819,12 @@ def test_a_null_whose_field_is_unknown_has_that_one_reason():
 
 # A 0 in a stepped table --------------------------------------------------------
 
-_XVII = Producer("ltspice", rec.manifest("ltspice17")["reported_build"], None)
 
-
-def _w_expr(build: str, producer: Producer, *, banner: bool = True) -> dict[str, Any]:
+def _w_expr(build: str, producer: Producer) -> dict[str, Any]:
     """``w_expr`` of ``log/meas_when_step_forms`` as read for ``producer``:
-    a WHEN that crosses at 0 s in both steps, printed ``0`` by both builds."""
+    a WHEN that crosses at 0 s in both steps, printed ``0``."""
     table = cast(Any, parse_measurements(rec.recorded(build, "log/meas_when_step_forms.log")))
     assert table["measurements"]["w_expr"]["values"] == [0.0, 0.0]
-    if not banner:
-        table.pop("printed_by", None)
     return cast(Any, answered_measurements(table, producer))["measurements"]["w_expr"]
 
 
@@ -898,55 +842,14 @@ def test_a_zero_a_current_build_printed_in_a_stepped_table_is_its_result(produce
     they print is the result: here a crossing at 0 s."""
     entry = _w_expr("ltspice26", producer)
     assert entry["values"] == [0.0, 0.0]
-    assert "not_established" not in entry
-
-
-@pytest.mark.parametrize(
-    ("build", "producer", "who"),
-    [
-        ("ltspice17", _XVII, "LTspice XVII printed 0"),
-        ("ltspice17", _UNKNOWN, "may have been written by LTspice XVII"),
-        ("ltspice26", _UNKNOWN, "may have been written by LTspice XVII"),
-        ("ltspice17", Producer("ltspice", None, "scad3.exe"), "LTspice IV"),
-    ],
-)
-def test_a_zero_xvii_may_have_printed_in_a_stepped_table_is_not_established(
-    build: str, producer: Producer, who: str
-):
-    """XVII prints a crossing at 0 s as 0, as it prints a step whose WHEN
-    finds no crossing, so the two read the same. A log that names no build
-    may be XVII's (the LTspice 26 log here with its banner removed)."""
-    entry = _w_expr(build, producer, banner=False)
-    assert entry["values"] == [None, None]
-    assert entry["not_established"]["steps"] == [0, 1]
-    assert who in entry["not_established"]["reason"]
-    assert "crossing at 0 s" in entry["not_established"]["reason"]
-
-
-def test_a_zero_xvii_printed_in_another_stepped_table_says_no_recording_shows_its_failure():
-    """Only a stepped WHEN's failure is recorded on XVII; for a FIND's table
-    the reason says that no recording shows how a failed step prints."""
-    table = cast(Any, parse_measurements(rec.recorded("ltspice17", "log/meas_step.log")))
-    entry = table["measurements"]["s_find"]
-    assert entry["printed_form"] == "table_at"
-    entry["values"] = [0.0, *entry["values"][1:]]
-    read = cast(Any, answered_measurements(table, _XVII))["measurements"]["s_find"]
-    assert read["values"][0] is None
-    assert read["not_established"]["steps"] == [0]
-    assert "no recording shows" in read["not_established"]["reason"]
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_the_build_a_log_names_on_its_first_line(build: str):
-    """LTspice 26 opens its log with its banner; XVII opens it with its
-    ``Circuit:`` line and names no build."""
+    """LTspice 26 opens its log with its banner."""
     path = rec.recorded(build, "log/meas_step.log")
     named = log_banner_build(read_log_text(path))
     table = cast(Any, parse_measurements(path))
-    if rec.generation(build) == "xvii":
-        assert named is None
-        assert "printed_by" not in table
-    else:
-        assert named == rec.manifest(build)["reported_build"]
-        assert table["printed_by"] == named
+    assert named == rec.manifest(build)["reported_build"]
+    assert table["printed_by"] == named
     assert "printed_by" not in cast(Any, answered_measurements(table, _UNKNOWN))

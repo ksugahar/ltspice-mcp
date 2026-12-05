@@ -518,8 +518,8 @@ class TestSurfaceObservations:
         assert set(abort[0]["evidence"]["missing"]) >= {"aaa_good", "zzz_good"}
 
     def test_a_failed_directives_own_miss_is_no_batch_abort(self):
-        # LTspice XVII's log/meas_bad_syntax: the one .meas that cannot be
-        # taken is missing because of its own error; the others were measured.
+        # A log whose one .meas that cannot be taken is missing because of
+        # its own error, while the others were measured.
         # Its own miss is no phantom miss, so no batch abort is claimed.
         summary = {
             "meas_errors": [{"directive": ".meas tran broken find v(out at 0.5m"}],
@@ -531,8 +531,8 @@ class TestSurfaceObservations:
         assert all(o["code"] != "meas_batch_abort" for o in obs)
 
     def test_no_batch_abort_where_the_log_holds_a_measurement(self):
-        # Two .meas fail on XVII, which keeps one meas_errors entry for its one
-        # condition; the others were measured, so the batch was evaluated and
+        # Two .meas fail, with one meas_errors entry for their one condition;
+        # the others were measured, so the batch was evaluated and
         # the second failure's miss is no phantom either.
         summary = {
             "meas_errors": [{"directive": ".meas tran broken find v(out at 0.5m"}],

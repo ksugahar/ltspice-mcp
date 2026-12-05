@@ -234,14 +234,6 @@ class PrintedOnce(TypedDict):
     reason: str
 
 
-class NotEstablished(TypedDict):
-    """The steps of a measurement whose printed value is not established as
-    its result, from 0, and why."""
-
-    steps: list[int]
-    reason: str
-
-
 class _MeasurementMetadata(TypedDict, total=False):
     """Optional metadata folded into a .MEAS result.
 
@@ -266,10 +258,6 @@ class _MeasurementMetadata(TypedDict, total=False):
     answer: str
     #: Why the field holding the result is not known, where it is not.
     answer_unknown: str
-    #: The steps, from 0, whose printed value is not established as the
-    #: result, and why (``log_parser.answered_measurements``): their values
-    #: are null.
-    not_established: NotEstablished
     #: The log printed this measurement once for a run of several steps
     #: (``log_parser.answered_measurements``).
     printed_once: PrintedOnce
@@ -292,9 +280,6 @@ class MeasurementEntry(_MeasurementMetadata):
     result: ``at`` for a WHEN with no FIND printed on its own line, whose
     ``values`` hold the level it searched for, and ``value`` otherwise;
     ``answer_unknown`` says why it is not known in its place.
-    ``not_established`` names the steps whose printed value is not
-    established as the result (XVII prints 0 for a failed step), null in
-    ``values``.
     """
 
     values: list[float | None]
@@ -449,16 +434,6 @@ NO_NUMBER_REASONS: tuple[NoNumber, ...] = (
         _unreadable_at,
         "Steps where the log printed something other than a finite number for the result.",
     ),
-    # What the log printed is not established as the result (XVII's 0).
-    NoNumber(
-        "not_established",
-        lambda _table, _name, entry, step: (
-            step in entry.get("not_established", {}).get("steps", ())
-        ),
-        "Steps whose printed value is not established as the result, such as a 0 LTspice "
-        "XVII prints for a failed step: each may be a failure or a real 0, so "
-        "failure_count is a lower bound while this count is present.",
-    ),
 )
 
 #: The reason the simulator said the measurement failed, which alone is
@@ -520,8 +495,6 @@ def run_measurement_facts(
     ``failed``: the names LTspice printed as failed (:func:`measurement_failed`),
     in the order the log printed them. ``failed_steps``: for a name that
     failed at some steps of a stepped run only, those steps from 0.
-    ``not_established``: for a name whose printed value is not established as
-    its result at some steps (XVII prints 0 for a failed step), those steps.
     ``not_printed``: each requested name the log printed nothing for, not
     even a failure (LTspice 26 on ``deck/save_omits_meas``; ngspice skips a
     top-level ``.meas`` in batch mode). Each only when it names something, so
@@ -542,13 +515,6 @@ def run_measurement_facts(
         }
         if partly:
             facts["failed_steps"] = partly
-    unestablished = {
-        name: list(entry["not_established"]["steps"])
-        for name, entry in entries.items()
-        if isinstance(entry, Mapping) and entry.get("not_established")
-    }
-    if unestablished:
-        facts["not_established"] = unestablished
     printed = list(entries)
     missing = [name for name in requested or () if measurement_named(name, printed) is None]
     if missing:

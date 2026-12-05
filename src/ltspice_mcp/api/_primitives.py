@@ -22,13 +22,10 @@ from ltspice_mcp.lib.device_names import (
     parse_device_param,
     path_text,
     table_device_path,
-    table_naming,
     trace_keys,  # noqa: TID251 - every key of each trace, for pair_traces
-    writes_xvii_names,
 )
 from ltspice_mcp.lib.log_types import LogSectionName
 from ltspice_mcp.lib.raw_parser import OtherRawKind, get_step_count, real_axis
-from ltspice_mcp.lib.simulator_build import log_head_build
 from ltspice_mcp.lib.step_values import StepValues, listed_steps, step_values_text, step_with
 from ltspice_mcp.lib.trace_names import names_sheet_parts
 from ltspice_mcp.state import SessionState
@@ -220,11 +217,10 @@ class RawResult:
                 )
         return rows
 
-    def _keyed_traces(self) -> tuple[tuple[bool, bool], list[int], list[tuple[str, tuple[TraceKey, ...]]]]:
-        """How this result spells names (an XVII-spelling build's, a
-        schematic's run), and its signals but its axis, each index with its
-        name and keys (``trace_keys``)."""
-        xvii = writes_xvii_names(self._raw)
+    def _keyed_traces(self) -> tuple[bool, list[int], list[tuple[str, tuple[TraceKey, ...]]]]:
+        """How this result spells names (whether it is a schematic's run),
+        and its signals but its axis, each index with its name and keys
+        (``trace_keys``)."""
         schematic = names_sheet_parts(self._raw.raw_params, self._raw.dialect)
         descriptor = self._raw.descriptor
         indices: list[int] = []
@@ -235,8 +231,8 @@ class RawResult:
             ):
                 continue
             indices.append(index)
-            keyed.append((trace.name, trace_keys(trace.name, xvii=xvii, schematic=schematic)))
-        return (xvii, schematic), indices, keyed
+            keyed.append((trace.name, trace_keys(trace.name, schematic=schematic)))
+        return schematic, indices, keyed
 
     def _step_with(self, parameters: Mapping[str, Any]) -> int:
         """The step whose parameters are ``parameters``, each value matched as
@@ -266,9 +262,8 @@ class RawResult:
         ``signals`` names the ones to compare, each found in each result as
         :meth:`trace` finds it. By default every signal both hold is, the axis
         aside, paired by name without case and by the path to a node or device
-        inside subcircuits however each build spells it (LTspice 26's
-        ``V(xa:xin:mid)`` is XVII's ``V(a:in:mid)``; ``device_names.pair_traces``).
-        Two results of one build's spelling and one kind of run name an
+        inside subcircuits however each spells it (``device_names.pair_traces``).
+        Two results of one kind of run name an
         instance alike, so a name both write pairs first; the rest pair by
         the paths their names may stand for (``device_names.instance_readings``:
         on a schematic's run an instance written ``mb1`` is the sheet's part
@@ -316,8 +311,7 @@ class RawResult:
         pairs: list[tuple[str, _Read, _Read]]
         if signals is None:
             pairs = [
-                (names[here[i]], _trace_at(here[i]), _trace_at(there[j]))
-                for i, j in pairing.pairs
+                (names[here[i]], _trace_at(here[i]), _trace_at(there[j])) for i, j in pairing.pairs
             ]
         else:
             pairs, missing, reasons = [], [], []
@@ -567,24 +561,12 @@ async def load_device_op_points(
     case_id: str | None,
     log_path: str | Path | None,
 ) -> DeviceOpPoints:
-    """The log's device table as ``Api.device_op_points`` returns it, its
-    names read as the build that wrote the log spells them
-    (``device_names.table_naming``): the one the source names, else the one
-    the log's first line names (``simulator_build.log_head_build``)."""
+    """The log's device table as ``Api.device_op_points`` returns it, each
+    device by its path."""
     source = await _log_source(state, job_id, run_index, case_id, log_path)
     logs = await services.load_logs(source, state)
     section = logs.value("device_op")
-    # A log has no raw to name its writer, as the operating-point recipe
-    # reads one (metrics): the job's record, else the log's own first line.
     writer = services.source_producer(source)
-    # The banner on the log's own first line, read apart from every decoded
-    # section, so the keys never turn on another section's read.
-    printed_by = (
-        await asyncio.to_thread(log_head_build, source.log)
-        if writer.build is None and section and source.log is not None
-        else None
-    )
-    naming = table_naming(writer, printed_by)
     observations = source.observations
     # An empty table says why where that is not "no such device"
     # (services.device_table_unread), as every reader of the table does.
@@ -592,7 +574,7 @@ async def load_device_op_points(
         unread := await services.device_table_unread(source, family=writer.family)
     ):
         observations = (*observations, unread)
-    return device_op_points_of(section, observations, xvii=naming.xvii)
+    return device_op_points_of(section, observations)
 
 
 def measurements_of(section: Any, observations: tuple[dict[str, Any], ...]) -> LogResult[Any]:
@@ -619,26 +601,25 @@ class DeviceOpPoints(LogResult[dict[str, float | None]]):
     @property
     def table_names(self) -> dict[str, str]:
         """The name the log's device table gave each device, by its key, as a
-        caller quoting the log writes it: ``u1:d1`` on LTspice 26 and
-        ``d:u1:1`` on XVII for D1 inside the block placed as U1, ``xu1.d1``."""
+        caller quoting the log writes it: ``u1:d1`` for D1 inside the block
+        placed as U1, ``xu1.d1``."""
         return dict(self._table_names)
 
 
 def device_op_points_of(
-    section: Any, observations: tuple[dict[str, Any], ...] = (), *, xvii: bool
+    section: Any, observations: tuple[dict[str, Any], ...] = ()
 ) -> DeviceOpPoints:
     """The ``device_op`` section by device and parameter, as
     ``Api.device_op_points`` returns it: a device inside a subcircuit by its
-    path (``xa.xin.mtail``), whichever build wrote the table, read as ``xvii``
-    says it spells it (``device_names.table_naming``). A value the log printed
-    as not a finite number is None."""
+    path (``xa.xin.mtail``). A value the log printed as not a finite number
+    is None."""
     by_device: dict[str, dict[str, float | None]] = {}
     table_names: dict[str, str] = {}
     for key, number in (section or {}).items():
         if (parsed := parse_device_param(key)) is None:
             continue
         device, param = parsed
-        name = path_text(table_device_path(device, xvii=xvii))
+        name = path_text(table_device_path(device))
         by_device.setdefault(name, {})[param] = number
         table_names[name] = device
     return DeviceOpPoints(by_device, table_names=table_names, observations=observations)

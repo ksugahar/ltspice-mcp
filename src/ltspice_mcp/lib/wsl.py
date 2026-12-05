@@ -13,7 +13,7 @@ from ltspice_mcp.lib.proc_kill import ProcessPresence, token_in_argument
 logger = logging.getLogger(__name__)
 
 # Process names the Windows LTspice binary may run as (current ADI vs legacy LTC).
-_LTSPICE_PROCESS_NAMES = ("LTspice.exe", "XVIIx64.exe", "scad3.exe")
+_LTSPICE_PROCESS_NAMES = ("LTspice.exe",)
 
 # One budget for every wslpath/cmd.exe/taskkill interop hop: a wedged Windows
 # process must fail the request (or fall back), not hang it forever.
@@ -242,7 +242,7 @@ def is_windows_native_path(path: Path) -> bool:
     return len(parts) >= 3 and parts[0] == "/" and parts[1] == "mnt" and len(parts[2]) == 1
 
 
-def get_ltspice_lib_paths(generation: str | None = None) -> list[str]:
+def get_ltspice_lib_paths() -> list[str]:
     """Discover LTspice symbol library paths on WSL.
 
     spicelib's AscEditor needs .asy symbol files to parse .asc schematics.
@@ -250,11 +250,7 @@ def get_ltspice_lib_paths(generation: str | None = None) -> list[str]:
     Wine paths (/drive_c/), not WSL's /mnt/c/ mount. This function probes
     the standard LTspice library locations via the Windows user profile.
 
-    ``generation`` (``simulator.generation_of``) picks the build whose
-    library is wanted: LTspice XVII keeps its own under
-    ``%USERPROFILE%\\Documents\\LTspiceXVII\\lib``, LTspice 24 and later
-    under ``%LOCALAPPDATA%\\LTspice\\lib``. With the build not established
-    (None) both are probed, as off WSL every build's library is kept.
+    LTspice keeps its library under ``%LOCALAPPDATA%\\LTspice\\lib``.
 
     Returns:
         List of existing library paths (may be empty if not on WSL or
@@ -264,14 +260,9 @@ def get_ltspice_lib_paths(generation: str | None = None) -> list[str]:
         return []
 
     libraries: list[Path] = []
-    if generation != "current":
-        profile = _resolve_win_env("USERPROFILE")
-        if profile is not None:
-            libraries.append(profile / "Documents" / "LTspiceXVII" / "lib")
-    if generation != "xvii":
-        local_appdata = _resolve_win_env("LOCALAPPDATA")
-        if local_appdata is not None:
-            libraries.append(local_appdata / "LTspice" / "lib")
+    local_appdata = _resolve_win_env("LOCALAPPDATA")
+    if local_appdata is not None:
+        libraries.append(local_appdata / "LTspice" / "lib")
 
     # LTspice stores symbols under <lib>/sym
     candidates = [path for lib in libraries for path in (lib, lib / "sym")]
@@ -299,9 +290,7 @@ def find_windows_ltspice_exe() -> Path | None:
 
     Order reflects current installers first:
       - ``%LOCALAPPDATA%\\Programs\\ADI\\LTspice\\LTspice.exe`` (current ADI)
-      - ``%ProgramFiles%\\ADI\\LTspice\\LTspice.exe`` (older ADI machine-wide)
-      - ``%ProgramFiles(x86)%\\LTC\\LTspiceXVII\\XVIIx64.exe`` and the
-        LTspiceIV ``scad3.exe`` (legacy LTC builds)
+      - ``%ProgramFiles%\\ADI\\LTspice\\LTspice.exe`` (ADI machine-wide)
 
     Returns:
         Path to the first existing LTspice executable, or None (not on WSL,
@@ -321,8 +310,6 @@ def find_windows_ltspice_exe() -> Path | None:
         if base is None:
             continue
         candidates.append(base / "ADI" / "LTspice" / "LTspice.exe")
-        candidates.append(base / "LTC" / "LTspiceXVII" / "XVIIx64.exe")
-        candidates.append(base / "LTC" / "LTspiceIV" / "scad3.exe")
 
     for candidate in candidates:
         if candidate.is_file():

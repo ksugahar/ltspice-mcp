@@ -119,8 +119,7 @@ def _word(line: str) -> str | None:
 
 def _worded_lines(text: str) -> list[tuple[str, str]]:
     """Each line of a log that carries an error or a warning word, with it,
-    the log split as the server splits it (``log_lines``, which parts a line
-    LTspice XVII glued to its progress output)."""
+    the log split as the server splits it (``log_lines``)."""
     from ltspice_mcp.lib.log_conditions import log_lines
 
     return [(line.strip(), word) for line in log_lines(text) if (word := _word(line)) is not None]
@@ -203,40 +202,12 @@ async def test_a_line_the_simulator_gave_no_severity_is_in_neither_list(
         ], route
 
 
-async def test_an_xvii_measurement_error_is_a_meas_error_with_the_simulators_severity(
-    config: ServerConfig, work_dir: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """LTspice XVII writes the ``.meas`` it cannot take and ``Error: FIND can
-    not be evaluated over an interval.`` (recorded: log/meas_bad_syntax). The
-    summary names that ``.meas`` in ``meas_errors``, and relays it once, as
-    that measurement, with the severity XVII wrote, ``Error``. The other two
-    ``.meas`` were measured, so no batch abort is claimed for the broken one's
-    own miss."""
-    deck = _recorded(work_dir, "log/meas_bad_syntax")
-    _row, found = await _row_and_summaries(
-        _ltspice(config),
-        deck,
-        rec.recorded("ltspice17", "raw/tran_uncompressed.raw"),
-        rec.recorded("ltspice17", "log/meas_bad_syntax.log"),
-        monkeypatch,
-    )
-    for route, (value, observations) in found.items():
-        (entry,) = value["meas_errors"]
-        assert entry["directive"].casefold().startswith(".meas tran broken"), (route, entry)
-        relayed = [o for o in observations if o["code"] == "meas_parse_error"]
-        assert [o["severity"] for o in relayed] == ["Error"], (route, relayed)
-        assert not [o for o in observations if o["code"] == "log_error"], route
-        assert not [o for o in observations if o["code"] == "meas_batch_abort"], route
-
-
 def test_a_condition_is_as_severe_as_the_strongest_word_the_simulator_wrote_on_it(
     tmp_path: Path,
 ):
-    """LTspice XVII's log/err_timestep: the ``convergence_failed`` block starts
-    ``Trouble finding operating point...`` and a later line says ``Fatal
-    Error``. The condition's severity is ``Fatal Error``, and the summary lists
-    as the error the line LTspice called one, which names the node; LTspice 26
-    writes the same block with no word, so there it is in neither list."""
+    """LTspice 26's log/err_timestep: LTspice 26 writes the
+    ``convergence_failed`` block with no error word, so the condition has no
+    severity and the block is in neither list."""
     import numpy as np
 
     from ltspice_mcp.lib.log_conditions import run_diagnostics
@@ -245,26 +216,17 @@ def test_a_condition_is_as_severe_as_the_strongest_word_the_simulator_wrote_on_i
 
     axis = np.linspace(0.0, 1e-3, 5)
     raw = make_raw_mock(["time", "V(out)"], axis, {"time": axis, "V(out)": np.ones(5)})
-    for build, expected in (("ltspice17", "Fatal Error"), ("ltspice26", None)):
-        if build not in rec.BUILDS:
-            continue
-        producer = _producer(build)
-        logs = rec.decode_log(build, "log/err_timestep", tmp_path / build)
-        (condition,) = [
-            c
-            for c in run_diagnostics(logs.value("diagnostics")["conditions"], producer)[
-                "diagnostics"
-            ]
-            if c["code"] == "convergence_failed"
-        ]
-        assert condition.get("severity") == expected, (build, condition)
-        errors = build_simulation_summary(raw, logs, producer=producer).get("errors", [])
-        if expected is None:
-            assert not [e for e in errors if "operating point" in e], (build, errors)
-        else:
-            (said,) = [e for e in errors if expected in e]
-            assert said.startswith("Fatal Error:") and 'node "a"' in said, (build, errors)
-            assert condition["first_text"] not in errors, (build, errors)
+    build = "ltspice26"
+    producer = _producer(build)
+    logs = rec.decode_log(build, "log/err_timestep", tmp_path / build)
+    (condition,) = [
+        c
+        for c in run_diagnostics(logs.value("diagnostics")["conditions"], producer)["diagnostics"]
+        if c["code"] == "convergence_failed"
+    ]
+    assert condition.get("severity") is None, condition
+    errors = build_simulation_summary(raw, logs, producer=producer).get("errors", [])
+    assert not [e for e in errors if "operating point" in e], errors
 
 
 async def test_an_operating_point_found_by_stepping_is_no_error_and_says_no_demotion(
@@ -316,36 +278,17 @@ def _summary_of_log(text: str, producer: Any, tmp_path: Path) -> dict[str, Any]:
 
 
 def test_two_different_error_lines_of_one_condition_are_both_listed(tmp_path: Path):
-    """LTspice XVII writes two different ``Error:`` lines, which fall under one
-    code (``simulator_error``): both are in ``errors``, the run row counts
-    them as one condition of count 3, and a repeated identical line is one
-    entry."""
+    """A log with two different ``Error:`` lines no named LTspice condition
+    takes, which fall under one code (``unclassified``): both are in
+    ``errors``, the run row counts them as one condition of count 3, and a
+    repeated identical line is one entry."""
     from ltspice_mcp.lib.log_conditions import classify
 
     text = "Circuit: * two errors\n\nError: first thing\nError: second thing\nError: first thing\n"
-    summary = _summary_of_log(text, _producer("ltspice17"), tmp_path)
+    summary = _summary_of_log(text, _producer("ltspice26"), tmp_path)
     assert summary["errors"] == ["Error: first thing", "Error: second thing"]
-    (row,) = [c for c in classify({"log": text}, "ltspice17") if c["code"] == "simulator_error"]
+    (row,) = [c for c in classify({"log": text}, "ltspice26") if c["code"] == "unclassified"]
     assert row["count"] == 3
-
-
-def test_two_broken_measurements_on_xvii_are_both_meas_errors(tmp_path: Path):
-    """LTspice XVII writes each ``.meas`` it cannot take with its ``Error:``
-    line (recorded: log/meas_bad_syntax); two of them are one
-    ``measurement_error`` condition, and both are in ``meas_errors``."""
-    from ltspice_mcp.lib.encoding import read_spice_text
-
-    recorded = read_spice_text(rec.recorded("ltspice17", "log/meas_bad_syntax.log"))
-    first = ".meas tran broken find v(out at 0.5m"
-    assert first in recorded
-    block = recorded[recorded.index(first) :].split("\n\n", 1)[0]
-    second = block.replace("broken", "broken2")
-    text = recorded.replace(block, block + "\n" + second)
-    summary = _summary_of_log(text, _producer("ltspice17"), tmp_path)
-    assert [e["directive"] for e in summary["meas_errors"]] == [
-        first,
-        first.replace("broken", "broken2"),
-    ]
 
 
 def test_lines_past_a_conditions_bound_are_counted(tmp_path: Path):
@@ -355,9 +298,9 @@ def test_lines_past_a_conditions_bound_are_counted(tmp_path: Path):
 
     extra = 3
     text = "".join(f"Error: thing {n}\n" for n in range(WRITTEN_KEPT + extra))
-    summary = _summary_of_log(text, _producer("ltspice17"), tmp_path)
+    summary = _summary_of_log(text, _producer("ltspice26"), tmp_path)
     assert len(summary["errors"]) == WRITTEN_KEPT
-    assert summary["lines_left_out"] == {"simulator_error": extra}
+    assert summary["lines_left_out"] == {"unclassified": extra}
 
 
 def test_lines_that_are_neither_take_no_place_and_are_not_counted(tmp_path: Path):
@@ -595,11 +538,8 @@ def test_only_the_named_readers_read_the_line_classifiers_lists():
 def _producer(build: str) -> Any:
     from ltspice_mcp.lib.simulator_build import Producer
 
-    return Producer(
-        "ltspice",
-        "LTspice 26.1.1 for Windows" if build == "ltspice26" else None,
-        "LTspice.exe" if build == "ltspice26" else "XVIIx64.exe",
-    )
+    assert build == "ltspice26", build
+    return Producer("ltspice", "LTspice 26.1.1 for Windows", "LTspice.exe")
 
 
 def _recorded_logs() -> list[tuple[str, str]]:

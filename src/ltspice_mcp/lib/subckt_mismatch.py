@@ -45,10 +45,10 @@ class MismatchPlanError(ValueError):
 #: What LTspice does with ``delvto`` and ``mulu0`` written on a device's card,
 #: by (parameter, model level), as the recordings ``deck/mos_delvto_bsim3``,
 #: ``deck/mos_delvto_bsim4``, ``deck/mos_mulu0_bsim3`` and
-#: ``deck/mos_mulu0_bsim4`` show it on both builds: True where it takes the
+#: ``deck/mos_mulu0_bsim4`` show it on LTspice 26: True where it takes the
 #: parameter (``delvto`` on BSIM4 shifts the signed threshold, as a model with
 #: ``vth0`` shifted by as much), False where it does not (LTspice 26 stops on
-#: "Unknown parameter"; XVII says so and runs as if it were not written). A
+#: "Unknown parameter"). A
 #: level not listed is not established.
 LTSPICE_INSTANCE_PARAMETERS: dict[tuple[str, float], bool] = {
     (VTH_PARAM, 8): False,
@@ -106,8 +106,7 @@ def require_instance_parameter(instance: ResolvedInstance, simulator: str, param
         raise MismatchPlanError(
             "instance_parameter_not_taken",
             f"{path}: LTspice does not take {parameter} on a level {refused[0]:g} model: "
-            "LTspice 26 stops on 'Unknown parameter', and LTspice XVII says so and runs as "
-            f"if it were not written, so every case would run the same device (recorded: "
+            "LTspice stops on 'Unknown parameter', so no case would run (recorded: "
             f"deck/mos_{parameter}_bsim3, deck/mos_{parameter}_bsim4). {instead}",
         )
     unknown = [level for level, taken in known.items() if taken is None]

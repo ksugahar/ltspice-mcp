@@ -650,10 +650,10 @@ class ServerConfig:
 
     simulator_executables: dict[str, Path] = field(default_factory=dict)
     """Further executables of a simulator family, by name, each selected per
-    run as ``execution.simulator = "<family>:<name>"`` (``"ltspice:xvii"``)
+    run as ``execution.simulator = "<family>:<name>"`` (``"ngspice:44"``)
     while the plain family name keeps running ``simulator_exe`` or the detected
     install. A key is ``name`` or ``family:name``; without the family it is
-    read off the executable's file name (``XVIIx64.exe`` is LTspice), and an
+    read off the executable's file name (``ngspice.exe`` is ngspice), and an
     executable whose name says nothing needs it written. Lower-cased as read.
     ``[simulator.executables]``, or ``LTSPICE_MCP_SIMULATOR_EXECUTABLES`` as
     ``name=path`` entries separated by ``;``. Probed at startup."""
@@ -1022,13 +1022,13 @@ def generate_default_config(path: Path) -> None:
     _shown_default(sim, "ngbehavior", example="hsa")
     sim.add(nl())
     sim.add(comment("Additional executables of one simulator family. Select one per call with"))
-    sim.add(comment('execution.simulator = "ltspice:<name>"; the plain family name still runs'))
+    sim.add(comment('execution.simulator = "<family>:<name>"; the plain family name still runs'))
     sim.add(comment("the executable above. The family is taken from the file name. If the file"))
     sim.add(comment('name does not identify it, write the key as "family:name". Each executable'))
     sim.add(comment("is probed at startup."))
-    xvii = tomlkit.inline_table()
-    xvii.update({"xvii": "C:/Program Files/LTC/LTspiceXVII/XVIIx64.exe"})
-    _shown_default(sim, "simulator_executables", example=xvii)
+    named = tomlkit.inline_table()
+    named.update({"ngspice:44": "C:/ngspice-44/bin/ngspice_con.exe"})
+    _shown_default(sim, "simulator_executables", example=named)
     doc.add(SIM_SECTION, sim)
     doc.add(nl())
 

@@ -456,10 +456,8 @@ def value_suffix_sites(cards: Iterable[SpiceCard]) -> list[ValueSuffixSite]:
 #: Why a micro sign's meaning depends on its reader, said once for every
 #: surface that reports one (the linter, verify_circuit, staging).
 MICRO_SIGN_READERS = (
-    "LTspice 24 and later write a micro sign in UTF-8 (C2 B5) and read it back as "
-    "micro; LTspice XVII decodes a deck as cp1252, reads those two bytes as 'Âµ' "
-    "and drops the scale without a diagnostic. 'u' is micro in every encoding and "
-    "to every simulator."
+    "LTspice writes a micro sign in UTF-8 (C2 B5) and reads it back as micro; "
+    "'u' is micro in every encoding and to every simulator."
 )
 
 

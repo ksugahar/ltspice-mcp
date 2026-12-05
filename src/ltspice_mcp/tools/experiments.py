@@ -45,7 +45,6 @@ from ltspice_mcp.lib.deck_staging import (
     stage_deck,
     verify_staged_manifest,
 )
-from ltspice_mcp.lib.device_names import naming_for
 from ltspice_mcp.lib.experiment_inputs import capture_case_inputs
 from ltspice_mcp.lib.experiment_runner import (
     CANONICALIZER_VERSION,
@@ -93,7 +92,7 @@ from ltspice_mcp.lib.recipes import (
 )
 from ltspice_mcp.lib.recovery_records import CaseAttempt, CaseRecovery, RecoveryError
 from ltspice_mcp.lib.said_once import Delivery
-from ltspice_mcp.lib.services import cp1252_ltspice, deck_producer, session_ltspice_builds
+from ltspice_mcp.lib.services import deck_producer, session_ltspice_builds
 from ltspice_mcp.lib.sheet_results import NotPlaced, check_request
 from ltspice_mcp.lib.simulator import (
     SIMULATOR_SELECTOR_PATTERN,
@@ -297,7 +296,7 @@ class ExperimentExecution(StrictModel):
         pattern=SIMULATOR_SELECTOR_PATTERN,
         description=(
             "Simulator for every case; its family decides the dialect the results are "
-            "parsed with. 'family:name' (e.g. 'ltspice:xvii') runs a named executable. "
+            "parsed with. 'family:name' (e.g. 'ngspice:44') runs a named executable. "
             "inspect capabilities lists those and which simulators a run can select. "
             "Defaults to the server's default simulator."
         ),
@@ -843,7 +842,6 @@ async def handle_run_experiments(
             stage=stage_decks,
             simulator=simulator.__name__,
             simulator_executable=executable,
-            deck_names_xvii=_recorded_spelling(reader),
             job_id=job_id,
             declared=len(args.circuits),
             max_parallel=args.execution.max_parallel,
@@ -1065,19 +1063,12 @@ def _job_reader(
     state: SessionState, simulator: type
 ) -> tuple[SimulatorExecutable | None, Producer]:
     """The program a job run on ``simulator`` launches, and who reads every
-    deck of it: its hierarchy profiles are built from the second, and the job
-    records the spelling it gives (:func:`_recorded_spelling`). Blocking:
+    deck of it: its hierarchy profiles are built from the second. Blocking:
     call off the loop."""
     return (
         executable_identity(simulator),
         deck_producer(state, simulator_dialect(simulator), simulator),
     )
-
-
-def _recorded_spelling(reader: Producer) -> bool | None:
-    """The spelling a job records for its decks' reader, which each run's raw
-    is held to (``ExperimentJob.deck_names_xvii``); None for no LTspice."""
-    return naming_for(reader).xvii if reader.family == "ltspice" else None
 
 
 async def _prepare_circuit(
@@ -1120,13 +1111,6 @@ async def _prepare_circuit(
             # ngspice's Windows file reader cannot open the long paths produced
             # by the full PDK layout. Compact only the audited pinned models.
             compact_digests = frozenset((await asyncio.to_thread(profile_pins)).values())
-        # A micro sign spelled 'u' changes what a value means only to an
-        # LTspice that decodes decks as cp1252, so only then is it reported.
-        # Off the loop: the answer may read the program file (its version
-        # resource) and scans the recorded runs.
-        cp1252_reader = await asyncio.to_thread(
-            cp1252_ltspice, state, await asyncio.to_thread(executable_identity, simulator)
-        )
         staged = await asyncio.to_thread(
             stage_deck,
             runnable,
@@ -1147,7 +1131,6 @@ async def _prepare_circuit(
             # leaves the install out. Resolved per run from the simulator this
             # job uses.
             simulator_roots=await asyncio.to_thread(simulator_library_roots, simulator),
-            cp1252_reader=cp1252_reader,
             stated_builds=await asyncio.to_thread(session_ltspice_builds, state),
         )
         findings = (
@@ -1170,7 +1153,6 @@ async def _prepare_circuit(
                 ],
                 ngbehavior=mode,
                 codec=staged.codec,
-                cp1252_reader=cp1252_reader,
                 reader=reader,
             )
         )

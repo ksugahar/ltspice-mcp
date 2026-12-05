@@ -1,8 +1,8 @@
 """The sheet LTspice writes when it saves one, held against the server's reading of it.
 
 Every expectation here comes from ``tests/fixtures/ltspice_recorded``: sheets
-that LTspice 26 and LTspice XVII each opened in their window and saved, with
-nothing on them changed. They are the only sheets in the suite a build wrote
+that LTspice 26 opened in its window and saved, with nothing on them
+changed. They are the only sheets in the suite a build wrote
 itself, so they are what the lossless document's claims are worth: that it
 reads what LTspice writes, writes it back byte for byte, and formats a record
 the way LTspice spells it.
@@ -82,10 +82,10 @@ class TestWhatABuildWrites:
 @pytest.mark.parametrize("build", rec.BUILDS)
 class TestWhatASaveChanges:
     def test_the_version_line_is_the_builds_own(self, build: str):
-        """LTspice 26 writes 4.1 over a sheet that said 4; XVII leaves 4."""
+        """LTspice 26 writes 4.1 over a sheet that said 4."""
         assert parse_asc(given("save/built")).version == "4"
         version = parse_asc(saved(build, "save/built")).version
-        assert version == ("4" if rec.generation(build) == "xvii" else "4.1")
+        assert version == "4.1"
 
     def test_text_on_its_side_stays_on_its_side(self, build: str, tmp_path: Path):
         """As the schematic editor the server edits with writes it too, though

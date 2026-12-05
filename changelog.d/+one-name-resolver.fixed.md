@@ -15,5 +15,4 @@ the result:
   before. In kiltpsa mode, where ngspice's reading of `gnd` differs between
   versions, they keep LTspice's reading.
 - `run_experiments` reads a deck's subcircuits with the spelling of the
-  LTspice build that runs it, XVII's included, as `inspect(kind="hierarchy")`
-  already did.
+  LTspice build that runs it, as `inspect(kind="hierarchy")` already did.

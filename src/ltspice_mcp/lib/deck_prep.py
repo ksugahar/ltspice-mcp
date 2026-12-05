@@ -117,9 +117,9 @@ def _read_export(net_path: Path, *, for_ngspice: bool) -> tuple[str, bytes]:
 def _exporter(asc_path: Path, state: SessionState, simulator: type | None) -> type:
     """The LTspice that exports ``asc_path`` for a run on ``simulator``.
 
-    When ``simulator`` is an LTspice, that build exports the schematic: a named
-    executable (LTspice XVII beside a later default) netlists the sheet against
-    its own symbols and model library, as running the sheet in it would.
+    When ``simulator`` is an LTspice, that executable exports the schematic: a
+    named executable netlists the sheet against its own symbols and model
+    library, as running the sheet in it would.
     Otherwise the session's LTspice does, and a session without one is refused.
     """
     from ltspice_mcp.lib.simulator import is_ltspice
@@ -330,8 +330,8 @@ def _sheets_beside_the_export(
     found here places, among ``beside``, the sheets in the exported sheet's
     folder by their casefolded names.
 
-    Beside the block's symbol, then beside the sheet exported, is where both
-    builds look (``symbol_library.find_block_sheet``). ``stage_sheet`` stages
+    Beside the block's symbol, then beside the sheet exported, is where
+    LTspice looks (``symbol_library.find_block_sheet``). ``stage_sheet`` stages
     the first through ``paired``; this is the second, which a block whose
     symbol is in a library needs. It stages a sheet for every name a sheet
     places, as the sheet spells it, where ``find_block_sheet`` takes one only

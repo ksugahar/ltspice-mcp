@@ -1324,9 +1324,7 @@ def _do_capabilities(
         "named_executables": named_executables,
         # As the selector a run names it by, beside the keys of simulators
         # (families) and named_executables (selectors).
-        "default_simulator": simulator_selector(
-            state.default_simulator, state.offered_simulators
-        ),
+        "default_simulator": simulator_selector(state.default_simulator, state.offered_simulators),
         # The .asc → LTspice netlist exporter needs LTspice itself.
         "exporter_available": "ltspice" in state.available_simulators,
         # Whether verify_circuit can draw a PNG, the only format it returns
@@ -2756,9 +2754,6 @@ class _LogRows(Sequence[dict[str, Any]]):
             for key in ("answer", "answer_unknown", "printed_once"):
                 if key in metadata:
                     row[key] = metadata[key]
-            unset = metadata.get("not_established")
-            if unset is not None and ordinal in unset["steps"]:
-                row["not_established"] = unset["reason"]
             row["failed"] = measurement_failed(self._facts, metadata["measurement"], ordinal)
             return row
         key = "entry" if metadata["layout"] == "scalar_print" else "row"
@@ -3167,14 +3162,6 @@ _MEASUREMENTS_DATA_PROPERTIES: dict[str, Any] = {
                 "answer_unknown": {
                     "type": "string",
                     "description": "Why the field holding the result is not known.",
-                },
-                "not_established": {
-                    "type": "string",
-                    "description": (
-                        "Why the value printed in this row is not established as "
-                        "the result, which is then null: LTspice XVII prints 0 in "
-                        "a stepped table for a step whose measurement failed."
-                    ),
                 },
                 "failed": {
                     "type": "boolean",

@@ -26,8 +26,7 @@ from tests.ltspice_recorder import FIXTURES, INPUTS
 
 
 def recorded_logs() -> list[str]:
-    """Every recorded log that holds anything (XVII crashes on a Solver
-    setting of 2 and leaves an empty one, ``deck/solver_setting_2``)."""
+    """Every recorded log that holds anything."""
     return sorted(
         path.relative_to(FIXTURES).as_posix()
         for build in rec.BUILDS
@@ -91,9 +90,8 @@ def test_a_measurement_is_named_as_meas_card_reads_it():
 def test_both_builds_recorded_logs():
     assert {name.split("/")[0] for name in LOGS} == set(rec.BUILDS)
     assert "ltspice26/raw/fra_step.log" in LOGS
-    # Lines that print an '=' and are not measurements: a warning, and a title.
-    assert "ltspice17/deck/mos_delvto_bsim3.log" in LOGS
-    assert "ltspice17/deck/title_directive.log" in LOGS
+    # Lines that print an '=' and are not measurements: the cards it echoes.
+    assert "ltspice26/deck/mos_delvto_bsim3.log" in LOGS
 
 
 @pytest.mark.parametrize("name", LOGS)
@@ -101,8 +99,7 @@ def test_every_recorded_logs_measurements_decode(name: str, tmp_path: Path):
     """The log's entries are the measurements it printed: a result line, a
     stepped table and a FAIL'ed line each have one, LTspice 26's braced WHEN
     threshold (``log/meas_when_threshold_tran``) included, and nothing else
-    has one, such as XVII's title ``Circuit: .param r=2k`` or a warning
-    ``Warning: Pd = 0 is less than W.``. Each is a name the deck measures,
+    has one, such as an echoed card ``MN1 n1 gn 0 0 N W=1u L=1u delvto=0.1``. Each is a name the deck measures,
     read from the deck rather than the log: ``printed_measurements`` decides
     both sides of the first comparison, so a line it took for a measurement
     would be on both."""

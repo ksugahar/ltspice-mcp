@@ -5,13 +5,13 @@ in force for the simulator that reads this deck? ``spice_lex.definition_rule``
 answers it from the reader's ``simulator_build.Producer``, and every reader
 of a subcircuit's header or body asks it:
 
-- LTspice 26 refuses two top-level definitions in one deck, and XVII runs the
-  last (recorded: ``deck/subckt_defined_twice``,
-  ``test_recorded_ltspice_decks.test_a_subcircuit_defined_twice``).
+- LTspice 26 refuses two top-level definitions in one deck (recorded:
+  ``deck/subckt_defined_twice``,
+  ``test_recorded_ltspice_decks.test_a_subcircuit_defined_twice``), and every
+  LTspice is read as that build.
 - ngspice keeps the first, in every compatibility mode, at the top level,
   inside a subcircuit and across an include (measured live below).
-- Any other reader (another LTspice build, one whose build is not known yet,
-  QSPICE, Xyce) has nothing recorded: no definition is read, and the reply
+- Any other reader (QSPICE, Xyce) has nothing recorded: no definition is read, and the reply
   says so, never another simulator's answer.
 
 Each test runs the same two-definition deck through one path that answers
@@ -59,7 +59,6 @@ DECK = DECK_PATH.read_text(encoding="utf-8")
 #: ohms, or None where no definition is in force (refused or not recorded).
 READERS: dict[str, tuple[Producer, float | None]] = {
     "ltspice26": (Producer("ltspice", "LTspice 26.1.1 for Windows", None), None),
-    "xvii": (Producer("ltspice", "Linear Technology Corporation LTspice XVII", None), 2000.0),
     "ngspice": (Producer("ngspice", "ngspice-42", None), 1000.0),
     "ltspice25": (Producer("ltspice", "LTspice 25.1.0 for Windows", None), None),
     "ltspice-build-unknown": (Producer("ltspice", None, None), None),
@@ -68,8 +67,8 @@ READERS: dict[str, tuple[Producer, float | None]] = {
 #: The linter's finding for each reader that keeps no definition in force.
 LINT_RULE = {
     "ltspice26": ("subckt-defined-twice", "error"),
-    "ltspice25": ("subckt-defined-twice-unrecorded", "warning"),
-    "ltspice-build-unknown": ("subckt-defined-twice-unrecorded", "warning"),
+    "ltspice25": ("subckt-defined-twice", "error"),
+    "ltspice-build-unknown": ("subckt-defined-twice", "error"),
 }
 
 
@@ -147,7 +146,6 @@ def test_verify_circuit_syntax_says_what_the_linter_says(reader: str):
         DECK_PATH,
         deck,
         "utf-8",
-        cp1252_reader=None,
         family=READERS[reader][0].family or "ltspice",
         definitions=_profile(reader).subckt_rule,
     )
@@ -167,20 +165,19 @@ PORTS_DECK = (
 
 
 def test_the_validator_reads_the_body_in_force(reader: str):
-    """ngspice reads the first, which leaves nothing open; XVII the second,
-    whose port ``y`` is wired to nothing in its body; a reader that keeps
+    """ngspice reads the first, which leaves nothing open; a reader that keeps
     neither has no body read, so nothing inside one is flagged."""
     cards = lex_deck(PORTS_DECK).cards
     dangling = validate_netlist_dangling_nodes(cards, _profile(reader))
     open_y = any("'y'" in str(issue["message"]) for issue in dangling)
-    assert open_y is (reader == "xvii")
+    assert open_y is False
     assert all("'a'" not in str(issue["message"]) for issue in dangling)
     floating = validate_netlist_bias_topology(cards, _profile(reader))
-    assert floating == [] or reader == "xvii", floating
+    assert floating == [], floating
 
 
 def test_inspect_reads_the_ports_in_force(reader: str):
-    expected = {"ngspice": ("a", "b"), "xvii": ("x", "y")}.get(reader)
+    expected = {"ngspice": ("a", "b")}.get(reader)
     ports = _subcircuit_ports(lex_deck(PORTS_DECK).cards, _profile(reader))
     assert ports == ({"cell": expected} if expected else {})
 
@@ -220,7 +217,6 @@ MISMATCH_DECK = (
     ("producer", "inner"),
     [
         (Producer("ngspice", None, None), "m0"),
-        (Producer("ltspice", "Linear Technology Corporation LTspice XVII", None), "m1"),
         (Producer("ltspice", "LTspice 26.1.1 for Windows", None), None),
         (Producer("qspice", None, None), None),
         (Producer("xyce", None, None), None),
@@ -315,7 +311,7 @@ NESTED = (
 )
 
 
-@pytest.mark.parametrize("reader", ["xvii", "ltspice26"])
+@pytest.mark.parametrize("reader", ["ltspice26"])
 def test_an_ltspice_definition_across_an_include_is_not_established(reader: str, tmp_path: Path):
     (tmp_path / "inc.lib").write_text(INCLUDED, encoding="utf-8")
     path = tmp_path / "d.cir"
@@ -327,7 +323,7 @@ def test_an_ltspice_definition_across_an_include_is_not_established(reader: str,
         load_hierarchy(str(path), None, _profile(reader))
 
 
-@pytest.mark.parametrize("reader", ["xvii", "ltspice26"])
+@pytest.mark.parametrize("reader", ["ltspice26"])
 def test_two_ltspice_definitions_in_one_included_file_are_not_established(
     reader: str, tmp_path: Path
 ):
@@ -343,9 +339,9 @@ def test_two_ltspice_definitions_in_one_included_file_are_not_established(
         load_hierarchy(str(path), None, _profile(reader))
 
 
-@pytest.mark.parametrize("reader", ["xvii", "ltspice26"])
+@pytest.mark.parametrize("reader", ["ltspice26"])
 def test_three_ltspice_definitions_are_not_established(reader: str):
-    """Two definitions are recorded; what either build does with three is not."""
+    """Two definitions are recorded; what LTspice does with three is not."""
     cards = lex_deck(THREE).cards
     (answer,) = subckt_definitions(cards, _profile(reader).subckt_rule).unsettled.values()
     assert answer.choice == "unestablished"
@@ -380,7 +376,7 @@ def test_one_name_in_two_scopes_is_two_definitions(reader: str):
     assert record.reason is not None and "more than one scope" in record.reason
 
 
-@pytest.mark.parametrize("reader", ["xvii", "ltspice26"])
+@pytest.mark.parametrize("reader", ["ltspice26"])
 def test_an_ltspice_definition_inside_a_subcircuit_is_not_established(reader: str):
     cards = lex_deck(NESTED).cards
     found = subckt_definitions(cards, _profile(reader).subckt_rule)
@@ -489,7 +485,7 @@ async def test_verify_circuit_on_a_qspice_session_says_the_gap(state_no_sim, wor
     assert not [f for f in data.get("findings", []) if f["rule_id"] == "dangling_node"], data
 
 
-@pytest.mark.parametrize(("reader", "line"), [("ngspice", 2), ("xvii", 5)])
+@pytest.mark.parametrize(("reader", "line"), [("ngspice", 2)])
 def test_a_definition_nested_in_one_out_of_force_is_out_of_force_too(reader: str, line: int):
     """A definition inside one the reader keeps out of force is never read,
     even where its own name is defined once."""

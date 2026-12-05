@@ -39,7 +39,7 @@ GRID = grid("declaration")
 
 #: How many routes answer otherwise than a recorded cell, per build, each
 #: declared on its cell (``differs``). A count may only fall.
-KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 1, "ltspice17": 1}
+KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 1}
 
 
 def _recorded(build: str, case_id: str) -> bool:
@@ -231,7 +231,6 @@ def test_the_server_reads_each_declaration_for_ngspice_as_ngspice_does(mode: str
                 continue
             compared += 1
             expected = {route for _, route in dr.differs_declared(cell, "ltspice26")}
-            expected |= {route for _, route in dr.differs_declared(cell, "ltspice17")}
             for route, answer in _server_readings(cell, readings).items():
                 if route not in expected and not dr.same_reading(answer, dr.as_answer(ngspice)):
                     wrong.append((cell.id, route, answer, ngspice))

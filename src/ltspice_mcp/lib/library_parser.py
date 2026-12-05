@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 ENCRYPTED_MODEL_TYPE = ".ENCRYPTED"
 
 
-
 @dataclass(frozen=True)
 class ModelEntry:
     """Immutable model or subcircuit definition metadata.

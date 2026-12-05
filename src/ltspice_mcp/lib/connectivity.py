@@ -7,8 +7,8 @@ wrong connection, the checker that reports one, and the trace that explains
 one. ``Nets`` holds no LTspice rule (``lib/nets.py``), so another schematic
 tool's rules would go in a builder of their own.
 
-The rules, each recorded from the ``-netlist`` export of LTspice 26 and of
-LTspice XVII (the ``connectivity`` cases; ``docs/TESTING.md``, "Recorded
+The rules, each recorded from the ``-netlist`` export of LTspice 26 (the
+``connectivity`` cases; ``docs/TESTING.md``, "Recorded
 LTspice behaviour"; the sheets are also in ``tests/fixtures/t_junctions/``):
 
 - a wire joins its two ends;
@@ -514,7 +514,7 @@ def _runs_and_drops(
 
     LTspice drops a wire run whose two ends both land exactly on pins of the
     SAME single component instance (recorded from the ``-netlist`` export of
-    LTspice 26 and of LTspice XVII: such a run never reaches the netlist, so the
+    LTspice 26: such a run never reaches the netlist, so the
     two pins stay on separate nodes and the drawn tie has no electrical
     effect). Several runs still get kept, all in the same recordings: a run
     spanning two *different* instances, a same-instance tie that turns a corner

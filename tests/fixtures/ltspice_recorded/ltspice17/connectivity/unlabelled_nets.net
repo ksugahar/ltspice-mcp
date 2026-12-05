@@ -1,6 +1,0 @@
-* C:\recording\unlabelled_nets.asc
-R1 N001 0 1k
-R2 N001 N002 2k
-R3 N002 0 3k
-.backanno
-.end

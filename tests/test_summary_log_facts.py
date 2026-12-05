@@ -251,23 +251,6 @@ def test_failed_meas_and_diagnostics_reach_reconciliation(tmp_path):
     assert any(o["evidence"].get("reason") == "failed" for o in summary["observations"])
 
 
-def test_structured_meas_error_preserves_suggestion_and_raw_block(tmp_path):
-    """A ``.meas`` the simulator called an error (XVII's wording) is a
-    ``meas_errors`` entry with the fix the pre-flight rules suggest, and is
-    relayed with the simulator's own word for it."""
-    log = captured_log_facts(
-        tmp_path,
-        text=("Circuit: test\n.meas AC fc_3dB WHEN vdb(out)=-3\nError: unknown function vdb\n"),
-    )
-    summary = build_simulation_summary(_raw(), log)
-    (entry,) = summary["meas_errors"]
-    assert entry["directive"] == ".meas AC fc_3dB WHEN vdb(out)=-3"
-    assert "Error: unknown function vdb" in entry["raw_block"]
-    assert "mag" in entry["suggestion"].lower()
-    (relayed,) = [o for o in summary["observations"] if o["code"] == "meas_parse_error"]
-    assert relayed["severity"] == "Error"
-
-
 def test_a_meas_error_with_no_severity_word_is_no_meas_error(tmp_path):
     """LTspice 26 writes a ``.meas`` it cannot read as ``file(N): message``
     with no error word: it is in the summary's diagnostics only."""

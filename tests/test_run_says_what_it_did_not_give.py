@@ -60,7 +60,6 @@ def _measured(row: dict[str, Any]) -> dict[str, Any]:
         for key in (
             "failed_measurements",
             "failed_measurement_steps",
-            "measurements_not_established",
             "measurements_not_printed",
             "measurements_coverage",
         )
@@ -134,7 +133,7 @@ async def _every_row(state: SessionState, receipt: dict[str, Any]) -> dict[str, 
 async def test_a_run_row_names_the_measurements_ltspice_printed_failed(
     build: str, state_with_sim: SessionState, work_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """``log/meas_failed``: both builds print ``never`` and ``depends``
+    """``log/meas_failed``: LTspice prints ``never`` and ``depends``
     FAIL'ed and take ``before`` and ``after``. Every run row names the two,
     on every route, and every receipt's hint names the recipe that reads the
     values, by MCP and by the Python API."""
@@ -163,16 +162,11 @@ async def test_a_run_row_names_the_steps_a_stepped_measurement_did_not_give(
 ):
     """``log/meas_when_step_fails``: the WHEN is crossed at the first step
     only. LTspice 26 prints ``failed`` in the second row, so the row names
-    ``w_one`` failed at step 1. XVII prints 0 there, which names no failure:
-    the row says the value at step 1 is not established."""
+    ``w_one`` failed at step 1."""
     deck, raw, log = _recorded_run(build, "log/meas_when_step_fails", "raw/step_tran", work_dir)
     replaying_simulator(monkeypatch, raw, log)
     receipt = await _run(state_with_sim, deck, "meas-step-rows")
-    expected = (
-        {"failed_measurements": ["w_one"], "failed_measurement_steps": {"w_one": [1]}}
-        if rec.generation(build) == "current"
-        else {"measurements_not_established": {"w_one": [1]}}
-    )
+    expected = {"failed_measurements": ["w_one"], "failed_measurement_steps": {"w_one": [1]}}
     for route, rows in (await _every_row(state_with_sim, receipt)).items():
         for row in rows:
             assert _measured(row) == expected, route
@@ -306,18 +300,15 @@ async def test_every_requested_measurement_failed_in_every_run_is_said(
     build: str, state_with_sim: SessionState, work_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """``deck/save_omits_meas``: the deck's one ``.meas`` reads a node its
-    ``.save`` leaves out. XVII prints it FAIL'ed; LTspice 26 prints an error
-    and no measurement at all. Run as three cases, each row names it, as
-    failed or as not printed, and the receipt and the analysis say every
+    ``.save`` leaves out. LTspice 26 prints an error and no measurement at
+    all. Run as three cases, each row names it as not printed, and the receipt and the analysis say every
     requested ``.meas`` gave no value in any run."""
     deck, raw, log = _recorded_run(build, "deck/save_omits_meas", "deck/save_omits_meas", work_dir)
     replaying_simulator(monkeypatch, raw, log)
     receipt = await _run(
         state_with_sim, deck, "meas-all-failed", analyze={"recipes": [_MEASUREMENTS]}
     )
-    row_field = (
-        "failed_measurements" if rec.generation(build) == "xvii" else "measurements_not_printed"
-    )
+    row_field = "measurements_not_printed"
     for route, rows in (await _every_row(state_with_sim, receipt)).items():
         assert [_measured(row) for row in rows] == [{row_field: ["vfinal"]}] * 3, route
     assert _ROUTE in receipt["hint"]
@@ -490,21 +481,21 @@ async def test_the_core_example_reads_its_rows_as_the_reply_gives_them(
 #: Each recording a deck with subcircuits ran as: whether its raw holds no
 #: node inside an instance, by build, and the node the reply gives as one.
 _SUBCIRCUIT_RUNS = {
-    # No .save, the setting off: each build stores only the port currents.
+    # No .save, the setting off: LTspice stores only the port currents.
     "raw/subckt_names_tran": (
         "raw/subckt_names_tran",
-        {"ltspice26": "V(xa:xin:mid)", "ltspice17": "V(a:in:mid)"},
+        {"ltspice26": "V(xa:xin:mid)"},
     ),
     "log/subckt_names_off": (
         "log/subckt_names_off",
-        {"ltspice26": "V(xa:xin:mid)", "ltspice17": "V(a:in:mid)"},
+        {"ltspice26": "V(xa:xin:mid)"},
     ),
     # The same decks with "Save subcircuit node voltages" on.
     "raw/subckt_names_tran_saved": ("raw/subckt_names_tran", {}),
     "log/subckt_names_off_saved": ("log/subckt_names_off", {}),
-    # A .save in LTspice 26's spelling, which XVII does not save.
-    "raw/save_subckt_names": ("raw/save_subckt_names", {"ltspice17": "V(a:in:mid)"}),
-    # A .save in XVII's spelling, which LTspice 26 does not save.
+    # A .save in LTspice 26's spelling, which it saves.
+    "raw/save_subckt_names": ("raw/save_subckt_names", {}),
+    # A .save in another spelling, which LTspice 26 does not save.
     "raw/save_subckt_names_no_x": (
         "raw/save_subckt_names_no_x",
         {"ltspice26": "V(xa:xin:mid)"},
@@ -720,122 +711,6 @@ async def test_ngspice_says_so_where_its_raw_holds_no_inner_node_live(work_dir: 
         assert observation["evidence"]["example"] == "V(xa.xin.mid)"
 
 
-def _compression(observations: list[dict[str, Any]]) -> list[str]:
-    return [
-        item["code"]
-        for item in observations
-        if item["code"] in ("compressed_transient", "coarse_compressed_waveform")
-    ]
-
-
-@pytest.mark.parametrize("build", rec.BUILDS)
-@pytest.mark.parametrize("recording", ["tran", "tran_uncompressed"])
-async def test_a_read_of_a_compressed_xvii_transient_says_so(
-    build: str,
-    recording: str,
-    state_ltspice: SessionState,
-    work_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """``raw/tran``: an RC step response, compression on. XVII stores 56
-    points where the same deck with compression off (``raw/tran_uncompressed``)
-    stores 73, not so few that the run is coarse, and every read and recipe
-    that takes its samples says it was saved compressed: ``analyze_results``,
-    ``inspect`` results, ``plot_waveform`` and the Python API's ``load_raw``
-    and ``analyze_results``. LTspice 26's, and the run with compression off
-    on either build, say nothing of it. The measurements recipe takes no
-    samples."""
-    deck = work_dir / f"{recording}.cir"
-    shutil.copyfile(INPUTS / f"raw/{recording}.cir", deck)
-    replaying_simulator(
-        monkeypatch,
-        rec.recorded(build, f"raw/{recording}.raw"),
-        rec.recorded(build, f"raw/{recording}.log"),
-    )
-    receipt = await _run(state_ltspice, deck, f"compressed-{build}", variations=[])
-    job_id = receipt["job_id"]
-    case_id = receipt["runs"]["items"][0]["case_id"]
-    job = [{"job_id": job_id}]
-    stats = [{"key": "v", "metric": "signal_stats", "signal": "V(out)"}]
-    api = SyncApi(state_ltspice)
-    found: dict[str, list[str]] = {}
-    reply = await dispatched(state_ltspice, "analyze_results", sources=job, recipes=stats)
-    found["analyze_results"] = _compression(reply.get("observations", []))
-    page = await dispatched(
-        state_ltspice,
-        "inspect",
-        queries=[{"kind": "results", "view": "signals", "job_id": job_id}],
-    )
-    found["inspect results"] = _compression(page["results"][0]["data"].get("observations", []))
-    plotted = await dispatched(
-        state_ltspice,
-        "plot_waveform",
-        job_id=job_id,
-        case_id=case_id,
-        signals=["V(out)"],
-        open=False,
-    )
-    found["plot_waveform"] = _compression(plotted.get("observations", []))
-    raw = await asyncio.to_thread(lambda: api.load_raw(job_id=job_id, case_id=case_id))
-    found["api load_raw"] = _compression(list(raw.observations))
-    analyzed = await asyncio.to_thread(lambda: api.analyze_results(sources=job, recipes=stats))
-    found["api analyze_results"] = _compression(analyzed.get("observations", []))
-    compressed = recording == "tran" and rec.generation(build) == "xvii"
-    assert found == dict.fromkeys(found, ["compressed_transient"] if compressed else [])
-    measured = await dispatched(
-        state_ltspice, "analyze_results", sources=job, recipes=[_MEASUREMENTS]
-    )
-    assert "compressed_transient" not in _compression(measured.get("observations", []))
-
-
-def _recorded_pair(build: str, case: str, directory: Path) -> Path:
-    target = directory / build
-    target.mkdir(exist_ok=True)
-    for suffix in (".raw", ".log"):
-        shutil.copyfile(rec.recorded(build, f"raw/{case}{suffix}"), target / f"{case}{suffix}")
-    return target / f"{case}.raw"
-
-
-def test_the_guide_and_the_reply_state_what_the_compressed_recordings_show(
-    state_no_sim: SessionState, work_dir: Path
-):
-    """``raw/compress_1mv`` and ``raw/compress_1mv_off``: XVII stores 13 points
-    with compression on; a trapezoid over them is 0.41% below its own AVG and
-    interpolation at 1 ms 1.15% below its FIND, while its .meas results are
-    within 0.25% of the uncompressed run's. LTspice 26 stores 1046 points
-    either way, though its compressed raw's flags lack ``nocompression`` too.
-    The guide and the observations state these numbers and no others."""
-    import numpy as np
-
-    from ltspice_mcp.lib import guide
-    from ltspice_mcp.lib.result_observations import _XVII_MEAS
-
-    api = SyncApi(state_no_sim)
-
-    def read(build: str, case: str) -> tuple[Any, dict[str, float]]:
-        path = _recorded_pair(build, case, work_dir)
-        raw = api.load_raw(path)
-        measured = api.measurements(path.with_suffix(".log"))["measurements"]
-        return raw, {name: entry["values"][0] for name, entry in measured.items()}
-
-    raw, meas = read("ltspice17", "compress_1mv")
-    _, uncompressed = read("ltspice17", "compress_1mv_off")
-    t, v = np.asarray(raw.axis()), np.asarray(raw.trace("V(out)"))
-    assert len(t) == 13
-    trapezoid = float(np.sum((v[1:] + v[:-1]) * np.diff(t)) / 2 / (t[-1] - t[0]))
-    assert round((trapezoid / meas["vavg"] - 1) * 100, 2) == -0.41
-    assert round((float(np.interp(1e-3, t, v)) / meas["vat"] - 1) * 100, 2) == -1.15
-    for name in ("vavg", "vat"):
-        assert abs(meas[name] / uncompressed[name] - 1) < 0.0025, name
-    for case in ("compress_1mv", "compress_1mv_off"):
-        assert len(api.load_raw(_recorded_pair("ltspice26", case, work_dir)).axis()) == 1046
-    text = " ".join(guide.read("ltspice").split())
-    for stated in ("13 points", "0.41%", "1.15%", "within 0.25%"):
-        assert stated in text, stated
-    for stated in ("13 stored points", "1.15%", "within 0.25%"):
-        assert stated in _XVII_MEAS, stated
-
-
 @pytest.mark.parametrize(
     ("code", "builder", "callers"),
     [
@@ -844,53 +719,27 @@ def test_the_guide_and_the_reply_state_what_the_compressed_recordings_show(
             "subcircuit_nodes_not_saved",
             {"lib/experiment_runner.py"},
         ),
-        (
-            "compressed_transient",
-            "compressed_xvii_observation",
-            {"lib/services.py", "tools/analyze.py"},
-        ),
     ],
 )
 def test_each_observation_of_what_a_raw_holds_is_built_in_one_place(
     code: str, builder: str, callers: set[str]
 ):
     """Each observation is built by one function, which only the readers
-    that answer for a run call; whether an XVII transient dropped points is
-    decided by ``services.compression_drops_points`` alone."""
+    that answer for a run call."""
     import ast
 
     from tests._source_scan import modules
 
     built = set()
     called = set()
-    decides = set()
     for path, tree in modules().items():
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and node.value == code:
                 built.add(path)
             if isinstance(node, ast.Name) and node.id == builder:
                 called.add(path)
-            if (
-                isinstance(node, (ast.Name, ast.Attribute))
-                and (getattr(node, "id", None) or getattr(node, "attr", None))
-                == "compression_drops_points"
-            ):
-                decides.add(path)
     assert built == {"lib/result_observations.py"}
     assert called == callers
-    assert decides == {"lib/services.py", "tools/analyze.py"}
-
-
-@pytest.mark.parametrize("build", rec.BUILDS)
-def test_a_read_by_path_of_a_compressed_xvii_transient_says_so(
-    build: str, state_no_sim: SessionState, work_dir: Path
-):
-    """``raw/tran`` read by its path, with no job to name its producer: the
-    build is the one its files name, and XVII's compressed raw says so while
-    LTspice 26's says nothing."""
-    raw = SyncApi(state_no_sim).load_raw(_recorded_pair(build, "tran", work_dir))
-    expected = ["compressed_transient"] if rec.generation(build) == "xvii" else []
-    assert _compression(list(raw.observations)) == expected
 
 
 @pytest.mark.parametrize("family", ["qspice", "xyce"])

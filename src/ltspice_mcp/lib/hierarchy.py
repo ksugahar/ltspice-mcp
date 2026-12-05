@@ -195,30 +195,21 @@ class SemanticProfile:
         assert self.naming is not None
         return self.naming
 
-    @property
-    def xvii_names(self) -> bool:
-        """The LTspice is XVII (or IV), which spells a node or device inside a
-        subcircuit without each instance's X, as its raw names it."""
-        return self.names.xvii
-
     def record(self) -> dict[str, Any]:
         """The profile as a cursor binding and a native record's digest hold
-        it: what decides the answer, and nothing that changes when it does not
-        (the note on an unrecorded build goes once a run names the build)."""
+        it: what decides the answer, and nothing that changes when it does not."""
         return {
             "simulator": self.simulator,
             "ngbehavior": self.ngbehavior,
             "evaluation_context": self.evaluation_context,
-            "xvii_names": self.xvii_names,
         }
 
     def reply(self) -> dict[str, Any]:
         """The profile as a reply carries it: :meth:`record`, and which
-        recorded build the names are spelled as, and why when it is another's."""
+        reader the names are spelled as."""
         return {
             **self.record(),
             "names_read_as": self.names.read_as,
-            "names_note": self.names.note,
         }
 
     @property
@@ -775,9 +766,8 @@ def _address(
         parameter = "gm" if kind == "M" else "i"
         return device, f".save @{device}[{parameter}]", None
     if kind == "M":
-        # No directive: the server asks LTspice 24 and later for the device
-        # table on every .op run, and XVII prints it unasked and ends the run
-        # on .options logopinfo (recorded: log/subckt_names*).
+        # No directive: the server asks LTspice for the device table on every
+        # .op run (recorded: log/subckt_names*).
         return device, None, None
     return device, f".save I({spelled_name(path[:-1], path[-1], profile.names)})", None
 

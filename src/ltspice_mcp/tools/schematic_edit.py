@@ -544,8 +544,7 @@ _OUTPUT_SCHEMA: dict[str, Any] = {
                     "undo": {
                         "type": "object",
                         "description": (
-                            "After a find edit: the replace_directive op that puts the "
-                            "words back."
+                            "After a find edit: the replace_directive op that puts the words back."
                         ),
                         "properties": {
                             "op": {"type": "string", "const": "replace_directive"},
@@ -2289,8 +2288,8 @@ def _commit_codec(loaded_as: str, original: bytes | None, text: str) -> str:
     held non-ASCII text keeps the encoding it came in.
 
     A UTF-16 sheet that starts with a byte order mark is written as UTF-16 LE
-    without it. Neither LTspice build reads a sheet that starts with one, and
-    both read UTF-16 LE without it (``export/micro_utf16le_bom`` and
+    without it. LTspice does not read a sheet that starts with one, and reads
+    UTF-16 LE without it (``export/micro_utf16le_bom`` and
     ``export/micro_utf16le``). A UTF-16 LE sheet stored without a mark keeps
     none: the loader names it ``utf_16_le``, whose encoder writes no mark.
     """
@@ -2378,8 +2377,8 @@ def _with_data_flags(lines: list[str], records: tuple[str, ...]) -> list[str]:
     Each is a standalone point record, so they go together after the labels
     and their ports and ahead of the first symbol: never between a FLAG and
     its IOPIN, and never inside a symbol's block of WINDOW and SYMATTR lines.
-    That is where the example sheets LTspice 26 and LTspice XVII install have
-    theirs, and both builds read a sheet that has them there (recorded as
+    That is where the example sheets LTspice installs have theirs, and LTspice
+    reads a sheet that has them there (recorded as
     ``export/data_flags``).
     """
     if not records:

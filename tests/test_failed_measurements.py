@@ -163,14 +163,13 @@ async def test_every_route_names_the_measurements_ltspice_printed_failed(
     work_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """``log/meas_when_threshold_ac``: XVII prints ``f_param`` FAIL'ed, and
-    both builds print the thresholds of ``f_expr`` and ``f_meas`` (and
-    LTspice 26 that of ``f_param``) as expressions. The FAIL'ed one is named
-    failed on every route, and the unreadable ones on none."""
+    """``log/meas_when_threshold_ac``: LTspice 26 prints the thresholds of
+    ``f_expr``, ``f_meas`` and ``f_param`` as expressions and fails none. The
+    unreadable ones are named failed on no route."""
     recorded_log = rec.recorded(build, "log/meas_when_threshold_ac.log")
     failed, unreadable = _printed_failed(recorded_log), _printed_unreadable(recorded_log)
     assert unreadable and not set(failed) & unreadable
-    assert bool(failed) == (rec.generation(build) == "xvii")
+    assert not failed
     log = work_dir / "when.log"
     shutil.copyfile(recorded_log, log)
     raw = log.with_suffix(".raw")
@@ -259,16 +258,15 @@ async def test_a_step_ltspice_printed_failed_is_named_on_that_steps_row(
     LTspice 26 prints ``failed`` in the row of that step (the third) of
     ``s_when``'s table. The log's measurements name it failed at that step,
     and so do that step's row, and no other step's, and the row over every
-    step. XVII prints 0 there, which names no failure: the step's value is
-    not established, so it is null and named as such, not as failed."""
+    step."""
     log = work_dir / "meas_step.log"
     shutil.copyfile(rec.recorded(build, "log/meas_step.log"), log)
-    failed = ["s_when"] if rec.generation(build) == "current" else []
+    failed = ["s_when"]
     api = SyncApi(state_no_sim)
 
     read = await asyncio.to_thread(lambda: api.measurements(log))
     assert read["failed_measurements"] == failed
-    assert read["measurements"]["s_when"].get("failed_steps") == ([2] if failed else None)
+    assert read["measurements"]["s_when"].get("failed_steps") == [2]
     page = await dispatched(
         state_no_sim,
         "inspect",
@@ -286,7 +284,6 @@ async def test_a_step_ltspice_printed_failed_is_named_on_that_steps_row(
     rows = [row["value"] for row in reply["results"]["m"]["per_run"]["items"]]
     assert [_failed(row) for row in rows] == [[], [], failed]
     assert [row["measured"]["s_when"] is None for row in rows] == [False, False, True]
-    assert ["not_established" in row for row in rows] == [False, False, not failed]
     assert all("not_finite" not in row for row in rows)
     whole = await dispatched(
         state_no_sim,
@@ -310,10 +307,9 @@ async def test_a_measurement_failed_at_one_step_is_named_alike_on_every_route(
     selected; ``inspect``; the analysis ``run_experiments`` attaches, in its
     receipt and as ``jobs`` returns it; and the Python API. Each names
     ``s_when`` failed where it reads the whole run, and at the third step
-    where it reads one step. XVII prints 0 there, and every route names
-    none."""
+    where it reads one step."""
     deck, raw, log = _stepped_run(build, work_dir)
-    failed = ["s_when"] if rec.generation(build) == "current" else []
+    failed = ["s_when"]
     each_step = [[], [], failed]
     # What each route names failed over the whole run, and at each step.
     whole: dict[str, list[str]] = {}
@@ -485,8 +481,7 @@ async def test_a_measurement_taken_at_some_steps_was_produced(build: str, tmp_pa
     requested = {"meas": ["s_when", "s_max"], "four": []}
     stepped = rec.decode_log(build, "log/meas_step", tmp_path / "stepped")
     summary = build_simulation_summary(raw, stepped, requested=requested)
-    current = rec.generation(build) == "current"
-    assert summary.get("failed_measurements", []) == (["s_when"] if current else [])
+    assert summary.get("failed_measurements", []) == ["s_when"]
     assert not [o for o in summary["observations"] if o["code"] == "unmet_request"]
 
     failed = rec.decode_log(build, "log/meas_failed", tmp_path / "failed")

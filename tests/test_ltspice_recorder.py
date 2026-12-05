@@ -70,12 +70,6 @@ LOCAL_NAMES = [
 ]
 
 
-#: XVII names itself only in a raw's Command field, and on the Alternate solver
-#: that field ends with the solver. The build is the same one, but
-#: ``reported_build`` reads the whole field as its name.
-SOLVER_IN_THE_BUILD_NAME_ON_THE_SERVER_ONLY = {("ltspice17", "deck/solver_setting_1")}
-
-
 def scrubber() -> Scrubber:
     return Scrubber.for_run(Path(WORK), home=Path(HOME))
 
@@ -101,11 +95,11 @@ class TestScrubbing:
         assert scrubbed == b"* " + NEUTRAL_DIR.replace("\\", "/").encode() + b"/sheet.asc\n"
 
     def test_the_home_directory_becomes_the_placeholder_home(self):
-        net = f".lib {HOME}\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n".encode()
+        net = f".lib {HOME}\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n".encode()
         assert scrubber().bytes(net, "sheet.net") == (
             b".lib "
             + NEUTRAL_HOME.encode()
-            + b"\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
+            + b"\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
         )
 
     def test_a_run_directory_inside_the_home_directory_is_replaced_whole(self):
@@ -119,7 +113,7 @@ class TestScrubbing:
         "line",
         [
             "Start Time: Tue Oct  6 18:08:06 2026",  # LTspice 26 log: space-padded day
-            "Date: Tue Oct 06 18:08:07 2026",  # LTspice XVII log and raw: zero-padded day
+            "Date: Tue Oct 06 18:08:07 2026",  # zero-padded day
             "Date: Fri Dec 25 23:59:59 2026",
         ],
     )
@@ -134,19 +128,19 @@ class TestScrubbing:
         )
 
     def test_the_matrix_compiler_report_is_replaced(self):
-        # LTspice XVII keeps whichever of two compilers was faster on this run.
+        # A report of whichever of two compilers was faster on this run.
         for report in ("off  [0.0]/0.0/0.0", "175 bytes object code size  0.0/0.0/[0.0]"):
             assert scrubber().text(f"Matrix Compiler2: {report}\n") == (
                 "Matrix Compiler2: (timing-dependent)\n"
             )
 
     def test_a_byte_that_is_not_utf8_survives(self):
-        # LTspice XVII writes a degree sign as the single cp1252 byte B0.
+        # A degree sign as the single cp1252 byte B0.
         log = b"Circuit: * t\n.step temp=-40\xb0C\n"
         assert scrubber().bytes(log, "t.log") == log
 
     def test_a_utf16_log_stays_utf16(self):
-        # The form LTspice XVII leaves when a run fails.
+        # A UTF-16 log, as a failed run may leave.
         log = utf16(f"Circuit: * t\n\nFatal Error: cannot open {WORK}\\x.lib\n")
         scrubbed = scrubber().bytes(log, "t.log")
         assert scrubbed == utf16(
@@ -177,29 +171,29 @@ class TestScrubbing:
     @pytest.mark.parametrize(
         "name", ["\u7528\u6237\u540d", "Zo\u00eb", "\u05e9\u05dc\u05d5\u05dd"]
     )
-    def test_a_home_directory_as_xvii_spells_it_is_replaced(self, name):
-        # LTspice XVII writes a path in cp1252 on a machine of any code page,
-        # with a question mark for each character cp1252 does not have.
+    def test_a_home_directory_in_cp1252_is_replaced(self, name):
+        # A path written in cp1252 on a machine of any code page, with a
+        # question mark for each character cp1252 does not have.
         home = f"C:\\Users\\{name}"
         local = Scrubber.for_run(Path(f"{home}\\rec"), home=Path(home))
-        written = f".lib {home}\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
+        written = f".lib {home}\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
         assert local.bytes(written.encode("cp1252", "replace"), "sheet.net") == (
             b".lib "
             + NEUTRAL_HOME.encode()
-            + b"\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
+            + b"\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
         )
 
     @pytest.mark.parametrize(("ansi", "name"), LOCAL_NAMES)
     def test_a_home_directory_in_the_machines_own_code_page_is_replaced(self, ansi, name):
-        # Not a spelling either recorded build writes; covered so the scrub
+        # Not a spelling the recorded build writes; covered so the scrub
         # does not depend on that.
         home = f"C:\\Users\\{name}"
         local = Scrubber.for_run(Path(f"{home}\\rec"), home=Path(home), ansi=ansi)
-        net = f".lib {home}\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n".encode(ansi)
+        net = f".lib {home}\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n".encode(ansi)
         assert local.bytes(net, "sheet.net") == (
             b".lib "
             + NEUTRAL_HOME.encode()
-            + b"\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
+            + b"\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
         )
 
     def test_this_machines_code_page_is_one_python_can_encode_in(self):
@@ -411,12 +405,12 @@ class TestCommittedRecordings:
 
     def test_every_default_on_record_is_for_a_key_the_recorder_removes(self, build: str):
         """The defaults are what a build wrote back for the keys removed from
-        its settings copy. LTspice XVII writes back the ones it knows; LTspice
-        26 writes none, so what it does on a default is in its recorded files."""
+        its settings copy. LTspice 26 writes none, so what it does on a default
+        is in its recorded files."""
         manifest = load_manifest(FIXTURES / build)
         defaults = manifest["settings"]["defaults"]
         assert {key.casefold() for key in defaults} <= BEHAVIOUR_KEYS
-        assert bool(defaults) == (manifest["generation"] == "xvii")
+        assert not defaults
 
     def test_every_applicable_case_is_recorded_and_no_other(self, build: str):
         manifest = load_manifest(FIXTURES / build)
@@ -526,19 +520,16 @@ class TestCommittedRecordings:
                 continue  # an export, or a case that kept only its raw
             detected = reported_build(log, raw if raw.is_file() and raw.stat().st_size else None)
             if detected is not None:
-                expected = manifest["reported_build"]
-                if (build, case_id) in SOLVER_IN_THE_BUILD_NAME_ON_THE_SERVER_ONLY:
-                    expected += " -- Alternate Solver"
-                assert detected == expected, case_id
+                assert detected == manifest["reported_build"], case_id
                 named += 1
         assert named > 50
 
 
-def test_both_generations_are_recorded():
-    """The suite's model of LTspice is checked against the current build and
-    against XVII, the two generations the server tells apart."""
+def test_only_the_current_ltspice_is_recorded():
+    """The suite's model of LTspice is checked against the current build, the
+    only one the server runs."""
     generations = {load_manifest(FIXTURES / build)["generation"] for build in BUILDS}
-    assert generations == {"current", "xvii"}
+    assert generations == {"current"}
 
 
 # --------------------------------------------------------------------------

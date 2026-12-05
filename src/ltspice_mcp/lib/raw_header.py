@@ -15,7 +15,7 @@ text payload ngspice can write one variable of a complex plot as real
 numbers, which then take eight (``_Scanner.text_payload``). QSPICE
 uses eight bytes for the first complex variable and sixteen for the rest.
 FastAccess changes ordering, not total length. LTspice's layouts are checked
-against files LTspice 26 and LTspice XVII wrote (the recorded fixtures
+against files LTspice 26 wrote (the recorded fixtures
 ``docs/TESTING.md`` describes): every analysis below, stepped runs, double
 precision, uncompressed, FastAccess and text. QSPICE and Xyce have
 source-defined synthetic coverage; unrecognized flags, LTspice analysis
@@ -40,8 +40,7 @@ class RawHeaderError(ValueError):
 class RawHoldsNoPointError(RawHeaderError):
     """The results file holds no point: it is empty, or its first plot
     declares none. A simulator that stopped before its first solution writes
-    either one (LTspice 26 an empty file, LTspice XVII a header of zero
-    points), so the run's log, not the file, says what happened.
+    either one (LTspice 26 writes an empty file), so the run's log, not the file, says what happened.
 
     ``parser_code`` is the code the parser worker reports it under.
     """
@@ -203,7 +202,7 @@ def leading_parameters(plot: RawPlotHeader) -> list[int]:
 #: and LTspice's log names each step ``.step temp=-40°``, while the raw of a
 #: run that stores a point a step declares the same values as a variable
 #: ``temperature`` of type ``temperature`` (the recorded ``raw/step_temp`` and
-#: ``raw/step_temp_op``, on both builds).
+#: ``raw/step_temp_op``, on LTspice 26).
 STEPPED_TEMPERATURE = "temp"
 
 
@@ -225,7 +224,7 @@ class RawHeader:
 
 _DIALECTS = ("ltspice", "ngspice", "qspice", "xyce")
 # A writer's name opens a word of the Command field, and a build number or
-# word may follow it ("QSPICE64", "ngspice-46", "LTspice XVII").
+# word may follow it ("QSPICE64", "ngspice-46").
 _WRITER = re.compile(r"(?<![a-z0-9_])(ltspice|ngspice|qspice|xyce)", re.I)
 
 
@@ -262,7 +261,7 @@ _FLAGS = {
 }
 # A frequency response analysis writes its results file (``<deck>.fra_1.raw``)
 # in the AC layout: every value a complex double, the frequency included (the
-# recorded raw/fra.fra_1, both builds that run it).
+# recorded raw/fra.fra_1 on LTspice 26).
 _LT_COMPLEX_PLOTS = {"ac analysis", "frequency response analysis"}
 _LT_REAL_PLOTS = {
     "transient analysis",
@@ -271,7 +270,7 @@ _LT_REAL_PLOTS = {
     "transfer function",
     "noise spectral density - (v/hz½ or a/hz½)",
 }
-# Header fields a writer may give more than once. LTspice 24 and later write
+# Header fields a writer may give more than once. LTspice writes
 # one ``Backannotation:`` line for each subcircuit instance in the deck.
 _REPEATED_FIELDS = frozenset({"backannotation"})
 
@@ -587,7 +586,9 @@ def _read_plot(
         positive=scanner.plot_index > 0,
     )
     if points == 0:
-        raise scanner.error(RawHoldsNoPointError, "the first plot declares no point (No. Points: 0)")
+        raise scanner.error(
+            RawHoldsNoPointError, "the first plot declares no point (No. Points: 0)"
+        )
     variables: list[RawVariable] = []
     names: set[str] = set()
     for index in range(count):

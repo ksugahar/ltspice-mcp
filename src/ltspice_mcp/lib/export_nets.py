@@ -37,7 +37,7 @@ def exported_name(reference: str, letter: str) -> str:
 
     The exporter puts the part's element letter in front of a name that does
     not start with it (``Load`` is ``R§Load``), and a subcircuit's ``X`` in
-    front of every name (``X2`` is ``X§X2`` on LTspice 26, ``XX2`` on XVII).
+    front of every name (``X2`` is ``X§X2``).
     """
     name = reference.casefold()
     letter = letter.casefold()

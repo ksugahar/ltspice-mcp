@@ -267,7 +267,7 @@ def test_invalid_offset_is_refused_before_resident_reads(tmp_path, monkeypatch, 
             plot="Transient Analysis",
             flags="real double",
             variables=(("time", "time"), ("V(out)", "voltage")),
-            command="Linear Technology Corporation LTspice XVII",
+            command="LTspice 26.1.1 for Windows",
             extra=f"Offset: {offset}\n",
         )
     )

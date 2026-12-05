@@ -73,7 +73,7 @@ RECORDED_TYPES = frozenset(
 
 #: Recorded types the server does not know, per build, each said to be
 #: unknown in the reply (``decoded_raw.UNKNOWN_DECLARED_TYPE``). None today.
-UNKNOWN: dict[str, frozenset[str]] = {"ltspice26": frozenset(), "ltspice17": frozenset()}
+UNKNOWN: dict[str, frozenset[str]] = {"ltspice26": frozenset()}
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -131,28 +131,27 @@ async def test_a_type_the_server_does_not_know_is_said_to_be_unknown(
     assert row.get("unit_evidence") is None
 
 
-#: Recorded runs that hold a block's port current, with one on each build.
+#: Recorded runs that hold a block's port current.
 _PORT_CURRENTS = [
-    ("raw/subckt_names_tran_saved", "Ix(xa:out)", {"ltspice17": "Ix(a:OUT)"}),
-    ("log/subckt_names_off_saved", "Ix(xa:xin:n)", {"ltspice17": "Ix(a:in:N)"}),
-    ("export/sheet_part_names", "Ix(mb1:d)", {"ltspice17": "Ix(mb1:D)"}),
+    ("raw/subckt_names_tran_saved", "Ix(xa:out)"),
+    ("log/subckt_names_off_saved", "Ix(xa:xin:n)"),
+    ("export/sheet_part_names", "Ix(mb1:d)"),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("build", rec.BUILDS)
-@pytest.mark.parametrize(("case_id", "user", "spelled"), _PORT_CURRENTS)
+@pytest.mark.parametrize(("case_id", "user"), _PORT_CURRENTS)
 async def test_a_port_current_is_a_current_in_amperes_on_every_route(
     build: str,
     case_id: str,
     user: str,
-    spelled: dict[str, str],
     state_no_sim: SessionState,
     work_dir: Path,
 ):
     """LTspice declares a block's port current ``subckt_current``: what it
     holds and its unit, read through every route that answers it."""
-    trace = spelled.get(build, user)
+    trace = user
     staged = rec.stage_run(build, case_id, work_dir / "run")
     decoded = rec.decode_file(staged, work_dir / "decode", log=None).raw
     (described,) = [t for t in decoded.descriptor.traces if t.name == trace]

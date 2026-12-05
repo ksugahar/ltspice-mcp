@@ -948,8 +948,7 @@ DIAGNOSTICS_COVERAGE_SCHEMA: dict[str, Any] = {
 # verdict. ``severity`` is present only on ``relay`` items (the simulator's own
 # classification); ``value``/``reconciliation``/``coverage`` items omit it. A
 # read by job repeats a run's own observations
-# (``result_observations.READ_BY_JOB``), so ``execution`` is one kind it holds:
-# ``raw_names_disagree`` is the run's.
+# (``result_observations.READ_BY_JOB``).
 OBSERVATIONS_SCHEMA: dict[str, Any] = {
     "type": "array",
     CUT: NEVER,
@@ -967,17 +966,6 @@ OBSERVATIONS_SCHEMA: dict[str, Any] = {
         },
         "required": ["code", "kind", "detail"],
     },
-}
-
-#: The steps of a measurement whose printed value is not established as its
-#: result, from 0, and why (``log_parser.answered_measurements``).
-NOT_ESTABLISHED_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "steps": {"type": "array", "items": {"type": "integer"}, CUT: NEVER},
-        "reason": {"type": "string"},
-    },
-    "required": ["steps", "reason"],
 }
 
 #: Why a measurement's printed value is null where the log printed other than
@@ -1104,15 +1092,6 @@ MEASUREMENTS_SCHEMA: dict[str, Any] = {
                 "description": (
                     "Why the field holding the result is not known, in place of "
                     "'answer'; read neither field as the result."
-                ),
-            },
-            "not_established": {
-                **NOT_ESTABLISHED_SCHEMA,
-                "description": (
-                    "The steps, from 0, whose printed value is not established as "
-                    "the result, and why: LTspice XVII prints 0 in a stepped "
-                    "table for a step whose measurement failed. Their 'values' "
-                    "are null."
                 ),
             },
             "unreadable": {
@@ -2085,7 +2064,7 @@ def resolve_run_simulator(requested: str | None, state: SessionState) -> type:
     back to the session default when ``requested`` is None.
 
     A family name (``"ltspice"``) is that family's detected executable; a
-    selector (``"ltspice:xvii"``) is the named executable bound to it at
+    selector (``"ngspice:44"``) is the named executable bound to it at
     startup, a class of its own. Shared by both routes into a run (a new
     submission and the replay lookup). Raises SimulationError if the request
     names neither, if no simulator is available at all (``require_simulator``),

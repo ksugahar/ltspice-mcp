@@ -1,11 +1,9 @@
 """What the simulator said about a run, on every path that answers it.
 
-Both LTspice builds ignore a model parameter they do not know and finish the
-run (``log/unknown_model_param`` in the recordings): LTspice 26 writes
-``<deck>(5): Ignoring unknown model parameter.`` once per step, LTspice XVII
-writes ``Error on line 5 : .model ...`` and ``* Unrecognized parameter
-"bogus" -- ignored``. Both are one condition, ``unknown_model_parameter``, and
-the run still counts as produced. The answer is the same from the reader, the
+LTspice ignores a model parameter it does not know and finishes the run
+(``log/unknown_model_param`` in the recordings): LTspice 26 writes
+``<deck>(5): Ignoring unknown model parameter.`` once per step. That is one
+condition, ``unknown_model_parameter``, and the run still counts as produced. The answer is the same from the reader, the
 decoded log, the ``summary`` recipe, a run row of ``run_experiments`` and of
 ``jobs``, and the Python API.
 
@@ -72,20 +70,6 @@ EXPECTED = {
             }
         ]
     },
-    "ltspice17": {
-        "diagnostics": [
-            {
-                "code": "unknown_model_parameter",
-                "count": 1,
-                "first_text": (
-                    "Error on line 5 : .model dx d(is=1e-14 bogus=3)\n"
-                    '\t* Unrecognized parameter "bogus" -- ignored'
-                ),
-                "channel": "log",
-                "severity": "Error",
-            }
-        ]
-    },
 }
 
 # What the summary recipe's ``errors`` hold for the same logs: each condition
@@ -94,19 +78,11 @@ EXPECTED = {
 # parameter, so its summary has no errors.
 SUMMARY_ERRORS = {
     "ltspice26": None,
-    "ltspice17": [
-        "Error on line 5 : .model dx d(is=1e-14 bogus=3)\n"
-        '\t* Unrecognized parameter "bogus" -- ignored'
-    ],
 }
 
-# The program each build runs as: XVII is known by its stock name, 26 by the
-# banner its log opens with.
-PROGRAM = {"ltspice26": "LTspice.exe", "ltspice17": "XVIIx64.exe"}
-REPORTED = {
-    "ltspice26": "LTspice 26.1.1 for Windows",
-    "ltspice17": "Linear Technology Corporation LTspice XVII",
-}
+# The program each build runs as; 26 is known by the banner its log opens with.
+PROGRAM = {"ltspice26": "LTspice.exe"}
+REPORTED = {"ltspice26": "LTspice 26.1.1 for Windows"}
 
 
 def _recorded_simulator(
@@ -176,7 +152,7 @@ async def _summary(state: SessionState, job_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
+@pytest.mark.parametrize("build", ["ltspice26"])
 async def test_the_recorded_unknown_model_parameter_on_every_path(
     build: str, work_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -219,7 +195,7 @@ async def test_the_recorded_unknown_model_parameter_on_every_path(
             "lint": "off",
         },
     )
-    # Both builds finish this run: the parameter is ignored, not refused.
+    # LTspice finishes this run: the parameter is ignored, not refused.
     assert reply["status"] == "completed", reply
     (row,) = reply["runs"]["items"]
     assert row["status"] == "produced"
@@ -305,25 +281,20 @@ def _convergence_entry(found: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_a_time_step_that_collapses_part_way_is_the_same_failure_on_both_builds(
+async def test_a_time_step_that_collapses_part_way_is_the_same_failure_on_every_path(
     work_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """LTspice 26 writes the collapse on a line of its own ("Convergence
-    Failure: Time step too small; ..."); XVII writes it after its "Heightened
-    Def Con from 5e-006 +++..." progress on the same line ("...+++Fatal Error:
-    Analysis:  Time step too small; ..."). Both are one failure: every path
-    that reports the run names convergence_failed and carries the error, with
-    the same fields, and XVII's severity is its own word for it."""
+    Failure: Time step too small; ..."). It is one failure: every path that
+    reports the run names convergence_failed and carries the error, with the
+    same fields."""
     monkeypatch.setattr(wsl, "is_wsl", lambda: False)
     found = {
-        build: await _failed_run_on_every_path(build, work_dir / build)
-        for build in ("ltspice26", "ltspice17")
+        build: await _failed_run_on_every_path(build, work_dir / build) for build in ("ltspice26",)
     }
     written = {
         "ltspice26": "Convergence Failure:  Time step too small; time = 5e-06, timestep = "
         '1.25e-19: trouble with node "a"',
-        "ltspice17": "Fatal Error: Analysis:  Time step too small; time = 5e-006, timestep = "
-        '1.25e-019: trouble with node "a"',
     }
     for build, reading in found.items():
         assert reading["failure_code"] == "convergence_failed", build
@@ -337,11 +308,6 @@ async def test_a_time_step_that_collapses_part_way_is_the_same_failure_on_both_b
         assert failure["code"] == "convergence_failed", (build, failure)
         assert failure["hint"] == found["ltspice26"]["receipt"]["failures"][0]["hint"]
         assert "(convergence_failed)" in reading["inspect"]["error"]["message"], build
-    lt26 = _convergence_entry(found["ltspice26"]["reader"])
-    xvii = _convergence_entry(found["ltspice17"]["reader"])
-    assert xvii.pop("severity") == "Fatal Error"
-    assert set(xvii) == set(lt26)
-    assert xvii["count"] == 1
 
 
 def _recorded_logs(build: str) -> list[Path]:
@@ -359,7 +325,7 @@ def _unclassified(path: Path, rules: str, console: Path | None = None) -> list[d
     ]
 
 
-@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
+@pytest.mark.parametrize("build", ["ltspice26"])
 def test_every_recorded_ltspice_line_is_a_known_condition_or_routine(build: str):
     logs = _recorded_logs(build)
     assert len(logs) > 150, "the recordings were not found"
@@ -371,7 +337,7 @@ def test_every_recorded_ltspice_line_is_a_known_condition_or_routine(build: str)
     assert leftover == {}
 
 
-@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
+@pytest.mark.parametrize("build", ["ltspice26"])
 def test_the_classifier_reads_a_measurement_line_as_the_measurement_reader_does(build: str):
     """A line is a printed measurement when the measurement reader reads one
     from it (log_parser.printed_measurements), and the classifier asks it: on
@@ -387,8 +353,6 @@ def test_the_classifier_reads_a_measurement_line_as_the_measurement_reader_does(
             codes = [entry["code"] for entry in log_conditions.classify({"log": line}, build)]
             assert set(codes) <= {"measurement_failed"}, (path.name, line, codes)
     assert len(read) > 50, "no measurement line was read"
-    if build == "ltspice17":
-        assert "t-fall: v(out)=0.5 AT 6.9672e-005" in read
     fourier = read_spice_text(rec.recorded(build, "log") / "fourier.log")
     periods = [line for line in fourier.splitlines() if line.startswith("N-Period=")]
     assert periods
@@ -406,7 +370,7 @@ def test_every_ngspice_fixture_line_is_a_known_condition_or_routine():
     assert leftover == {}
 
 
-@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
+@pytest.mark.parametrize("build", ["ltspice26"])
 def test_a_line_no_rule_knows_is_counted_once_as_written(build: str):
     text = read_spice_text(rec.recorded(build, "log") / "unknown_model_param.log")
     added = "Something the simulator never said before: 42"
@@ -445,13 +409,13 @@ def test_log_and_console_lines_keep_their_channel():
 def test_the_producer_chooses_the_rules_and_says_when_they_are_not_its_own():
     log = rec.recorded("ltspice26", "log") / "unknown_model_param.log"
     conditions = extract_log_diagnostics(log)["conditions"]
-    # A family with no build the server has recordings of is read with every
-    # recorded build's wording, and says so.
-    unrecorded = log_conditions.run_diagnostics(
+    # Any LTspice build is read with LTspice 26's wording, the only one the
+    # server runs, and needs no coverage note.
+    other = log_conditions.run_diagnostics(
         conditions, Producer("ltspice", "LTspice 24.0.12 for Windows", "LTspice.exe")
     )
-    assert unrecorded["coverage"] == "build_unrecorded"
-    assert [entry["code"] for entry in unrecorded["diagnostics"]] == ["unknown_model_parameter"]
+    assert "coverage" not in other
+    assert [entry["code"] for entry in other["diagnostics"]] == ["unknown_model_parameter"]
     # No known producer: classified by wording alone, and said.
     unknown = log_conditions.run_diagnostics(conditions, Producer(None, None, None))
     assert unknown["coverage"] == "producer_unknown"
@@ -685,29 +649,6 @@ def test_a_result_set_stored_before_runs_named_their_producer_reads_as_a_bare_pa
     assert _stored_producer({"family": 3, "build": None, "program": None}) is None
     assert _stored_producer({"family": "ngspice", "build": None, "program": None}) == Producer(
         "ngspice", None, None
-    )
-
-
-def test_only_xvii_of_the_builds_before_24_reads_with_xviis_rules():
-    assert log_conditions.rules_for(Producer("ltspice", None, "C:/LTC/XVIIx64.exe")) == (
-        "ltspice17",
-        None,
-    )
-    assert log_conditions.rules_for(Producer("ltspice", None, "C:/LTC/scad3.exe")) == (
-        "ltspice",
-        "build_unrecorded",
-    )
-    # A folder named for XVII does not make 17.1 the build the rules were recorded from.
-    assert log_conditions.rules_for(
-        Producer("ltspice", "LTspice 17.1.8 for Windows", "C:/LTspiceXVII/LTspice.exe")
-    ) == ("ltspice", "build_unrecorded")
-    assert log_conditions.rules_for(
-        Producer("ltspice", "Linear Technology Corporation LTspice XVII", "LTspice.exe")
-    ) == ("ltspice17", None)
-    # The same reading of a build's name as every other answer about XVII.
-    assert log_conditions.rules_for(Producer("ltspice", "LTSPICE  XVII", None)) == (
-        "ltspice17",
-        None,
     )
 
 

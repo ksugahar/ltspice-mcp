@@ -171,8 +171,7 @@ from the log, parsed and with SI units. Each case's row contains it as
 its reason quotes (`infdB`). A stepped run's row gives each name's
 statistics in `value.stats`: `failure_count` counts only the steps LTspice
 printed failed, and `no_number` counts each other step with no number under
-its reason, so a `not_established` count there makes `failure_count` a lower
-bound. On ngspice, measure the trace with a
+its reason. On ngspice, measure the trace with a
 recipe instead (guide section 'ngspice'). An `assign` target must exist in the
 deck. If the deck restricts what it saves, `.save` every signal a `.meas` uses;
 lint blocks a mismatch. A case that produced nothing is counted in
@@ -356,7 +355,7 @@ job as it stands then, with its `status` and `progress`. `jobs(action="list")`
 is cut by circuit groups the same way, and its `cursor` reads on.
 A row is sent whole or not at all. For the rows left out, `runs_not_shown`
 names, per kind (`diagnostics.<code>`, `failed_measurements`,
-`measurements_not_established`, `measurements_not_printed`, a coverage that
+`measurements_not_printed`, a coverage that
 says something was not read, `status.failed`), how many runs carry it, and up
 to 3 of those runs, each with a cursor that reads its row. It stays within a
 few hundred tokens, and the rows are sized against what it leaves. `failures`, `observations`,

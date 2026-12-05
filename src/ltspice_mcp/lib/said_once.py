@@ -59,7 +59,6 @@ SHORTENS: Final[Mapping[Delivery, bool]] = {
 #: between replies about it.
 STANDING_CODES: Final = frozenset(
     {
-        "micro_sign_folded",
         "ngspice_mode_unverified",
         "results_not_beside_sheet",
         "value_read_otherwise",

@@ -1,8 +1,8 @@
-"""The plot settings file, held to what LTspice 26 and LTspice XVII did with one.
+"""The plot settings file, held to what LTspice 26 did with one.
 
 Two behaviours are recorded (``inputs/cases.toml``): ``plot-settings``, the
-file each build's waveform window saves for panes it made itself, and
-``plot-settings-read``, what each build shows for a file the server wrote,
+file LTspice's waveform window saves for panes it made itself, and
+``plot-settings-read``, what it shows for a file the server wrote,
 which is what it saves straight back. Every case runs an RC sheet in the window
 with the file beside it, as a person opening the sheet does.
 
@@ -25,7 +25,6 @@ from ltspice_mcp.lib.plot_settings import (
     PlotPane,
     check_trace,
     decode_plot_settings,
-    encode_plot_settings,
     read_plot_settings,
 )
 from tests import _ltspice_recorded as rec
@@ -39,7 +38,6 @@ AC = SECTION_NAMES["ac"]
 DC = SECTION_NAMES["dc"]
 NOISE = SECTION_NAMES["noise"]
 CURRENT = next(build for build in rec.BUILDS if rec.generation(build) == "current")
-XVII = next(build for build in rec.BUILDS if rec.generation(build) == "xvii")
 
 
 def saved(build: str, case_id: str) -> bytes:
@@ -73,19 +71,10 @@ def traces(data: bytes, section: str) -> list[tuple[str, ...]]:
 def test_each_build_writes_its_own_encoding_with_lf_line_ends(build: str, case_id: str):
     data = saved(build, case_id)
     assert not data.startswith((codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
-    if rec.generation(build) == "xvii":
-        text = data.decode("utf-16-le")
-    else:
-        assert b"\0" not in data
-        text = data.decode("utf-8")
+    assert b"\0" not in data
+    text = data.decode("utf-8")
     assert "\r" not in text
     assert text.startswith("[") and text.endswith("}\n")
-
-
-def test_the_server_writes_the_form_ltspice_xvii_writes():
-    """UTF-16 LE without a byte order mark, LF line ends: XVII's own form."""
-    own = saved(XVII, "plot/one_trace")
-    assert encode_plot_settings(own.decode("utf-16-le")) == own
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -109,16 +98,14 @@ class TestWhatABuildWritesForPanesItMade:
     def test_a_noise_pane_is_log_frequency_and_a_linear_density(self, build: str):
         (pane,) = panes(saved(build, "plot/noise"), NOISE)
         assert pane.scales == DEFAULT_SCALES["noise"] == (1, 0, 0)
-        # Typed as V(onoise): LTspice 26 writes it in lower case, XVII as typed.
-        current = rec.generation(build) == "current"
-        assert pane.traces == (("v(onoise)",) if current else ("V(onoise)",))
+        # Typed as V(onoise): LTspice 26 writes it in lower case.
+        assert pane.traces == ("v(onoise)",)
 
     def test_the_one_half_sign_in_the_noise_sections_name_is_in_the_builds_own_encoding(
         self, build: str
     ):
         assert NOISE.count("½") == 2
-        encoding = "utf-16-le" if rec.generation(build) == "xvii" else "utf-8"
-        assert saved(build, "plot/noise").startswith(f"[{NOISE}]\n".encode(encoding))
+        assert saved(build, "plot/noise").startswith(f"[{NOISE}]\n".encode())
 
     @pytest.mark.parametrize(
         ("analysis", "run"),
@@ -142,8 +129,7 @@ class TestWhatABuildWritesForPanesItMade:
 
     def test_a_micro_sign_in_a_unit_is_in_the_builds_own_encoding(self, build: str):
         data = saved(build, "plot/math")
-        micro = "µ".encode("utf-16-le" if rec.generation(build) == "xvii" else "utf-8")
-        assert micro in data
+        assert "µ".encode() in data
 
 
 #: The AC case recorded with the waveform window's grid on. The recorder removes
@@ -170,7 +156,7 @@ def test_a_grid_left_on_adds_a_line_and_changes_nothing_else_the_server_reads(bu
 
 
 def has_grid_line(data: bytes) -> bool:
-    # XVII's read_utf8 is its own UTF-16 followed by the UTF-8 it was handed.
+    # The build saves UTF-8; a file the server wrote is UTF-16 LE.
     return b"GridStyle" in data or "GridStyle".encode("utf-16-le") in data
 
 
@@ -188,11 +174,6 @@ def test_a_recording_holds_a_grid_line_only_where_its_case_turned_the_grid_on_or
         assert held == (rec.entry(build, case_id).get("settings") == {"grid": "on"})
 
 
-def test_ltspice_xvii_has_the_grid_off_by_default():
-    """XVII wrote that default back for the removed key."""
-    assert rec.manifest(XVII)["settings"]["defaults"]["grid"] == "off"
-
-
 def test_the_pane_ltspice_26_adds_below_is_listed_first():
     """The first pane listed is the bottom one.
 
@@ -201,13 +182,6 @@ def test_the_pane_ltspice_26_adds_below_is_listed_first():
     and I(R1). Read top first, the file is V(out) over V(in) and I(R1).
     """
     assert traces(saved(CURRENT, "plot/pane_below"), TRAN) == [("V(out)",), ("V(in)", "I(R1)")]
-
-
-def test_the_pane_ltspice_xvii_adds_is_above_the_active_one():
-    """XVII has one Add Plot Pane, with the command id LTspice 26 gives Add Plot
-    Pane Above Active Pane. Read with the bottom-first order LTspice 26's own
-    file shows, XVII's new pane is on top, where that command puts it."""
-    assert traces(saved(XVII, "plot/pane_added"), TRAN) == [("V(in)", "I(R1)"), ("V(out)",)]
 
 
 # --------------------------------------------------------------------------
@@ -256,8 +230,7 @@ def test_a_build_shows_the_panes_traces_and_scales_written(build: str, case_id: 
 def test_a_build_keeps_an_ac_panes_curves_switched_on(build: str, case_id: str):
     """An AC pane written here switches its magnitude and phase curves on, as
     a build's own pane does (plot/ac), and the build saves the switches back.
-    Read without them, XVII opened the pane with both curves off: a pane that
-    listed its trace and drew nothing. The saved switches are still a proxy;
+    The saved switches are a proxy;
     that each curve draws is checked by eye when recording."""
     (section,) = [s for s in read_plot_settings(saved(build, case_id)).sections if s.name == AC]
     assert "PltMag: 1" in section.body and "PltPhi: 1 0" in section.body
@@ -265,14 +238,14 @@ def test_a_build_keeps_an_ac_panes_curves_switched_on(build: str, case_id: str):
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_build_shows_a_noise_pane_written_here_with_its_scales(build: str):
-    """The section's name holds a one-half sign, written here in UTF-16; both
-    builds find the section. LTspice 26 puts the trace in lower case when it
+    """The section's name holds a one-half sign, written here in UTF-16;
+    LTspice finds the section. LTspice 26 puts the trace in lower case when it
     saves, as it does for one it made itself."""
     (written,) = panes(handed("plot/read_noise"), NOISE)
     (shown,) = panes(saved(build, "plot/read_noise"), NOISE)
     assert shown.scales == written.scales
     assert [trace.lower() for trace in shown.traces] == [t.lower() for t in written.traces]
-    assert (shown.traces == written.traces) == (rec.generation(build) == "xvii")
+    assert shown.traces != written.traces
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -309,16 +282,3 @@ def test_ltspice_26_reads_a_file_in_utf8():
     written = handed("plot/read_utf8")
     assert written.decode("utf-8").startswith("[Transient Analysis]")
     assert panes(saved(CURRENT, "plot/read_utf8"), TRAN) == panes(written, TRAN)
-
-
-def test_ltspice_xvii_reads_a_file_in_utf8_and_appends_it_to_its_own_when_it_saves():
-    """XVII shows the panes of a UTF-8 file, then saves its own UTF-16 section
-    followed by the old file's bytes. That is the file the server would leave
-    behind by writing UTF-8, and why it writes UTF-16; the reader refuses one."""
-    written = handed("plot/read_utf8")
-    data = saved(XVII, "plot/read_utf8")
-    own = data[: data.index("}\n}\n".encode("utf-16-le")) + 8]
-    assert panes(own, TRAN) == panes(written, TRAN)
-    assert data[len(own) :].startswith(written)
-    with pytest.raises(NetlistError, match="outside its sections"):
-        read_plot_settings(data)

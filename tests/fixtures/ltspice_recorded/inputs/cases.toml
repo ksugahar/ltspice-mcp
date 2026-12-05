@@ -798,12 +798,12 @@ inputs = [
 ]
 
 [behaviour.options-solver]
-summary = "What .options solver and the Solver setting do on each build: the solver line of the log, the raw's Command field, whether the samples change, and what a spelling the build does not take gets: a complaint and the Normal solver on LTspice 26, a fatal error on LTspice XVII, which has no such option. In the settings file, 0 or no key is Normal and 1 is Alternate on both builds, a word is Normal, 2 is Alternate on LTspice 26 and crashes LTspice XVII, and a deck's .options outranks the setting on LTspice 26."
+summary = "What .options solver and the Solver setting do on each build: the solver line of the log, the raw's Command field, whether the samples change, and what a spelling the build does not take gets: a complaint and the Normal solver on LTspice 26. In the settings file, 0 or no key is Normal, 1 and 2 are Alternate, a word is Normal, and a deck's .options outranks the setting on LTspice 26."
 # No server code reads the solver yet. The recorder is what models it so far:
 # it takes the Solver setting out of every case as a key that changes a result.
 model = ["tests/ltspice_recorder.py"]
-# One transient, one spelling a deck. XVII's refusal of a word says it expected
-# a number, so solver_number is there to show that a number is refused too.
+# One transient, one spelling a deck. solver_number shows what a number
+# spelling gets.
 inputs = [
     "deck/solver_default.cir",
     "deck/solver_norm.cir",
@@ -816,7 +816,7 @@ inputs = [
 [behaviour.settings-file-ignored]
 summary = "That a build ignores -ini, with no error, when the deck's path holds the letters ini, in either case, in the deck's name or in any folder above it, and runs on the settings file of the person recording. The path to the executable does not count."
 model = ["tests/ltspice_recorder.py"]
-unrecordable = "What such a run shows is the settings of the person recording, which a recording must not depend on. It was looked at on LTspice 26.1.1 and XVII 17.0.37, by running log/meas_trig.cir with RadianMeasure set in the settings copy: under the names x_ini0, ini, mini and MINI, and under a folder holding the letters, both builds ignored the copy, and under the name in_i both read it. On LTspice 26 the log of such a run was the log of a run on the user's own settings with no -ini at all. The server's own launch with -ini (lib/controlled_ltspice.py) also sets APPDATA to the folder of a file named LTspice.ini, which a build reads instead, so it is not affected: that launch was looked at on LTspice 26.1.1, on a deck named x_ini0."
+unrecordable = "What such a run shows is the settings of the person recording, which a recording must not depend on. It was looked at on LTspice 26.1.1, by running log/meas_trig.cir with RadianMeasure set in the settings copy: under the names x_ini0, ini, mini and MINI, and under a folder holding the letters, the build ignored the copy, and under the name in_i it read it. On LTspice 26 the log of such a run was the log of a run on the user's own settings with no -ini at all. The server's own launch with -ini (lib/controlled_ltspice.py) also sets APPDATA to the folder of a file named LTspice.ini, which a build reads instead, so it is not affected: that launch was looked at on LTspice 26.1.1, on a deck named x_ini0."
 
 # ---------------------------------------------------------------- raw files
 
@@ -828,7 +828,7 @@ inputs = ["raw/tran.cir", "raw/tran_uncompressed.cir", "raw/tran_double.cir"]
 [behaviour.results-beside-a-netlist]
 summary = "That a netlist's batch run leaves its results and log beside it, under its name: <name>.raw and <name>.log, and <name>.op.raw or <name>.fra_1.raw where the run wrote one."
 model = ["lib/sheet_results.py"]
-evidence = "the written list of every case under raw/ in ltspice26/manifest.json and ltspice17/manifest.json: each netlist is run with -Run -b in a folder of its own, and what it wrote stands beside it under its name"
+evidence = "the written list of every case under raw/ in ltspice26/manifest.json: each netlist is run with -Run -b in a folder of its own, and what it wrote stands beside it under its name"
 
 [behaviour.results-beside-a-netlist-two-dots]
 summary = "Where a batch run of a netlist with two dots in its name (two.dots.cir) writes its results and log: under the whole name before the last dot (two.dots.raw), as sheet_results.files_beside assumes, or under another."
@@ -844,7 +844,7 @@ model = ["lib/raw_parser.py", "lib/result_observations.py", "lib/services.py", "
 inputs = ["raw/compress_1mv.cir", "raw/compress_1mv_off.cir", "raw/compress_1mv_maxstep.cir", "raw/compress_1mv_wide_maxstep.cir", "raw/compress_1v.cir"]
 
 [behaviour.raw-compression-small-step]
-summary = "What waveform compression keeps of a transient near its smallest step: an RC charge with a corner at 2 ms, compressed and with compression off, beside the count of accepted steps XVII's log prints. It settles whether the smallest step between stored points bounds the solver's smallest step from above, which the time_steps recipe reports as not established."
+summary = "What waveform compression keeps of a transient near its smallest step: an RC charge with a corner at 2 ms, compressed and with compression off. It settles whether the smallest step between stored points bounds the solver's smallest step from above, which the time_steps recipe reports as not established."
 model = ["lib/services.py", "lib/metrics.py"]
 inputs = ["raw/compress_small_step.cir", "raw/compress_small_step_off.cir"]
 pending = "Written where no LTspice runs: record on Windows with scripts/record_ltspice_fixtures.py, then remove this key."
@@ -907,8 +907,7 @@ model = ["lib/raw_header.py", "lib/raw_parser.py", "lib/log_parser.py", "lib/met
 # analyzer @1 in series between the amplifier's output and the pole. Four
 # frequencies an octave apart and a short settling time keep the run, and the
 # transient raw it also writes, small. The results file is named for the
-# analyzer's instance, <deck>.fra_1.raw, which keep names. The analysis came
-# with LTspice 17.1, and XVII 17.0.37 refuses the deck.
+# analyzer's instance, <deck>.fra_1.raw, which keep names.
 inputs = ["raw/fra.cir"]
 keep = ["log", "raw", "fra_1.raw"]
 
@@ -932,7 +931,7 @@ summary = "A raw converted to Fast Access layout: the fastaccess flag and sample
 model = ["lib/raw_header.py", "lib/raw_parser.py", "lib/raw_decode.py", "lib/raw_header.py:_layout"]
 
 [behaviour.raw-partial]
-summary = "The raw a run leaves when it is stopped part way: a point count in the header that lags the samples after it, and, on LTspice XVII, samples past the count that go back in time."
+summary = "The raw a run leaves when it is stopped part way: a point count in the header that lags the samples after it."
 model = ["lib/raw_parser.py", "lib/experiment_runner.py"]
 
 [behaviour.results-layout-grid]
@@ -942,7 +941,7 @@ model = ["lib/raw_header.py", "lib/raw_parser.py", "lib/result_kinds.py", "lib/r
 # The text cases run a deck of this behaviour or of raw-* with -ascii, on the
 # recording user's own settings, as raw/tran_as_text does; the fastaccess
 # cases convert raw/ac, raw/dc, raw/noise, raw/op and raw/tf. See the
-# [[case]] tables at the end. XVII refuses every deck that runs .fra.
+# [[case]] tables at the end.
 inputs = [
     "raw/layout_grid_ac_temp.cir",
     "raw/layout_grid_ac_source.cir",
@@ -978,7 +977,7 @@ pending = "Written where no LTspice runs: record on Windows with scripts/record_
 # ---------------------------------------------------------------- logs
 
 [behaviour.log-banner]
-summary = "How a run names the build that made it: the log's first line from LTspice 24 on, the raw header's Command field for LTspice XVII."
+summary = "How a run names the build that made it: the log's first line."
 model = ["lib/simulator_build.py", "lib/raw_parser.py"]
 evidence = "manifest: cases.*.reported_build, read from every recorded log and raw"
 
@@ -1045,7 +1044,7 @@ inputs = ["log/meas_cplxfmt_polar.cir", "log/meas_cplxfmt_cartesian.cir"]
 keep = ["log"]
 
 [behaviour.log-meas-reserved-name]
-summary = "A .meas named for a constant of the expression evaluator (e, k, pi, q): LTspice 26 refuses the deck, XVII reports the name and takes the other measurements. Names such as time, temp and boltz are not reserved."
+summary = "A .meas named for a constant of the expression evaluator (e, k, pi, q): LTspice 26 refuses the deck. Names such as time, temp and boltz are not reserved."
 model = ["lib/spice_validator.py", "lib/log_parser.py", "lib/log_parser.py:printed_measurements"]
 # One deck per name: LTspice 26 stops at the first refusal.
 inputs = [
@@ -1134,14 +1133,14 @@ evidence = "manifest: library.root and library.models; the .lib line of export/b
 [behaviour.launch-desktop]
 summary = "That a build started on a desktop of its own, where its window cannot take the keyboard focus, runs, exports and writes its files as on the user's desktop, and that a message box it stops on there can be read."
 model = ["lib/hidden_desktop.py", "lib/ltspice_windows.py"]
-evidence = "every case here was recorded with the build on a desktop of its own; manifest: cases.*.dialog holds the two message boxes LTspice XVII stopped on there"
+evidence = "every case here was recorded with the build on a desktop of its own; manifest: cases.*.dialog holds any message box a build stopped on there"
 
 # ---------------------------------------------------------------- an open window
 
 [behaviour.open-window-copy]
 summary = "That a window holds its own copy of a sheet: how that copy differs in text from the file it read (the first line, the order of wires and of a symbol's attributes, an attribute with no value, the micro sign, text off the grid), that replacing it leaves the file alone, and that it never follows the file."
 model = ["lib/ltspice_window.py", "tools/schematic_edit.py"]
-evidence = "tests/fixtures/ltspice_bridge_recorded (sheets/ and conversation.json), recorded from LTspice 26.1 by tests/ltspice_bridge_recorder.py, which needs a window and so is a recorder of its own; LTspice XVII has no bridge to ask"
+evidence = "tests/fixtures/ltspice_bridge_recorded (sheets/ and conversation.json), recorded from LTspice 26.1 by tests/ltspice_bridge_recorder.py, which needs a window and so is a recorder of its own"
 
 [behaviour.pushed-sheet-undo]
 summary = "That a sheet put into a window is one step of that window's undo history: Undo gives back the sheet the window held before, one push at a time, and Redo puts it back."
@@ -1156,7 +1155,7 @@ evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json, 
 [behaviour.plot-settings-on-open]
 summary = "That LTspice loads the plot settings file beside a results file when that file is opened on its own, as it does when a sheet runs; that a results file already open keeps the traces it had; and that closed and opened again it draws the traces the file names then."
 model = ["lib/ltspice_window.py", "tools/analysis.py"]
-evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'open results on their own'. What a pane draws is what it writes when told to save its plot settings. LTspice XVII has no bridge to open a file through."
+evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'open results on their own'. What a pane draws is what it writes when told to save its plot settings."
 
 [behaviour.window-run]
 summary = "That a run made in a window simulates the window's copy of the sheet and not the file, does not write the sheet, and leaves its netlist, results and log beside it."
@@ -1164,7 +1163,7 @@ model = ["assets/guide/schematics.md"]
 evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the three facts noted after 'run the sheet in the window', made with the window holding one resistor value and the file another"
 
 [behaviour.reader-agreement]
-summary = "That the server reads a results file to the samples LTspice's own reader gives for it, whichever build wrote the file: every sample to its last bit, a stepped run divided at the same points with the same parameter values. And where the two present a file differently: a time point XVII stored with its sign set, a transient saved from a later start, a file of one point, a stepped operating point, a run stopped part way."
+summary = "That the server reads a results file to the samples LTspice's own reader gives for it, for every file it wrote: every sample to its last bit, a stepped run divided at the same points with the same parameter values. And where the two present a file differently: a transient saved from a later start, a file of one point, a stepped operating point, a run stopped part way."
 model = ["lib/raw_parser.py", "lib/raw_decode.py", "lib/decoded_raw.py", "lib/raw_header.py"]
 evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/reader/: what the reader of LTspice 26.1.1 said of each results file in the raw group of both main recordings, each read whole with its log beside it. Asked of a stepped file with no log beside it, the reader divided the run the same and gave no parameter values; that was looked at and is not in the recording."
 
@@ -1176,32 +1175,32 @@ evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: 
 [behaviour.sheet-results-command]
 summary = "What the window's frame shows and what a sheet's Visible Traces command does: panes are titled with their files' names; the command opens the results beside a sheet that had them when it was opened and not ones put there afterwards; with those results open it shows a dialog to pick traces from; the number the build's sheet menu gives the command; and what a results pane does: it goes on holding the run it read when its file is replaced, closes without a question and without saving plot settings when told to, a trace added by hand or not, and holds the file as it is now once opened again from the sheet; that of two panes of one title, the first the frame lists is the one in front, for results files and for sheets; and that the sheet menu's Visible Traces item is turned off while the sheet in front knows of no results."
 model = ["lib/ltspice_frame.py", "lib/ltspice_window.py", "tools/analysis.py"]
-evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26: conversation.json, the facts noted after 'a results file that is not there', made by asking the frame of a window on a desktop of its own; manifest.json, sheet_commands. LTspice XVII is not recorded: it has no bridge to find the window through."
+evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26: conversation.json, the facts noted after 'a results file that is not there', made by asking the frame of a window on a desktop of its own; manifest.json, sheet_commands."
 
 [behaviour.results-beside-a-netlist-in-window]
-summary = "What LTspice's window does with results beside a netlist: a netlist opened with results already beside it (which commands are enabled and what they open); results put beside a netlist that is already open; whether a plot opened from a netlist is tied to it; and the plot settings file beside it. And sheet-results-command on LTspice XVII. Until recorded, a reply that put results beside a netlist says these were not checked (sheet_results.NETLIST_WINDOW_UNCHECKED), and no code assumes them."
+summary = "What LTspice's window does with results beside a netlist: a netlist opened with results already beside it (which commands are enabled and what they open); results put beside a netlist that is already open; whether a plot opened from a netlist is tied to it; and the plot settings file beside it. Until recorded, a reply that put results beside a netlist says these were not checked (sheet_results.NETLIST_WINDOW_UNCHECKED), and no code assumes them."
 model = ["lib/sheet_results.py"]
-pending = "Needs a window: tests/ltspice_bridge_recorder.py records it once it asks these questions of a netlist on LTspice 26. LTspice XVII has no bridge to find the window through, so its part needs another way to ask its window."
+pending = "Needs a window: tests/ltspice_bridge_recorder.py records it once it asks these questions of a netlist on LTspice 26."
 
 [behaviour.results-of-another-run-beside-a-circuit]
 summary = "What LTspice's window does with a circuit's result file that a placement left beside it from another run, next to a newer run's results and log: an .op.raw or .fra_1.raw an earlier run left beside a sheet whose newer run wrote none (whether the sheet's commands open it, and as which run's), and the same beside a netlist. Until recorded, a reply that left such a file names it and says this is not recorded (sheet_results.place_case, left_in_place), and no code assumes it."
 model = ["lib/sheet_results.py"]
-pending = "Needs a window: tests/ltspice_bridge_recorder.py records it once it opens a sheet with an earlier run's .op.raw beside a newer run's results on LTspice 26. LTspice XVII has no bridge to find the window through, so its part needs another way to ask its window."
+pending = "Needs a window: tests/ltspice_bridge_recorder.py records it once it opens a sheet with an earlier run's .op.raw beside a newer run's results on LTspice 26."
 
 [behaviour.sheet-closed-from-outside]
 summary = "What a sheet does when its pane is told to close: one nobody changed closes without a question, with the plot opened from it, and opened again opens results put beside it while it was open; one the bridge handed new text is asked about in a box (its words recorded) even when the text is back to the file's, the frame takes no input while it asks, the bridge still reads the sheet, Cancel leaves it open as it was, and No closes it without writing the file. One whose window copy differs from the file is asked about the same way, No closes it with the file as it was, and opened again the window holds the file."
 model = ["lib/ltspice_frame.py", "lib/ltspice_window.py", "tools/analysis.py", "tools/schematic_edit.py"]
-evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'open a sheet with no results beside it', and those after the save of a write-protected sheet, made by asking the frame of a window on a desktop of its own. LTspice XVII is not recorded: it has no bridge to find the window through."
+evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'open a sheet with no results beside it', and those after the save of a write-protected sheet, made by asking the frame of a window on a desktop of its own."
 
 [behaviour.sheet-saved-from-outside]
 summary = "What the sheet menu's Save, sent to a window from outside, does to a sheet the bridge handed new text: it writes the window's copy to the file, an older sheet with the first line LTspice 26 writes, asks nothing, and the sheet then closes without a question; and that for a write-protected file it writes nothing and shows a box with only OK, which Cancel closes, leaving the window's copy as it was."
 model = ["lib/ltspice_window.py", "lib/ltspice_frame.py", "tools/schematic_edit.py"]
-evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'open a sheet to save'; manifest.json, sheet_commands. LTspice XVII has no bridge to find the window through."
+evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'open a sheet to save'; manifest.json, sheet_commands."
 
 [behaviour.sheet-open-in-two-windows]
 summary = "What a second LTspice started with a sheet another LTspice has open does: it is a window of its own, offered to the bridge with the sheet open; each window holds the copy it was handed; and a Save in one writes its copy to the file while the other keeps its own."
 model = ["lib/ltspice_window.py", "tools/schematic_edit.py"]
-evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'opened again, the window holds the file', made by starting a second LTspice on the same desktop of its own. LTspice XVII has no bridge to find the windows through."
+evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: the facts noted after 'opened again, the window holds the file', made by starting a second LTspice on the same desktop of its own."
 
 [behaviour.plot-tied-to-sheet]
 summary = "That LTspice ties a plot to a sheet, so that clicking a net plots it, when the results are opened from the sheet (a run made in that window, or the sheet's Visible Traces command), and not when the bridge opens them, by the results file's path or by the sheet's; and that the command reads the results file as it is when the command is given."
@@ -1211,7 +1210,7 @@ evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/conversation.json: 
 [behaviour.reference-documents]
 summary = "Where LTspice 26.1 keeps the reference documents it installs (a 'reference' directory beside its library), that they are Markdown files, and that each opens with front matter naming its title and description."
 model = ["lib/simulator_docs.py"]
-evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/manifest.json: reference, the file names and front matter keys of the install (the documents are the vendor's and are not recorded); LTspice XVII installs none"
+evidence = "tests/fixtures/ltspice_bridge_recorded/ltspice26/manifest.json: reference, the file names and front matter keys of the install (the documents are the vendor's and are not recorded)"
 
 # ---------------------------------------------------------------- plot settings
 
@@ -1342,7 +1341,7 @@ model = ["lib/log_parser.py", "lib/log_conditions.py", "lib/lint_rules.py", "lib
 inputs = ["deck/undefined_model_z.cir", "deck/undefined_model_o.cir", "deck/undefined_model_u.cir"]
 
 [behaviour.log-meas-when-step-table]
-summary = "Whether the table of a stepped WHEN ever prints a level column beside an at column: with RISE, FALL, CROSS=LAST and TD, a WHEN of an expression, a FIND ... WHEN, and a WHEN crossed in only one step, whose other step XVII prints as 0, as it prints a crossing at 0 s."
+summary = "Whether the table of a stepped WHEN ever prints a level column beside an at column: with RISE, FALL, CROSS=LAST and TD, a WHEN of an expression, a FIND ... WHEN, and a WHEN crossed in only one step."
 model = ["lib/log_parser.py", "lib/log_decode.py", "lib/services.py", "lib/metrics.py", "tools/analyze.py", "tools/inspect_tools.py", "lib/log_types.py", "tools/receipts.py", "lib/log_parser.py:printed_form", "lib/log_parser.py:answered_measurements"]
 inputs = ["log/meas_when_step_forms.cir", "log/meas_when_step_fails.cir"]
 keep = ["log"]
@@ -1415,7 +1414,7 @@ inputs = [
 pending = "Written where no LTspice runs: record on Windows with scripts/record_ltspice_fixtures.py, then remove this key."
 
 [behaviour.log-meas-grid]
-summary = "The cells of the printed-measurement grid (at the end of this file) that no other recording fills: each .meas form in each analysis (.tran, .ac, .dc, .noise, .op, .tf), alone and stepped, with a result and failing whole, and where there is a sweep failing in one step and with a result of 0 in one step (in one deck, so that XVII's 0 for a failed step stands beside a true 0); and names with a dot, with a dash, in upper case and reserved, printed on a line with and without a colon, in a table and as FAIL'ed. A .tf deck measures the run's own trace, transfer_function (raw/tf). A form a build may refuse in an analysis (any form but a FIND with no point or a PARAM where there is no sweep, a FIND with no point where there is one, a signal the run does not save) has a deck of its own, since a refusal stops the run. A cell's declared outcome where no recording shows the form is a prediction, which the recording settles"
+summary = "The cells of the printed-measurement grid (at the end of this file) that no other recording fills: each .meas form in each analysis (.tran, .ac, .dc, .noise, .op, .tf), alone and stepped, with a result and failing whole, and where there is a sweep failing in one step and with a result of 0 in one step (in one deck); and names with a dot, with a dash, in upper case and reserved, printed on a line with and without a colon, in a table and as FAIL'ed. A .tf deck measures the run's own trace, transfer_function (raw/tf). A form a build may refuse in an analysis (any form but a FIND with no point or a PARAM where there is no sweep, a FIND with no point where there is one, a signal the run does not save) has a deck of its own, since a refusal stops the run. A cell's declared outcome where no recording shows the form is a prediction, which the recording settles"
 model = ["lib/log_parser.py", "lib/spice_lex_views.py", "lib/log_parser.py:printed_measurements", "lib/log_parser.py:printed_form", "lib/log_parser.py:parse_measurements", "lib/log_parser.py:measurement_cards", "lib/log_parser.py:measurement_answer", "lib/log_parser.py:answered_measurements", "lib/spice_lex_views.py:MeasCard"]
 inputs = [
     "log/meas_grid_ac_failed.cir",
@@ -1597,8 +1596,7 @@ model = ["lib/log_parser.py", "lib/runner_base.py"]
 # In the AC run the gate is driven by 1 V and the other terminals held by 0 V
 # sources, so each source's current at 1 MHz is j*2*pi*f times the
 # capacitance between the gate and its terminal.
-# LTspice XVII refuses .options logopinfo, so mos_charges_op_plain is the same
-# deck without it.
+# mos_charges_op_plain is the same deck without .options logopinfo.
 inputs = ["log/mos_charges_op.cir", "log/mos_charges_op_plain.cir", "log/mos_charges_ac.cir"]
 
 [behaviour.log-timestep-collapse]
@@ -1607,7 +1605,7 @@ model = ["lib/log_conditions.py", "lib/log_parser.py", "lib/log_conditions.py:_R
 inputs = ["log/timestep_collapse_mid.cir"]
 
 [behaviour.log-transient-convergence-progress]
-summary = "What each build writes to the log while a transient fights for convergence at an edge and then finishes: whether XVII repeats its Heightened Def Con line and 26 its tolerance warning, how often, and where, beside the points the run stored. Nothing reads these lines as a count yet: the recording establishes what such a count would read."
+summary = "What each build writes to the log while a transient fights for convergence at an edge and then finishes: whether LTspice 26 repeats its tolerance warning, how often, and where, beside the points the run stored. Nothing reads these lines as a count yet: the recording establishes what such a count would read."
 model = ["lib/log_conditions.py"]
 inputs = ["log/tran_convergence_recovers.cir"]
 pending = "Written where no LTspice runs: record on Windows with scripts/record_ltspice_fixtures.py, then remove this key."
@@ -1648,7 +1646,7 @@ inputs = ["export/adevice_open_pin.asc"]
 extra = ["export/a8.asy"]
 
 [behaviour.block-device-op-name]
-summary = "How the .op device table names a device inside a hierarchical block placed under a name that does not start with X (U1), when the sheet is run: with .options logopinfo, which LTspice 26 needs to print the table, and without it, which LTspice XVII needs, since it refuses the option."
+summary = "How the .op device table names a device inside a hierarchical block placed under a name that does not start with X (U1), when the sheet is run: with .options logopinfo, which LTspice 26 needs to print the table, and without it."
 model = ["lib/log_parser.py", "lib/device_names.py", "api/_primitives.py"]
 # U1 places hier_device, whose own sheet holds R1 and D1 between its ports; the
 # top sheet drives it from 3 V into a 10k load. The [[case]] tables at the end
@@ -1657,12 +1655,12 @@ model = ["lib/log_parser.py", "lib/device_names.py", "api/_primitives.py"]
 [behaviour.rerun-identity]
 summary = "That running one deck twice on one build writes the same results: the raw files differ only in the header's Date line, and on LTspice 26 in the Title line, which names the folder the deck ran in."
 model = ["lib/experiment_runner.py", "lib/experiment_store.py"]
-evidence = "every recording: re-recording a case with --check compares the new files with the committed ones after the recorder removes dates and paths, and reports no difference for the same build. Without that removal, raw/tran, raw/ac and log/meas_forms were each run twice on LTspice 26.1.1 and XVII 17.0.37 into two folders: every byte of each raw after its header matched, and the headers differed in Date and, on LTspice 26, in Title alone."
+evidence = "every recording: re-recording a case with --check compares the new files with the committed ones after the recorder removes dates and paths, and reports no difference for the same build. Without that removal, raw/tran, raw/ac and log/meas_forms were each run twice on LTspice 26.1.1 into two folders: every byte of each raw after its header matched, and the headers differed in Date and, on LTspice 26, in Title alone."
 
 [behaviour.recovery-startup-profile]
 summary = "What a build does at startup with the settings file a recoverable run gives it: whether an identifier, an analytics choice and a recent update check let it run the deck without a prompt, and how old the check may be. lib/controlled_ltspice.py takes this from an audit of one LTspice 26 executable and checks the keys UUID, CaptureAnalytics and LastWebUpdateQuery."
 model = ["lib/controlled_ltspice.py"]
-unrecordable = "A recording would start each build with an old or missing update check, on which a build may start its updater, and XVII has updated itself that way on this machine; a recording must not change the build it records. It was looked at instead. The LTspice 26.1.1 recorded here (its digest is in the manifest) is not the audited executable, so recovery refuses it by digest. Its settings file holds UUID (20 digits), CaptureAnalytics and LastWebUpdateTime, and no LastWebUpdateQuery, the key the server checks, so recovery would refuse its profile too. XVII 17.0.37's file holds both LastWebUpdateQuery and LastWebUpdateTime. Every case here ran on a copy of the recording user's settings whose update time was about 40 days old, with -ini after the deck, and no build stopped on a prompt. Adopting 26.1.1 needs its startup audited as the earlier build's was: which update key it reads, in what form, and after how long it prompts or starts its updater, found by reading the executable or on a machine where its updater can do no harm."
+unrecordable = "A recording would start each build with an old or missing update check, on which a build may start its updater; a recording must not change the build it records. It was looked at instead. The LTspice 26.1.1 recorded here (its digest is in the manifest) is not the audited executable, so recovery refuses it by digest. Its settings file holds UUID (20 digits), CaptureAnalytics and LastWebUpdateTime, and no LastWebUpdateQuery, the key the server checks, so recovery would refuse its profile too. Every case here ran on a copy of the recording user's settings whose update time was about 40 days old, with -ini after the deck, and no build stopped on a prompt. Adopting 26.1.1 needs its startup audited as the earlier build's was: which update key it reads, in what form, and after how long it prompts or starts its updater, found by reading the executable or on a machine where its updater can do no harm."
 
 # ---------------------------------------------------------------- cases an input path cannot describe
 
@@ -1711,7 +1709,7 @@ volatile = true
 
 # LTspice 24 and later also have a setting for it, which a settings file can
 # carry, so this one runs on the same settings as raw/tran and holds the same
-# samples. LTspice XVII has no such setting.
+# samples.
 [[case]]
 id = "raw/tran_as_text_setting"
 behaviour = "raw-ascii"
@@ -1851,7 +1849,7 @@ ini = { NoGreekMus = "true" }
 note = "The same sheet with the setting that asks LTspice to write u for the micro sign."
 
 # What a build writes when it makes the panes itself. LTspice 26 adds a pane
-# above or below the active one; LTspice XVII has one command, Add Plot Pane.
+# above or below the active one.
 [[case]]
 id = "plot/one_trace"
 behaviour = "plot-settings"
@@ -1872,19 +1870,6 @@ steps = [
 ]
 builds = ["current"]
 note = "The second pane is added below the first, so the file shows which end of the list is the bottom of the window."
-
-[[case]]
-id = "plot/pane_added"
-behaviour = "plot-settings"
-kind = "plot"
-source = "plot/rc_tran.asc"
-steps = [
-    { trace = "V(out)" },
-    { command = "Add Plot Pane" },
-    { trace = "V(in)" },
-    { trace = "I(R1)" },
-]
-builds = ["xvii"]
 
 [[case]]
 id = "plot/math"
@@ -2123,8 +2108,7 @@ ini = { SaveSubcircuitNodeVoltages = "true", SaveSubcircuitDeviceCurrents = "tru
 keep = ["net", "log", "raw"]
 
 # A frequency response analysis over two .step values: how the results file
-# beside the transient raw holds each step. LTspice XVII 17.0 refuses the
-# analyzer (raw/fra records that), so only the current build runs this.
+# beside the transient raw holds each step.
 [[case]]
 id = "raw/fra_step"
 behaviour = "raw-fra"
@@ -2145,8 +2129,7 @@ builds = ["current"]
 # The Solver setting, which every other case leaves out. The transient is
 # deck/solver_default, so its samples say which solver ran. solver_setting_alt
 # gives the setting a word .options takes, and solver_setting_over_norm a deck
-# that names the other solver. On LTspice XVII that deck stops at its .options
-# line, and a setting of 2 crashes the build, leaving an empty log.
+# that names the other solver.
 [[case]]
 id = "deck/solver_setting_0"
 behaviour = "options-solver"
@@ -2945,13 +2928,33 @@ ini = { SaveSubcircuitNodeVoltages = "true", SaveSubcircuitDeviceCurrents = "tru
 # A cell table names its `cases` and its `items`; `at` holds the coordinates
 # its items share, and an item gives its own as a string (its `item_axis`
 # value) or a table. A cell or an item may give, per build, other coordinates
-# (`on = { ltspice17 = { outcome = "failed" } }`) and `refused = { <build> =
+# (`on = { ltspice26 = { outcome = "failed" } }`) and `refused = { <build> =
 # "<why>" }` for a build that does not take the item at all, which the test
 # checks as such. An item's own `refused` is a refusal of that item, which
 # fills its coordinates; a cell table's `refused` is the deck's, stopped by
 # another card, which fills none. Further keys are the grid's own, listed in
 # `item_keys`.
 
+[[case]]
+id = "log/meas_ac_reduce"
+behaviour = "log-meas-ac-reduce"
+source = "log/meas_ac_reduce.cir"
+keep = ["log"]
+builds = ["current"]
+
+[[case]]
+id = "log/op_step_two"
+behaviour = "log-op-step-last"
+source = "log/op_step_two.cir"
+keep = ["log"]
+builds = ["current"]
+
+[[case]]
+id = "log/op_step_two_swapped"
+behaviour = "log-op-step-last"
+source = "log/op_step_two_swapped.cir"
+keep = ["log"]
+builds = ["current"]
 [grid.printed-measurement]
 question = "What does this log say a measurement's result is."
 functions = [
@@ -2993,8 +2996,8 @@ analysis = { values = ["tran", "ac", "dc", "noise", "op", "tf"], default = "" }
 # unstepped one prints a line.
 stepped = { values = ["no", "yes"] }
 # What the measurement came to: a result in every step, a failure of the whole
-# measurement (FAIL'ed), a failure in one step (failed in a row, or XVII's 0:
-# answered_measurements' not_established), a result of 0 in one step.
+# measurement (FAIL'ed), a failure in one step (failed in a row), a result of
+# 0 in one step.
 outcome = { values = ["value", "failed", "step_fails", "step_zero"] }
 # How the name is spelled: _MEAS_NAME reads a dot or a dash only before ": ";
 # names are keyed in lower case; a reserved name is refused.
@@ -3022,7 +3025,7 @@ reason = "An AC or noise sweep starts above 0 Hz, so a WHEN never crosses at 0."
 
 [[grid.printed-measurement.exclude]]
 at = { analysis = ["op", "tf"], outcome = ["step_fails", "step_zero"] }
-reason = "A sweepless analysis has one point in each step, so a form over a sweep (PP, a derivative, a TRIG/TARG, a WHEN) comes to 0 or fails in every step, and no card tells a failure or a 0 in one step apart from the form's own; and of a stepped .op, LTspice 26 prints one line, not a table, and XVII prints nothing (log/meas_step_op)."
+reason = "A sweepless analysis has one point in each step, so a form over a sweep (PP, a derivative, a TRIG/TARG, a WHEN) comes to 0 or fails in every step, and no card tells a failure or a 0 in one step apart from the form's own; and of a stepped .op, LTspice 26 prints one line, not a table (log/meas_step_op)."
 
 [[grid.printed-measurement.exclude]]
 at = { form = ["find"], outcome = ["step_fails"] }
@@ -3117,7 +3120,7 @@ s_when = { form = "when", level = "number", outcome = "step_fails", steps = [3] 
 s_rise = "trig_targ"
 s_param = "param"
 
-# LTspice 26 prints one line for the three steps; XVII prints nothing. The
+# LTspice 26 prints one line for the three steps. The
 # line holds the first step's value: raw/step_op runs the same divider over the
 # same steps, and its results file holds V(out) 0.8, 1.6 and 2.4 and I(V1)
 # -0.2m, -0.4m and -0.6m; the log printed 0.800000011921 and -0.000199999994948
@@ -3126,8 +3129,8 @@ s_param = "param"
 cases = ["log/meas_step_op"]
 at = { analysis = "op", stepped = "yes", outcome = "value", printed = "line" }
 [grid.printed-measurement.cell.items]
-vout = { form = "find", printed_once = { step = 1, of = 3 }, refused = { ltspice17 = "XVII prints no measurement of a stepped .op." } }
-iin = { form = "find", printed_once = { step = 1, of = 3 }, refused = { ltspice17 = "XVII prints no measurement of a stepped .op." } }
+vout = { form = "find", printed_once = { step = 1, of = 3 }  }
+iin = { form = "find", printed_once = { step = 1, of = 3 }  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_deriv_when"]
@@ -3160,7 +3163,7 @@ at = { analysis = "tran", stepped = "no", outcome = "value", printed = "line" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: the card of broken does not parse." }
 [grid.printed-measurement.cell.items]
 before = "max"
-broken = { form = "find_at", refused = { ltspice26 = "LTspice 26 refuses the deck: the card does not parse.", ltspice17 = "XVII reports that the card's FIND cannot be evaluated over an interval and takes the others." } }
+broken = { form = "find_at", refused = { ltspice26 = "LTspice 26 refuses the deck: the card does not parse."  } }
 after = "min"
 
 [[grid.printed-measurement.cell]]
@@ -3190,19 +3193,19 @@ cases = ["log/meas_when_threshold_ac"]
 at = { analysis = "ac", stepped = "no", outcome = "value", printed = "line", complex_format = "default" }
 [grid.printed-measurement.cell.items]
 f_number = { form = "when", level = "number" }
-f_param = { form = "when", level = "parameter", on = { ltspice17 = { outcome = "failed", printed = "failed" } } }
+f_param = { form = "when", level = "parameter"  }
 f_expr = { form = "when", level = "expression" }
 g0 = "find_at"
 f_meas = { form = "when", level = "measurement" }
 
-# XVII fails a WHEN against a parameter in an AC run, alone and stepped, where
-# LTspice 26 finds its crossing.
+# A WHEN against a parameter in an AC run, alone and stepped: LTspice 26
+# finds its crossing.
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_when_threshold_ac_step"]
 at = { analysis = "ac", stepped = "yes", outcome = "value", printed = "table", complex_format = "default" }
 [grid.printed-measurement.cell.items]
 f_number = { form = "when", level = "number" }
-f_param = { form = "when", level = "parameter", on = { ltspice17 = { outcome = "failed", printed = "failed" } } }
+f_param = { form = "when", level = "parameter"  }
 f_expr = { form = "when", level = "expression" }
 g0 = "find_at"
 f_meas = { form = "when", level = "measurement" }
@@ -3273,7 +3276,7 @@ cases = ["log/meas_name_e"]
 at = { analysis = "tran", stepped = "no", outcome = "value", printed = "line" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name." }
 [grid.printed-measurement.cell.items]
-e = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name.", ltspice17 = "XVII reports e as a reserved name and takes the other measurements." } }
+e = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name."  } }
 after = "min"
 
 [[grid.printed-measurement.cell]]
@@ -3281,7 +3284,7 @@ cases = ["log/meas_name_k"]
 at = { analysis = "tran", stepped = "no", outcome = "value", printed = "line" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: k is a reserved name." }
 [grid.printed-measurement.cell.items]
-k = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: k is a reserved name.", ltspice17 = "XVII reports k as a reserved name and takes the other measurements." } }
+k = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: k is a reserved name."  } }
 after = "min"
 
 [[grid.printed-measurement.cell]]
@@ -3289,7 +3292,7 @@ cases = ["log/meas_name_pi"]
 at = { analysis = "tran", stepped = "no", outcome = "value", printed = "line" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: pi is a reserved name." }
 [grid.printed-measurement.cell.items]
-pi = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: pi is a reserved name.", ltspice17 = "XVII reports pi as a reserved name and takes the other measurements." } }
+pi = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: pi is a reserved name."  } }
 after = "min"
 
 [[grid.printed-measurement.cell]]
@@ -3297,7 +3300,7 @@ cases = ["log/meas_name_q"]
 at = { analysis = "tran", stepped = "no", outcome = "value", printed = "line" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: q is a reserved name." }
 [grid.printed-measurement.cell.items]
-q = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: q is a reserved name.", ltspice17 = "XVII reports q as a reserved name and takes the other measurements." } }
+q = { form = "max", name = "reserved", refused = { ltspice26 = "LTspice 26 refuses the deck: q is a reserved name."  } }
 after = "min"
 
 [[grid.printed-measurement.cell]]
@@ -3381,7 +3384,6 @@ vmid = { form = "find_at", refused = { ltspice26 = "LTspice 26 stops at a .meas 
 [[grid.printed-measurement.cell]]
 cases = ["deck/meas_subckt_node_x_saved"]
 at = { analysis = "tran", stepped = "no", outcome = "value", printed = "line" }
-on = { ltspice17 = { outcome = "failed", printed = "failed" } }
 [grid.printed-measurement.cell.items]
 vmid = "find_at"
 
@@ -4021,93 +4023,93 @@ param_v = "param"
 cases = ["log/meas_grid_op_step_max"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-max_v = { form = "max", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-max_f = { form = "max", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+max_v = { form = "max", outcome = "value"  }
+max_f = { form = "max", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_min"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-min_v = { form = "min", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-min_f = { form = "min", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+min_v = { form = "min", outcome = "value"  }
+min_f = { form = "min", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_pp"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-pp_v = { form = "pp", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-pp_f = { form = "pp", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+pp_v = { form = "pp", outcome = "value"  }
+pp_f = { form = "pp", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_avg"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-avg_v = { form = "avg", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-avg_f = { form = "avg", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+avg_v = { form = "avg", outcome = "value"  }
+avg_f = { form = "avg", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_rms"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-rms_v = { form = "rms", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-rms_f = { form = "rms", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+rms_v = { form = "rms", outcome = "value"  }
+rms_f = { form = "rms", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_integ"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-integ_v = { form = "integ", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-integ_f = { form = "integ", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+integ_v = { form = "integ", outcome = "value"  }
+integ_f = { form = "integ", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_find_at"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-find_at_v = { form = "find_at", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-find_at_f = { form = "find_at", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+find_at_v = { form = "find_at", outcome = "value"  }
+find_at_f = { form = "find_at", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_find_when"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-find_when_v = { form = "find_when", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-find_when_f = { form = "find_when", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+find_when_v = { form = "find_when", outcome = "value"  }
+find_when_f = { form = "find_when", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_when"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-when_v = { form = "when", outcome = "value", level = "number", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-when_f = { form = "when", outcome = "failed", printed = "failed", level = "number", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-param_f = { form = "param", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+when_v = { form = "when", outcome = "value", level = "number"  }
+when_f = { form = "when", outcome = "failed", printed = "failed", level = "number"  }
+param_f = { form = "param", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_deriv_at"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-deriv_at_v = { form = "deriv_at", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-deriv_at_f = { form = "deriv_at", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+deriv_at_v = { form = "deriv_at", outcome = "value"  }
+deriv_at_f = { form = "deriv_at", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_deriv_when"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-deriv_when_v = { form = "deriv_when", outcome = "value", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-deriv_when_f = { form = "deriv_when", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+deriv_when_v = { form = "deriv_when", outcome = "value"  }
+deriv_when_f = { form = "deriv_when", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_trig_targ"]
 at = { analysis = "op", stepped = "yes", printed = "line" }
 [grid.printed-measurement.cell.items]
-trig_targ_v = { form = "trig_targ", outcome = "value", printed = "line_bare", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-trig_targ_f = { form = "trig_targ", outcome = "failed", printed = "failed", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+trig_targ_v = { form = "trig_targ", outcome = "value", printed = "line_bare"  }
+trig_targ_f = { form = "trig_targ", outcome = "failed", printed = "failed"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_op_step_find"]
 at = { analysis = "op", stepped = "yes", printed = "line", outcome = "value" }
 [grid.printed-measurement.cell.items]
-find_v = { form = "find", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-param_v = { form = "param", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+find_v = { form = "find"  }
+param_v = { form = "param"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_tf_max"]
@@ -4360,8 +4362,8 @@ param_f = "param"
 cases = ["log/meas_grid_op_step_find_failed"]
 at = { analysis = "op", stepped = "yes", printed = "failed", outcome = "failed" }
 [grid.printed-measurement.cell.items]
-find_f = { form = "find", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
-param_f = { form = "param", refused = { ltspice17 = "XVII prints no measurement of a stepped .op (log/meas_step_op)." } }
+find_f = { form = "find"  }
+param_f = { form = "param"  }
 
 [[grid.printed-measurement.cell]]
 cases = ["log/meas_grid_tf_find_failed"]
@@ -4422,7 +4424,7 @@ cases = ["log/meas_grid_name_reserved_bare"]
 at = { analysis = "tran", stepped = "no", outcome = "value", name = "reserved" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name." }
 [grid.printed-measurement.cell.items]
-e = { form = "trig_targ", printed = "line_bare", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name (log/meas_name_e).", ltspice17 = "XVII reports e as a reserved name and takes the other measurements (log/meas_name_e)." } }
+e = { form = "trig_targ", printed = "line_bare", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name (log/meas_name_e)."  } }
 after = { form = "min", name = "plain", printed = "line" }
 
 [[grid.printed-measurement.cell]]
@@ -4430,7 +4432,7 @@ cases = ["log/meas_grid_name_reserved_failed"]
 at = { analysis = "tran", stepped = "no", outcome = "value", name = "reserved" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name." }
 [grid.printed-measurement.cell.items]
-e = { form = "when", outcome = "failed", printed = "failed", level = "number", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name (log/meas_name_e).", ltspice17 = "XVII reports e as a reserved name and takes the other measurements (log/meas_name_e)." } }
+e = { form = "when", outcome = "failed", printed = "failed", level = "number", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name (log/meas_name_e)."  } }
 after = { form = "min", name = "plain", printed = "line" }
 
 [[grid.printed-measurement.cell]]
@@ -4438,7 +4440,7 @@ cases = ["log/meas_grid_name_reserved_step"]
 at = { analysis = "tran", stepped = "yes", outcome = "value", name = "reserved" }
 refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name." }
 [grid.printed-measurement.cell.items]
-e = { form = "max", printed = "table", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name (log/meas_name_e).", ltspice17 = "XVII reports e as a reserved name and takes the other measurements (log/meas_name_e)." } }
+e = { form = "max", printed = "table", refused = { ltspice26 = "LTspice 26 refuses the deck: e is a reserved name (log/meas_name_e)."  } }
 after = { form = "min", name = "plain", printed = "table" }
 
 # The condition a log line states --------------------------------------------
@@ -4476,31 +4478,28 @@ groups = [
 # derives the names from the rules and holds this list to them). Only the rules
 # that claim an LTspice build: the ngspice rules have no recording.
 rule = { default = "", values = [
-    "unknown_model_parameter.lt26", "unknown_model_parameter.xvii",
-    "unknown_instance_parameter.lt26", "unknown_instance_parameter.xvii",
-    "unknown_directive.xvii",
-    "missing_include.lt26", "missing_include.xvii",
-    "missing_model.lt26", "missing_model.xvii.1", "missing_model.xvii.2",
-    "undefined_parameter.lt26", "undefined_parameter.xvii",
-    "measurement_error.lt26", "measurement_error.xvii",
-    "measurement_failed.lt",
-    "floating_node.lt",
-    "singular_matrix.lt",
-    "operating_point_fallback.lt26", "operating_point_fallback.xvii",
-    "convergence_failed.lt",
-    "device_size_warning.lt",
-    "shorted_element.xvii",
-    "dangling_node.xvii",
-    "simulator_note.lt",
-    "deck_error.lt26.1", "deck_error.lt26.2", "deck_error.xvii.1", "deck_error.xvii.2",
-    "simulator_error.lt-ng", "simulator_warning.lt-ng",
-    "routine.lt26.1", "routine.lt26.2", "routine.lt-ng.1", "routine.lt26.3", "routine.xvii.1",
-    "routine.lt26.4", "routine.xvii.2", "routine.lt26.5", "routine.lt26.6", "routine.lt26.7",
-    "routine.lt.1", "routine.lt.2", "routine.lt.3", "routine.lt.4", "routine.lt26.8",
-    "routine.xvii.3", "routine.xvii.4", "routine.lt.5", "routine.xvii.5", "routine.xvii.6",
-    "routine.lt.6", "routine.lt.7", "routine.lt.8", "routine.lt.9", "routine.lt.10",
-    "routine.lt.11", "routine.lt.12", "routine.lt.13", "routine.lt.14", "routine.lt.15",
-    "routine.lt.16", "routine.lt.17", "routine.lt26.9", "routine.lt26.10", "routine.lt-ng.2",
+    "unknown_model_parameter.lt26",
+    "unknown_instance_parameter.lt26",
+    "missing_include.lt26",
+    "missing_model.lt26",
+    "undefined_parameter.lt26",
+    "measurement_error.lt26",
+    "measurement_failed.lt26",
+    "floating_node.lt26",
+    "singular_matrix.lt26",
+    "operating_point_fallback.lt26",
+    "convergence_failed.lt26",
+    "device_size_warning.lt26",
+    "simulator_note.lt26",
+    "deck_error.lt26.1", "deck_error.lt26.2",
+    "simulator_warning.lt-ng",
+    "routine.lt26.1", "routine.lt26.2", "routine.lt-ng.1", "routine.lt26.3",
+    "routine.lt26.4", "routine.lt26.5", "routine.lt26.6", "routine.lt26.7",
+    "routine.lt26.8", "routine.lt26.9", "routine.lt26.10", "routine.lt26.11", "routine.lt26.12",
+    "routine.lt26.13",
+    "routine.lt26.14", "routine.lt26.15", "routine.lt26.16", "routine.lt26.17", "routine.lt26.18",
+    "routine.lt26.19", "routine.lt26.20", "routine.lt26.21", "routine.lt26.22", "routine.lt26.23",
+    "routine.lt26.24", "routine.lt26.25", "routine.lt26.26", "routine.lt26.27", "routine.lt-ng.2",
 ] }
 # What the deck does to make a log state a condition, by the code the server
 # gives that condition; a generic code (simulator_error, simulator_warning) is
@@ -4515,36 +4514,12 @@ form = { default = "", values = [
 # Where in a run the deck meets it: reading the deck, solving the operating
 # point, at the first point of the analysis, part way through it, evaluating a
 # .meas over the results, or in the steps of a stepped run. A rule follows the
-# lines after its head (_source_and_caret), XVII writes a collapse part way on
-# the line of its progress (log_lines), the bias-point search's rungs are read
+# lines after its head (_source_and_caret), the bias-point search's rungs are read
 # as one solve (classify_line's _op_block_recovered), and LTspice 26 writes a
 # deck's condition once a step (log/unknown_model_param).
 phase = { default = "", values = ["deck", "operating_point", "sweep_start", "mid_run", "measurement", "stepped"] }
 
 # Each rule claims the builds whose recordings its wording comes from.
-[[grid.log-condition.exclude]]
-at = { rule = [
-    "unknown_model_parameter.lt26", "unknown_instance_parameter.lt26", "missing_include.lt26",
-    "missing_model.lt26", "undefined_parameter.lt26", "measurement_error.lt26",
-    "operating_point_fallback.lt26", "deck_error.lt26.1", "deck_error.lt26.2",
-    "routine.lt26.1", "routine.lt26.2", "routine.lt26.3", "routine.lt26.4", "routine.lt26.5",
-    "routine.lt26.6", "routine.lt26.7", "routine.lt26.8", "routine.lt26.9", "routine.lt26.10",
-] }
-builds = ["ltspice17"]
-reason = "The rule claims LTspice 26 only."
-
-[[grid.log-condition.exclude]]
-at = { rule = [
-    "unknown_model_parameter.xvii", "unknown_instance_parameter.xvii", "unknown_directive.xvii",
-    "missing_include.xvii", "missing_model.xvii.1", "missing_model.xvii.2",
-    "undefined_parameter.xvii", "measurement_error.xvii", "operating_point_fallback.xvii",
-    "shorted_element.xvii", "dangling_node.xvii", "deck_error.xvii.1", "deck_error.xvii.2",
-    "routine.xvii.1", "routine.xvii.2", "routine.xvii.3", "routine.xvii.4", "routine.xvii.5",
-    "routine.xvii.6",
-] }
-builds = ["ltspice26"]
-reason = "The rule claims LTspice XVII only."
-
 [[grid.log-condition.exclude]]
 at = { form = [
     "unknown_model_parameter", "unknown_instance_parameter", "unknown_directive",
@@ -4571,210 +4546,210 @@ reason = "A solve is met after the deck is read and before the measurements are 
 [[grid.log-condition.cell]]
 cases = ["log/unknown_model_param"]
 [grid.log-condition.cell.items]
-bogus = { form = "unknown_model_parameter", phase = "stepped", states = "unknown_model_parameter", text = { ltspice26 = "Ignoring unknown model parameter.", ltspice17 = "Error on line 5 : .model dx" }, on = { ltspice26 = { rule = "unknown_model_parameter.lt26" }, ltspice17 = { rule = "unknown_model_parameter.xvii" } } }
-banner = { states = "none", text = { ltspice26 = "LTspice 26.1.1 for Windows" }, refused = { ltspice17 = "XVII opens its log with the circuit's title." }, on = { ltspice26 = { rule = "routine.lt26.1" } } }
-start_time = { states = "none", text = { ltspice26 = "Start Time: " }, refused = { ltspice17 = "XVII writes no start time." }, on = { ltspice26 = { rule = "routine.lt26.2" } } }
-circuit = { states = "none", text = { ltspice26 = "Circuit: ", ltspice17 = "Circuit: " }, on = { ltspice26 = { rule = "routine.lt-ng.1" }, ltspice17 = { rule = "routine.lt-ng.1" } } }
-files_loaded = { states = "none", text = { ltspice26 = "Files loaded:" }, refused = { ltspice17 = "XVII lists no files." }, on = { ltspice26 = { rule = "routine.lt26.3" } } }
-date = { states = "none", text = { ltspice17 = "Date: " }, refused = { ltspice26 = "LTspice 26 writes its start time instead." }, on = { ltspice17 = { rule = "routine.xvii.1" } } }
-op_found = { states = "none", text = { ltspice26 = "Direct Newton iteration succeeded in finding operating point.", ltspice17 = "Direct Newton iteration for .op point succeeded." }, on = { ltspice26 = { rule = "routine.lt26.4" }, ltspice17 = { rule = "routine.xvii.2" } } }
-threads = { states = "none", text = { ltspice26 = "Maximum thread count: " }, refused = { ltspice17 = "XVII writes no thread count." }, on = { ltspice26 = { rule = "routine.lt26.6" } } }
-tnom = { states = "none", text = { ltspice26 = "tnom = 27", ltspice17 = "tnom = 27" }, on = { ltspice26 = { rule = "routine.lt.1" }, ltspice17 = { rule = "routine.lt.1" } } }
-method = { states = "none", text = { ltspice26 = "method = trap", ltspice17 = "method = trap" }, on = { ltspice26 = { rule = "routine.lt.2" }, ltspice17 = { rule = "routine.lt.2" } } }
-solver = { states = "none", text = { ltspice26 = "solver = Normal", ltspice17 = "solver = Normal" }, on = { ltspice26 = { rule = "routine.lt.3" }, ltspice17 = { rule = "routine.lt.3" } } }
-elapsed = { states = "none", text = { ltspice26 = "Total elapsed time: ", ltspice17 = "Total elapsed time: " }, on = { ltspice26 = { rule = "routine.lt.4" }, ltspice17 = { rule = "routine.lt.4" } } }
-iterations = { states = "none", text = { ltspice26 = "Total iterations: ", ltspice17 = "totiter = " }, on = { ltspice26 = { rule = "routine.lt26.8" }, ltspice17 = { rule = "routine.xvii.3" } } }
-matrix_compiler = { states = "none", text = { ltspice17 = "Matrix Compiler1: " }, refused = { ltspice26 = "LTspice 26 writes no matrix compiler line." }, on = { ltspice17 = { rule = "routine.xvii.4" } } }
-device_op = { states = "none", text = { ltspice17 = "Semiconductor Device Operating Points:" }, refused = { ltspice26 = "LTspice 26 prints no device operating points of a stepped .op here (log/device_op prints them)." }, on = { ltspice17 = { rule = "routine.lt.9" } } }
-device_kind = { states = "none", text = { ltspice17 = "--- Diodes ---" }, refused = { ltspice26 = "As device_op." }, on = { ltspice17 = { rule = "routine.lt.10" } } }
-device_name = { states = "none", text = { ltspice17 = "Name:      d1" }, refused = { ltspice26 = "As device_op." }, on = { ltspice17 = { rule = "routine.lt.11" } } }
-device_value = { states = "none", text = { ltspice17 = "Id:      3.71e-04" }, refused = { ltspice26 = "As device_op." }, on = { ltspice17 = { rule = "routine.lt.12" } } }
+bogus = { form = "unknown_model_parameter", phase = "stepped", states = "unknown_model_parameter", text = { ltspice26 = "Ignoring unknown model parameter."  }, on = { ltspice26 = { rule = "unknown_model_parameter.lt26" }  } }
+banner = { states = "none", text = { ltspice26 = "LTspice 26.1.1 for Windows" },  on = { ltspice26 = { rule = "routine.lt26.1" } } }
+start_time = { states = "none", text = { ltspice26 = "Start Time: " },  on = { ltspice26 = { rule = "routine.lt26.2" } } }
+circuit = { states = "none", text = { ltspice26 = "Circuit: "  }, on = { ltspice26 = { rule = "routine.lt-ng.1" }  } }
+files_loaded = { states = "none", text = { ltspice26 = "Files loaded:" },  on = { ltspice26 = { rule = "routine.lt26.3" } } }
+date = { states = "none",  refused = { ltspice26 = "LTspice 26 writes its start time instead." }  }
+op_found = { states = "none", text = { ltspice26 = "Direct Newton iteration succeeded in finding operating point."  }, on = { ltspice26 = { rule = "routine.lt26.4" }  } }
+threads = { states = "none", text = { ltspice26 = "Maximum thread count: " },  on = { ltspice26 = { rule = "routine.lt26.6" } } }
+tnom = { states = "none", text = { ltspice26 = "tnom = 27"  }, on = { ltspice26 = { rule = "routine.lt26.8" }  } }
+method = { states = "none", text = { ltspice26 = "method = trap"  }, on = { ltspice26 = { rule = "routine.lt26.9" }  } }
+solver = { states = "none", text = { ltspice26 = "solver = Normal"  }, on = { ltspice26 = { rule = "routine.lt26.10" }  } }
+elapsed = { states = "none", text = { ltspice26 = "Total elapsed time: "  }, on = { ltspice26 = { rule = "routine.lt26.11" }  } }
+iterations = { states = "none", text = { ltspice26 = "Total iterations: "  }, on = { ltspice26 = { rule = "routine.lt26.12" }  } }
+matrix_compiler = { states = "none",  refused = { ltspice26 = "LTspice 26 writes no matrix compiler line." }  }
+device_op = { states = "none",  refused = { ltspice26 = "LTspice 26 prints no device operating points of a stepped .op here (log/device_op prints them)." }  }
+device_kind = { states = "none",  refused = { ltspice26 = "As device_op." }  }
+device_name = { states = "none",  refused = { ltspice26 = "As device_op." }  }
+device_value = { states = "none",  refused = { ltspice26 = "As device_op." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/device_op"]
 [grid.log-condition.cell.items]
-device_op = { states = "none", text = { ltspice26 = "Semiconductor Device Operating Points:" }, refused = { ltspice17 = "XVII refuses the deck's .options logopinfo." }, on = { ltspice26 = { rule = "routine.lt.9" } } }
-device_kind = { states = "none", text = { ltspice26 = "--- MOSFET Transistors ---" }, refused = { ltspice17 = "As device_op." }, on = { ltspice26 = { rule = "routine.lt.10" } } }
-device_name = { states = "none", text = { ltspice26 = "Name:" }, refused = { ltspice17 = "As device_op." }, on = { ltspice26 = { rule = "routine.lt.11" } } }
-device_value = { states = "none", text = { ltspice26 = "Id:" }, refused = { ltspice17 = "As device_op." }, on = { ltspice26 = { rule = "routine.lt.12" } } }
-short_channel = { form = "device_size_warning", phase = "deck", states = "device_size_warning", text = { ltspice26 = 'Instance "M1": Length shorter than recommended' }, refused = { ltspice17 = "XVII refuses the deck's .options logopinfo before it checks the device." }, on = { ltspice26 = { rule = "device_size_warning.lt" } } }
-logopinfo = { states = "simulator_error", text = { ltspice17 = 'unrecognized option: "logopinfo"' }, refused = { ltspice26 = "LTspice 26 takes the option." }, on = { ltspice17 = { rule = "simulator_error.lt-ng" } } }
+device_op = { states = "none", text = { ltspice26 = "Semiconductor Device Operating Points:" },  on = { ltspice26 = { rule = "routine.lt26.17" } } }
+device_kind = { states = "none", text = { ltspice26 = "--- MOSFET Transistors ---" },  on = { ltspice26 = { rule = "routine.lt26.18" } } }
+device_name = { states = "none", text = { ltspice26 = "Name:" },  on = { ltspice26 = { rule = "routine.lt26.19" } } }
+device_value = { states = "none", text = { ltspice26 = "Id:" },  on = { ltspice26 = { rule = "routine.lt26.20" } } }
+short_channel = { form = "device_size_warning", phase = "deck", states = "device_size_warning", text = { ltspice26 = 'Instance "M1": Length shorter than recommended' },  on = { ltspice26 = { rule = "device_size_warning.lt26" } } }
+logopinfo = { states = "simulator_error",  refused = { ltspice26 = "LTspice 26 takes the option." }  }
 
 [[grid.log-condition.cell]]
 cases = ["deck/directive_opt"]
 [grid.log-condition.cell.items]
-options = { states = "none", text = { ltspice26 = "Options:" }, refused = { ltspice17 = "XVII does not list the deck's options." }, on = { ltspice26 = { rule = "routine.lt26.5" } } }
+options = { states = "none", text = { ltspice26 = "Options:" },  on = { ltspice26 = { rule = "routine.lt26.5" } } }
 
 [[grid.log-condition.cell]]
 cases = ["raw/tran_as_text"]
 [grid.log-condition.cell.items]
-setting = { states = "none", text = { ltspice26 = "AsciiRawFile = true" }, refused = { ltspice17 = "XVII does not list its settings." }, on = { ltspice26 = { rule = "routine.lt26.7" } } }
+setting = { states = "none", text = { ltspice26 = "AsciiRawFile = true" },  on = { ltspice26 = { rule = "routine.lt26.7" } } }
 
 [[grid.log-condition.cell]]
 cases = ["log/meas_step"]
 [grid.log-condition.cell.items]
-step_line = { states = "none", text = { ltspice26 = ".step r=1000", ltspice17 = ".step r=1000" }, on = { ltspice26 = { rule = "routine.lt.6" }, ltspice17 = { rule = "routine.lt.6" } } }
-table_heading = { states = "none", text = { ltspice26 = "Measurement: s_max", ltspice17 = "Measurement: s_max" }, on = { ltspice26 = { rule = "routine.lt.7" }, ltspice17 = { rule = "routine.lt.7" } } }
-table_columns = { states = "none", text = { ltspice26 = "step\tMAX(V(out))", ltspice17 = "step\tMAX(v(out))" }, on = { ltspice26 = { rule = "routine.lt.8" }, ltspice17 = { rule = "routine.lt.8" } } }
-table_row = { states = "none", text = { ltspice26 = "1\t0.999955832958", ltspice17 = "1\t0.999956" }, on = { ltspice26 = { rule = "routine.lt-ng.2" }, ltspice17 = { rule = "routine.lt-ng.2" } } }
+step_line = { states = "none", text = { ltspice26 = ".step r=1000"  }, on = { ltspice26 = { rule = "routine.lt26.14" }  } }
+table_heading = { states = "none", text = { ltspice26 = "Measurement: s_max"  }, on = { ltspice26 = { rule = "routine.lt26.15" }  } }
+table_columns = { states = "none", text = { ltspice26 = "step\tMAX(V(out))"  }, on = { ltspice26 = { rule = "routine.lt26.16" }  } }
+table_row = { states = "none", text = { ltspice26 = "1\t0.999955832958"  }, on = { ltspice26 = { rule = "routine.lt-ng.2" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/fourier"]
 [grid.log-condition.cell.items]
-fourier = { states = "none", text = { ltspice26 = "Fourier components of V(out)", ltspice17 = "Fourier components of V(out)" }, on = { ltspice26 = { rule = "routine.lt.13" }, ltspice17 = { rule = "routine.lt.13" } } }
-periods = { states = "none", text = { ltspice26 = "N-Period=1", ltspice17 = "N-Period=1" }, on = { ltspice26 = { rule = "routine.lt.14" }, ltspice17 = { rule = "routine.lt.14" } } }
-harmonic = { states = "none", text = { ltspice26 = "Harmonic\tFrequency", ltspice17 = "Harmonic\tFrequency" }, on = { ltspice26 = { rule = "routine.lt.15" }, ltspice17 = { rule = "routine.lt.15" } } }
-number = { states = "none", text = { ltspice26 = "Number \t", ltspice17 = "Number \t" }, on = { ltspice26 = { rule = "routine.lt.16" }, ltspice17 = { rule = "routine.lt.16" } } }
-distortion = { states = "none", text = { ltspice26 = "Harmonic Distortion:", ltspice17 = "Harmonic Distortion:" }, on = { ltspice26 = { rule = "routine.lt.17" }, ltspice17 = { rule = "routine.lt.17" } } }
+fourier = { states = "none", text = { ltspice26 = "Fourier components of V(out)"  }, on = { ltspice26 = { rule = "routine.lt26.21" }  } }
+periods = { states = "none", text = { ltspice26 = "N-Period=1"  }, on = { ltspice26 = { rule = "routine.lt26.22" }  } }
+harmonic = { states = "none", text = { ltspice26 = "Harmonic\tFrequency"  }, on = { ltspice26 = { rule = "routine.lt26.23" }  } }
+number = { states = "none", text = { ltspice26 = "Number \t"  }, on = { ltspice26 = { rule = "routine.lt26.24" }  } }
+distortion = { states = "none", text = { ltspice26 = "Harmonic Distortion:"  }, on = { ltspice26 = { rule = "routine.lt26.25" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["raw/fra_step"]
 [grid.log-condition.cell.items]
-fra = { states = "none", text = { ltspice26 = "FRA @1 - Simultaneous frequencies" }, refused = { ltspice17 = "XVII has no .fra: the case is recorded on LTspice 26 only." }, on = { ltspice26 = { rule = "routine.lt26.9" } } }
+fra = { states = "none", text = { ltspice26 = "FRA @1 - Simultaneous frequencies" },  on = { ltspice26 = { rule = "routine.lt26.26" } } }
 
 [[grid.log-condition.cell]]
 cases = ["raw/fra"]
 [grid.log-condition.cell.items]
-fra_instance = { states = "none", text = { ltspice26 = "FRA Instance @" }, refused = { ltspice17 = "XVII refuses the @ element." }, on = { ltspice26 = { rule = "routine.lt26.10" } } }
-fra_element = { states = "simulator_error", text = { ltspice17 = 'Unknown SPICE device type "@"' }, refused = { ltspice26 = "LTspice 26 runs the @ element." }, on = { ltspice17 = { rule = "simulator_error.lt-ng" } } }
+fra_instance = { states = "none", text = { ltspice26 = "FRA Instance @" },  on = { ltspice26 = { rule = "routine.lt26.27" } } }
+fra_element = { states = "simulator_error",  refused = { ltspice26 = "LTspice 26 runs the @ element." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_unknown_directive"]
 [grid.log-condition.cell.items]
-frobnicate = { form = "unknown_directive", phase = "deck", text = { ltspice26 = "Expected device instantiation or directive here", ltspice17 = "Error on line 4 : .frobnicate" }, states = { ltspice26 = "deck_error", ltspice17 = "unknown_directive" }, on = { ltspice26 = { rule = "deck_error.lt26.1" }, ltspice17 = { rule = "unknown_directive.xvii" } } }
+frobnicate = { form = "unknown_directive", phase = "deck", text = { ltspice26 = "Expected device instantiation or directive here"  }, states = { ltspice26 = "deck_error"  }, on = { ltspice26 = { rule = "deck_error.lt26.1" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_bad_card"]
 [grid.log-condition.cell.items]
-too_few_fields = { form = "deck_error", phase = "deck", text = { ltspice26 = "Expected node name here.", ltspice17 = "R2: Missing node(s)." }, states = { ltspice26 = "deck_error", ltspice17 = "simulator_error" }, on = { ltspice26 = { rule = "deck_error.lt26.1" }, ltspice17 = { rule = "simulator_error.lt-ng" } } }
+too_few_fields = { form = "deck_error", phase = "deck", text = { ltspice26 = "Expected node name here."  }, states = { ltspice26 = "deck_error"  }, on = { ltspice26 = { rule = "deck_error.lt26.1" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_duplicate_name"]
 [grid.log-condition.cell.items]
-two_r1 = { form = "deck_error", phase = "deck", text = { ltspice26 = "Instance with that name already defined.", ltspice17 = 'Multiple instances of "R1"' }, states = { ltspice26 = "deck_error", ltspice17 = "simulator_error" }, on = { ltspice26 = { rule = "deck_error.lt26.1" }, ltspice17 = { rule = "simulator_error.lt-ng" } } }
+two_r1 = { form = "deck_error", phase = "deck", text = { ltspice26 = "Instance with that name already defined."  }, states = { ltspice26 = "deck_error"  }, on = { ltspice26 = { rule = "deck_error.lt26.1" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_zero_resistance"]
 [grid.log-condition.cell.items]
-zero_ohms = { form = "deck_error", phase = "deck", text = { ltspice26 = "R1: Resistance must not be zero.", ltspice17 = "Fatal Error: R1: Resistance must not be zero." }, states = { ltspice26 = "deck_error", ltspice17 = "simulator_error" }, on = { ltspice26 = { rule = "deck_error.lt26.2" }, ltspice17 = { rule = "simulator_error.lt-ng" } } }
+zero_ohms = { form = "deck_error", phase = "deck", text = { ltspice26 = "R1: Resistance must not be zero."  }, states = { ltspice26 = "deck_error"  }, on = { ltspice26 = { rule = "deck_error.lt26.2" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_no_analysis"]
 [grid.log-condition.cell.items]
-no_analysis = { form = "deck_error", phase = "deck", text = { ltspice26 = "No analysis specified.", ltspice17 = "No analysis request found." }, states = { ltspice26 = "deck_error", ltspice17 = "simulator_error" }, on = { ltspice26 = { rule = "deck_error.lt26.2" }, ltspice17 = { rule = "simulator_error.lt-ng" } } }
+no_analysis = { form = "deck_error", phase = "deck", text = { ltspice26 = "No analysis specified."  }, states = { ltspice26 = "deck_error"  }, on = { ltspice26 = { rule = "deck_error.lt26.2" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["raw/save_subckt_names"]
 [grid.log-condition.cell.items]
-save = { form = "deck_error", phase = "deck", states = "deck_error", text = { ltspice17 = "Invalid .save command." }, refused = { ltspice26 = "LTspice 26 takes the .save of a node named through its instances." }, on = { ltspice17 = { rule = "deck_error.xvii.2" } } }
+save = { form = "deck_error", phase = "deck", states = "deck_error",  refused = { ltspice26 = "LTspice 26 takes the .save of a node named through its instances." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_missing_include"]
 [grid.log-condition.cell.items]
-include = { form = "missing_include", phase = "deck", states = "missing_include", text = { ltspice26 = "File not found.", ltspice17 = "Could not open include file" }, on = { ltspice26 = { rule = "missing_include.lt26" }, ltspice17 = { rule = "missing_include.xvii" } } }
+include = { form = "missing_include", phase = "deck", states = "missing_include", text = { ltspice26 = "File not found."  }, on = { ltspice26 = { rule = "missing_include.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_missing_lib"]
 [grid.log-condition.cell.items]
-lib = { form = "missing_include", phase = "deck", states = "missing_include", text = { ltspice26 = "File not found.", ltspice17 = "Could not open library file" }, on = { ltspice26 = { rule = "missing_include.lt26" }, ltspice17 = { rule = "missing_include.xvii" } } }
+lib = { form = "missing_include", phase = "deck", states = "missing_include", text = { ltspice26 = "File not found."  }, on = { ltspice26 = { rule = "missing_include.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_unknown_model", "deck/undefined_model_z", "deck/undefined_model_o", "deck/undefined_model_u"]
 [grid.log-condition.cell.items]
-model = { form = "missing_model", phase = "deck", states = "missing_model", text = { ltspice26 = "Undefined model", ltspice17 = "Unable to find definition of model" }, on = { ltspice26 = { rule = "missing_model.lt26" }, ltspice17 = { rule = "missing_model.xvii.1" } } }
+model = { form = "missing_model", phase = "deck", states = "missing_model", text = { ltspice26 = "Undefined model"  }, on = { ltspice26 = { rule = "missing_model.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_unknown_subckt"]
 [grid.log-condition.cell.items]
-subcircuit = { form = "missing_model", phase = "deck", states = "missing_model", text = { ltspice26 = "This sub-circuit name is not defined.", ltspice17 = "Unknown subcircuit called in:" }, on = { ltspice26 = { rule = "missing_model.lt26" }, ltspice17 = { rule = "missing_model.xvii.2" } } }
+subcircuit = { form = "missing_model", phase = "deck", states = "missing_model", text = { ltspice26 = "This sub-circuit name is not defined."  }, on = { ltspice26 = { rule = "missing_model.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_unknown_param"]
 [grid.log-condition.cell.items]
-parameter = { form = "undefined_parameter", phase = "deck", states = "undefined_parameter", text = { ltspice26 = "No such parameter defined.", ltspice17 = "Questionable use of curly braces" }, on = { ltspice26 = { rule = "undefined_parameter.lt26" }, ltspice17 = { rule = "undefined_parameter.xvii" } } }
-value_as_model = { states = "missing_model", text = { ltspice17 = 'Unable to find definition of model "undefined_r"' }, refused = { ltspice26 = "LTspice 26 writes the undefined parameter alone." }, on = { ltspice17 = { rule = "missing_model.xvii.1" } } }
+parameter = { form = "undefined_parameter", phase = "deck", states = "undefined_parameter", text = { ltspice26 = "No such parameter defined."  }, on = { ltspice26 = { rule = "undefined_parameter.lt26" }  } }
+value_as_model = { states = "missing_model",  refused = { ltspice26 = "LTspice 26 writes the undefined parameter alone." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/warn_curly"]
 [grid.log-condition.cell.items]
-braces = { form = "undefined_parameter", phase = "deck", states = "undefined_parameter", text = { ltspice17 = "Questionable use of curly braces" }, refused = { ltspice26 = "LTspice 26 evaluates a voltage in braces and says nothing." }, on = { ltspice17 = { rule = "undefined_parameter.xvii" } } }
+braces = { form = "undefined_parameter", phase = "deck", states = "undefined_parameter",  refused = { ltspice26 = "LTspice 26 evaluates a voltage in braces and says nothing." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_floating_node"]
 [grid.log-condition.cell.items]
-floating = { form = "floating_node", phase = "deck", states = "floating_node", text = { ltspice26 = "is floating and connected to current source I1", ltspice17 = "is floating and connected to current source I1" }, on = { ltspice26 = { rule = "floating_node.lt" }, ltspice17 = { rule = "floating_node.lt" } } }
+floating = { form = "floating_node", phase = "deck", states = "floating_node", text = { ltspice26 = "is floating and connected to current source I1"  }, on = { ltspice26 = { rule = "floating_node.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_source_loop", "log/err_inductor_loop"]
 [grid.log-condition.cell.items]
-paralleled = { form = "singular_matrix", phase = "deck", states = "singular_matrix", text = { ltspice26 = "are paralleled making an over-defined circuit matrix", ltspice17 = "are paralleled making an over-defined circuit matrix" }, on = { ltspice26 = { rule = "singular_matrix.lt" }, ltspice17 = { rule = "singular_matrix.lt" } } }
+paralleled = { form = "singular_matrix", phase = "deck", states = "singular_matrix", text = { ltspice26 = "are paralleled making an over-defined circuit matrix"  }, on = { ltspice26 = { rule = "singular_matrix.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/op_stepping"]
 [grid.log-condition.cell.items]
-floating = { form = "floating_node", phase = "deck", states = "floating_node", text = { ltspice26 = "is floating and connected to current source B1", ltspice17 = "is floating and connected to current source B1" }, on = { ltspice26 = { rule = "floating_node.lt" }, ltspice17 = { rule = "floating_node.lt" } } }
-newton = { form = "operating_point_fallback", phase = "operating_point", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point.", ltspice17 = "Direct Newton iteration failed to find .op point." }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }, ltspice17 = { rule = "operating_point_fallback.xvii" } } }
-gmin_increase = { states = "none", text = { ltspice17 = "Increasing initial diagonal Gmin" }, refused = { ltspice26 = "LTspice 26 writes no Gmin progress." }, on = { ltspice17 = { rule = "routine.xvii.6" } } }
+floating = { form = "floating_node", phase = "deck", states = "floating_node", text = { ltspice26 = "is floating and connected to current source B1"  }, on = { ltspice26 = { rule = "floating_node.lt26" }  } }
+newton = { form = "operating_point_fallback", phase = "operating_point", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point."  }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }  } }
+gmin_increase = { states = "none",  refused = { ltspice26 = "LTspice 26 writes no Gmin progress." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/err_timestep"]
 [grid.log-condition.cell.items]
-newton = { form = "operating_point_fallback", phase = "operating_point", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point.", ltspice17 = "Direct Newton iteration failed to find .op point." }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }, ltspice17 = { rule = "operating_point_fallback.xvii" } } }
-op_skipped = { form = "convergence_failed", phase = "operating_point", states = "convergence_failed", text = { ltspice26 = "Trouble finding operating point", ltspice17 = "Trouble finding operating point" }, on = { ltspice26 = { rule = "convergence_failed.lt" }, ltspice17 = { rule = "convergence_failed.lt" } } }
-initial_timepoint = { form = "convergence_failed", phase = "sweep_start", states = "convergence_failed", text = { ltspice26 = "Time step too small; initial timepoint", ltspice17 = "Time step too small; initial timepoint" }, on = { ltspice26 = { rule = "convergence_failed.lt" }, ltspice17 = { rule = "convergence_failed.lt" } } }
-iteration_limit = { form = "convergence_failed", phase = "sweep_start", states = "convergence_failed", text = { ltspice26 = "Simulation Failed: Iteration limit reached" }, refused = { ltspice17 = "XVII stops at the collapse." }, on = { ltspice26 = { rule = "convergence_failed.lt" } } }
-tseed = { states = "none", text = { ltspice26 = "Changing Tseed to", ltspice17 = "Changing Tseed to" }, on = { ltspice26 = { rule = "routine.lt.5" }, ltspice17 = { rule = "routine.lt.5" } } }
-gmin = { states = "none", text = { ltspice17 = "Gmin = 10" }, refused = { ltspice26 = "LTspice 26 writes no Gmin progress." }, on = { ltspice17 = { rule = "routine.xvii.6" } } }
+newton = { form = "operating_point_fallback", phase = "operating_point", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point."  }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }  } }
+op_skipped = { form = "convergence_failed", phase = "operating_point", states = "convergence_failed", text = { ltspice26 = "Trouble finding operating point"  }, on = { ltspice26 = { rule = "convergence_failed.lt26" }  } }
+initial_timepoint = { form = "convergence_failed", phase = "sweep_start", states = "convergence_failed", text = { ltspice26 = "Time step too small; initial timepoint"  }, on = { ltspice26 = { rule = "convergence_failed.lt26" }  } }
+iteration_limit = { form = "convergence_failed", phase = "sweep_start", states = "convergence_failed", text = { ltspice26 = "Simulation Failed: Iteration limit reached" },  on = { ltspice26 = { rule = "convergence_failed.lt26" } } }
+tseed = { states = "none", text = { ltspice26 = "Changing Tseed to"  }, on = { ltspice26 = { rule = "routine.lt26.13" }  } }
+gmin = { states = "none",  refused = { ltspice26 = "LTspice 26 writes no Gmin progress." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/timestep_collapse_mid"]
 [grid.log-condition.cell.items]
-collapse = { form = "convergence_failed", phase = "mid_run", states = "convergence_failed", text = { ltspice26 = "Convergence Failure:  Time step too small; time = 5e-06", ltspice17 = "Fatal Error: Analysis:  Time step too small; time = 5e-006" }, on = { ltspice26 = { rule = "convergence_failed.lt" }, ltspice17 = { rule = "convergence_failed.lt" } } }
-iteration_limit = { form = "convergence_failed", phase = "mid_run", states = "convergence_failed", text = { ltspice26 = "Simulation Failed: Iteration limit reached" }, refused = { ltspice17 = "XVII stops at the collapse." }, on = { ltspice26 = { rule = "convergence_failed.lt" } } }
-tolerance_relaxed = { states = "simulator_warning", text = { ltspice26 = "Simulation tolerance relaxed" }, refused = { ltspice17 = "XVII writes no such line." }, on = { ltspice26 = { rule = "simulator_warning.lt-ng" } } }
-progress = { states = "none", text = { ltspice17 = "Heightened Def Con from 5e-006" }, refused = { ltspice26 = "LTspice 26 writes no such progress." }, on = { ltspice17 = { rule = "routine.xvii.5" } } }
+collapse = { form = "convergence_failed", phase = "mid_run", states = "convergence_failed", text = { ltspice26 = "Convergence Failure:  Time step too small; time = 5e-06"  }, on = { ltspice26 = { rule = "convergence_failed.lt26" }  } }
+iteration_limit = { form = "convergence_failed", phase = "mid_run", states = "convergence_failed", text = { ltspice26 = "Simulation Failed: Iteration limit reached" },  on = { ltspice26 = { rule = "convergence_failed.lt26" } } }
+tolerance_relaxed = { states = "simulator_warning", text = { ltspice26 = "Simulation tolerance relaxed" },  on = { ltspice26 = { rule = "simulator_warning.lt-ng" } } }
+progress = { states = "none",  refused = { ltspice26 = "LTspice 26 writes no such progress." }  }
 
 [[grid.log-condition.cell]]
 cases = ["log/meas_failed"]
 [grid.log-condition.cell.items]
-never = { form = "measurement_failed", phase = "measurement", states = "measurement_failed", text = { ltspice26 = 'Measurement "never" FAIL', ltspice17 = 'Measurement "never" FAIL' }, on = { ltspice26 = { rule = "measurement_failed.lt" }, ltspice17 = { rule = "measurement_failed.lt" } } }
-depends = { form = "measurement_failed", phase = "measurement", states = "measurement_failed", text = { ltspice26 = 'Measurement "depends" FAIL', ltspice17 = 'Measurement "depends" FAIL' }, on = { ltspice26 = { rule = "measurement_failed.lt" }, ltspice17 = { rule = "measurement_failed.lt" } } }
+never = { form = "measurement_failed", phase = "measurement", states = "measurement_failed", text = { ltspice26 = 'Measurement "never" FAIL'  }, on = { ltspice26 = { rule = "measurement_failed.lt26" }  } }
+depends = { form = "measurement_failed", phase = "measurement", states = "measurement_failed", text = { ltspice26 = 'Measurement "depends" FAIL'  }, on = { ltspice26 = { rule = "measurement_failed.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/meas_bad_syntax"]
 [grid.log-condition.cell.items]
-broken = { form = "measurement_error", phase = "deck", states = "measurement_error", text = { ltspice26 = 'Expected ")" here.', ltspice17 = ".meas tran broken" }, on = { ltspice26 = { rule = "measurement_error.lt26" }, ltspice17 = { rule = "measurement_error.xvii" } } }
+broken = { form = "measurement_error", phase = "deck", states = "measurement_error", text = { ltspice26 = 'Expected ")" here.'  }, on = { ltspice26 = { rule = "measurement_error.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["deck/save_omits_meas"]
 [grid.log-condition.cell.items]
-unsaved = { form = "measurement_error", phase = "measurement", text = { ltspice26 = "Voltage not found.", ltspice17 = 'Measurement "vfinal" FAIL' }, states = { ltspice26 = "measurement_error", ltspice17 = "measurement_failed" }, on = { ltspice26 = { rule = "measurement_error.lt26" }, ltspice17 = { rule = "measurement_failed.lt" } } }
+unsaved = { form = "measurement_error", phase = "measurement", text = { ltspice26 = "Voltage not found."  }, states = { ltspice26 = "measurement_error"  }, on = { ltspice26 = { rule = "measurement_error.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["deck/keyed_l"]
 [grid.log-condition.cell.items]
-keyed = { form = "unknown_instance_parameter", phase = "deck", states = "unknown_instance_parameter", text = { ltspice26 = "Unknown parameter", ltspice17 = "Error on line 4 : l1 b 0 l=1m" }, on = { ltspice26 = { rule = "unknown_instance_parameter.lt26" }, ltspice17 = { rule = "unknown_instance_parameter.xvii" } } }
-no_inductance = { states = "simulator_error", text = { ltspice17 = 'Missing inductance value for "L1"' }, refused = { ltspice26 = "LTspice 26 stops at the parameter." }, on = { ltspice17 = { rule = "simulator_error.lt-ng" } } }
+keyed = { form = "unknown_instance_parameter", phase = "deck", states = "unknown_instance_parameter", text = { ltspice26 = "Unknown parameter"  }, on = { ltspice26 = { rule = "unknown_instance_parameter.lt26" }  } }
+no_inductance = { states = "simulator_error",  refused = { ltspice26 = "LTspice 26 stops at the parameter." }  }
 
 [[grid.log-condition.cell]]
 cases = ["deck/mos_model_variants"]
 [grid.log-condition.cell.items]
-drain_area = { form = "device_size_warning", phase = "deck", states = "device_size_warning", text = { ltspice26 = "Pd = 0 is less than W.", ltspice17 = "Pd = 0 is less than W." }, on = { ltspice26 = { rule = "device_size_warning.lt" }, ltspice17 = { rule = "device_size_warning.lt" } } }
+drain_area = { form = "device_size_warning", phase = "deck", states = "device_size_warning", text = { ltspice26 = "Pd = 0 is less than W."  }, on = { ltspice26 = { rule = "device_size_warning.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["deck/gnd_alias"]
 [grid.log-condition.cell.items]
-shorted = { form = "shorted_element", phase = "deck", states = "shorted_element", text = { ltspice17 = "R2: both pins shorted together" }, refused = { ltspice26 = "LTspice 26 writes nothing of a resistor whose pins are one node." }, on = { ltspice17 = { rule = "shorted_element.xvii" } } }
+shorted = { form = "shorted_element", phase = "deck", states = "shorted_element",  refused = { ltspice26 = "LTspice 26 writes nothing of a resistor whose pins are one node." }  }
 
 [[grid.log-condition.cell]]
 cases = ["deck/global_port"]
 [grid.log-condition.cell.items]
-one_connection = { form = "dangling_node", phase = "deck", states = "dangling_node", text = { ltspice17 = "Less than two connections to node VDD" }, refused = { ltspice26 = "LTspice 26 writes nothing of a node with one connection." }, on = { ltspice17 = { rule = "dangling_node.xvii" } } }
+one_connection = { form = "dangling_node", phase = "deck", states = "dangling_node",  refused = { ltspice26 = "LTspice 26 writes nothing of a node with one connection." }  }
 
 [[grid.log-condition.cell]]
 cases = ["deck/element_o"]
 [grid.log-condition.cell.items]
-lossy = { form = "simulator_note", phase = "deck", states = "simulator_note", text = { ltspice26 = "lossy: using linear interpolation", ltspice17 = "lossy: using linear interpolation" }, on = { ltspice26 = { rule = "simulator_note.lt" }, ltspice17 = { rule = "simulator_note.lt" } } }
+lossy = { form = "simulator_note", phase = "deck", states = "simulator_note", text = { ltspice26 = "lossy: using linear interpolation"  }, on = { ltspice26 = { rule = "simulator_note.lt26" }  } }
 
 # Cells waiting for their recording (behaviour log-condition-grid). Each
 # declares what its form gives on each build where a recording of the same
@@ -4783,91 +4758,91 @@ lossy = { form = "simulator_note", phase = "deck", states = "simulator_note", te
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_unknown_model_param"]
 [grid.log-condition.cell.items]
-bogus = { form = "unknown_model_parameter", phase = "deck", states = "unknown_model_parameter", text = { ltspice26 = "Ignoring unknown model parameter.", ltspice17 = "Error on line 5 : .model dx" }, on = { ltspice26 = { rule = "unknown_model_parameter.lt26" }, ltspice17 = { rule = "unknown_model_parameter.xvii" } } }
+bogus = { form = "unknown_model_parameter", phase = "deck", states = "unknown_model_parameter", text = { ltspice26 = "Ignoring unknown model parameter."  }, on = { ltspice26 = { rule = "unknown_model_parameter.lt26" }  } }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_dc_fallback_first"]
 [grid.log-condition.cell.items]
-newton = { form = "operating_point_fallback", phase = "sweep_start", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point.", ltspice17 = "Direct Newton iteration failed to find .op point." }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }, ltspice17 = { rule = "operating_point_fallback.xvii" } }, not_established = "No recording shows a .dc sweep's first point needing more than Newton iteration, or what a build writes of it." }
+newton = { form = "operating_point_fallback", phase = "sweep_start", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point."  }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }  }, not_established = "No recording shows a .dc sweep's first point needing more than Newton iteration, or what a build writes of it." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_dc_fallback_later"]
 [grid.log-condition.cell.items]
-newton = { form = "operating_point_fallback", phase = "mid_run", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point.", ltspice17 = "Direct Newton iteration failed to find .op point." }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }, ltspice17 = { rule = "operating_point_fallback.xvii" } }, not_established = "No recording shows a later point of a .dc sweep needing more than Newton iteration, or what a build writes of it." }
+newton = { form = "operating_point_fallback", phase = "mid_run", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point."  }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }  }, not_established = "No recording shows a later point of a .dc sweep needing more than Newton iteration, or what a build writes of it." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_unknown_instance_param"]
 [grid.log-condition.cell.items]
-mulu0 = { form = "unknown_instance_parameter", phase = "stepped", states = "unknown_instance_parameter", text = { ltspice26 = "Unknown parameter", ltspice17 = "Error on line 5 : m1" }, on = { ltspice26 = { rule = "unknown_instance_parameter.lt26" }, ltspice17 = { rule = "unknown_instance_parameter.xvii" } }, not_established = "deck/mos_mulu0_bsim4 records the parameter unstepped; whether a build writes it once or once a step, and what else it writes of the deck, is not recorded." }
+mulu0 = { form = "unknown_instance_parameter", phase = "stepped", states = "unknown_instance_parameter", text = { ltspice26 = "Unknown parameter"  }, on = { ltspice26 = { rule = "unknown_instance_parameter.lt26" }  }, not_established = "deck/mos_mulu0_bsim4 records the parameter unstepped; whether a build writes it once or once a step, and what else it writes of the deck, is not recorded." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_unknown_directive"]
 [grid.log-condition.cell.items]
-frobnicate = { form = "unknown_directive", phase = "stepped", text = { ltspice26 = "Expected device instantiation or directive here", ltspice17 = "Error on line 4 : .frobnicate" }, states = { ltspice26 = "deck_error", ltspice17 = "unknown_directive" }, on = { ltspice26 = { rule = "deck_error.lt26.1" }, ltspice17 = { rule = "unknown_directive.xvii" } }, not_established = "log/err_unknown_directive records the directive unstepped." }
+frobnicate = { form = "unknown_directive", phase = "stepped", text = { ltspice26 = "Expected device instantiation or directive here"  }, states = { ltspice26 = "deck_error"  }, on = { ltspice26 = { rule = "deck_error.lt26.1" }  }, not_established = "log/err_unknown_directive records the directive unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_missing_include"]
 [grid.log-condition.cell.items]
-include = { form = "missing_include", phase = "stepped", states = "missing_include", text = { ltspice26 = "File not found.", ltspice17 = "Could not open include file" }, on = { ltspice26 = { rule = "missing_include.lt26" }, ltspice17 = { rule = "missing_include.xvii" } }, not_established = "log/err_missing_include records the include unstepped." }
+include = { form = "missing_include", phase = "stepped", states = "missing_include", text = { ltspice26 = "File not found."  }, on = { ltspice26 = { rule = "missing_include.lt26" }  }, not_established = "log/err_missing_include records the include unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_missing_model"]
 [grid.log-condition.cell.items]
-model = { form = "missing_model", phase = "stepped", states = "missing_model", text = { ltspice26 = "Undefined model", ltspice17 = "Unable to find definition of model" }, on = { ltspice26 = { rule = "missing_model.lt26" }, ltspice17 = { rule = "missing_model.xvii.1" } }, not_established = "log/err_unknown_model records the model unstepped." }
+model = { form = "missing_model", phase = "stepped", states = "missing_model", text = { ltspice26 = "Undefined model"  }, on = { ltspice26 = { rule = "missing_model.lt26" }  }, not_established = "log/err_unknown_model records the model unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_undefined_parameter"]
 [grid.log-condition.cell.items]
-parameter = { form = "undefined_parameter", phase = "stepped", states = "undefined_parameter", text = { ltspice26 = "No such parameter defined.", ltspice17 = "Questionable use of curly braces" }, on = { ltspice26 = { rule = "undefined_parameter.lt26" }, ltspice17 = { rule = "undefined_parameter.xvii" } }, not_established = "log/err_unknown_param records the parameter unstepped." }
-value_as_model = { states = "missing_model", text = { ltspice17 = 'Unable to find definition of model "undefined_r"' }, refused = { ltspice26 = "LTspice 26 writes the undefined parameter alone (log/err_unknown_param)." }, on = { ltspice17 = { rule = "missing_model.xvii.1" } }, not_established = "As parameter." }
+parameter = { form = "undefined_parameter", phase = "stepped", states = "undefined_parameter", text = { ltspice26 = "No such parameter defined."  }, on = { ltspice26 = { rule = "undefined_parameter.lt26" }  }, not_established = "log/err_unknown_param records the parameter unstepped." }
+value_as_model = { states = "missing_model",  refused = { ltspice26 = "LTspice 26 writes the undefined parameter alone (log/err_unknown_param)." },  not_established = "As parameter." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_floating_node"]
 [grid.log-condition.cell.items]
-floating = { form = "floating_node", phase = "stepped", states = "floating_node", text = { ltspice26 = "is floating and connected to current source I1", ltspice17 = "is floating and connected to current source I1" }, on = { ltspice26 = { rule = "floating_node.lt" }, ltspice17 = { rule = "floating_node.lt" } }, not_established = "log/err_floating_node records the node unstepped." }
+floating = { form = "floating_node", phase = "stepped", states = "floating_node", text = { ltspice26 = "is floating and connected to current source I1"  }, on = { ltspice26 = { rule = "floating_node.lt26" }  }, not_established = "log/err_floating_node records the node unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_source_loop"]
 [grid.log-condition.cell.items]
-paralleled = { form = "singular_matrix", phase = "stepped", states = "singular_matrix", text = { ltspice26 = "are paralleled making an over-defined circuit matrix", ltspice17 = "are paralleled making an over-defined circuit matrix" }, on = { ltspice26 = { rule = "singular_matrix.lt" }, ltspice17 = { rule = "singular_matrix.lt" } }, not_established = "log/err_source_loop records the loop unstepped." }
+paralleled = { form = "singular_matrix", phase = "stepped", states = "singular_matrix", text = { ltspice26 = "are paralleled making an over-defined circuit matrix"  }, on = { ltspice26 = { rule = "singular_matrix.lt26" }  }, not_established = "log/err_source_loop records the loop unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_deck_error"]
 [grid.log-condition.cell.items]
-too_few_fields = { form = "deck_error", phase = "stepped", text = { ltspice26 = "Expected node name here.", ltspice17 = "R2: Missing node(s)." }, states = { ltspice26 = "deck_error", ltspice17 = "simulator_error" }, on = { ltspice26 = { rule = "deck_error.lt26.1" }, ltspice17 = { rule = "simulator_error.lt-ng" } }, not_established = "log/err_bad_card records the card unstepped." }
+too_few_fields = { form = "deck_error", phase = "stepped", text = { ltspice26 = "Expected node name here."  }, states = { ltspice26 = "deck_error"  }, on = { ltspice26 = { rule = "deck_error.lt26.1" }  }, not_established = "log/err_bad_card records the card unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_warnings"]
 [grid.log-condition.cell.items]
-drain_area = { form = "device_size_warning", phase = "stepped", states = "device_size_warning", text = { ltspice26 = "Pd = 0 is less than W.", ltspice17 = "Pd = 0 is less than W." }, on = { ltspice26 = { rule = "device_size_warning.lt" }, ltspice17 = { rule = "device_size_warning.lt" } }, not_established = "deck/mos_model_variants records the warning unstepped." }
-lossy = { form = "simulator_note", phase = "stepped", states = "simulator_note", text = { ltspice26 = "lossy: using linear interpolation", ltspice17 = "lossy: using linear interpolation" }, on = { ltspice26 = { rule = "simulator_note.lt" }, ltspice17 = { rule = "simulator_note.lt" } }, not_established = "deck/element_o records the note unstepped." }
-shorted = { form = "shorted_element", phase = "stepped", states = "shorted_element", text = { ltspice17 = "R2: both pins shorted together" }, refused = { ltspice26 = "LTspice 26 writes nothing of a resistor whose pins are one node (deck/gnd_alias)." }, on = { ltspice17 = { rule = "shorted_element.xvii" } }, not_established = "deck/gnd_alias records the resistor unstepped." }
-one_connection = { form = "dangling_node", phase = "stepped", states = "dangling_node", text = { ltspice17 = "Less than two connections to node C" }, refused = { ltspice26 = "LTspice 26 writes nothing of a node with one connection (deck/global_port)." }, on = { ltspice17 = { rule = "dangling_node.xvii" } }, not_established = "deck/global_port records the node unstepped." }
+drain_area = { form = "device_size_warning", phase = "stepped", states = "device_size_warning", text = { ltspice26 = "Pd = 0 is less than W."  }, on = { ltspice26 = { rule = "device_size_warning.lt26" }  }, not_established = "deck/mos_model_variants records the warning unstepped." }
+lossy = { form = "simulator_note", phase = "stepped", states = "simulator_note", text = { ltspice26 = "lossy: using linear interpolation"  }, on = { ltspice26 = { rule = "simulator_note.lt26" }  }, not_established = "deck/element_o records the note unstepped." }
+shorted = { form = "shorted_element", phase = "stepped", states = "shorted_element",  refused = { ltspice26 = "LTspice 26 writes nothing of a resistor whose pins are one node (deck/gnd_alias)." },  not_established = "deck/gnd_alias records the resistor unstepped." }
+one_connection = { form = "dangling_node", phase = "stepped", states = "dangling_node",  refused = { ltspice26 = "LTspice 26 writes nothing of a node with one connection (deck/global_port)." },  not_established = "deck/global_port records the node unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_meas_unsaved"]
 [grid.log-condition.cell.items]
-unsaved = { form = "measurement_error", phase = "stepped", text = { ltspice26 = "Voltage not found.", ltspice17 = 'Measurement "vfinal" FAIL' }, states = { ltspice26 = "measurement_error", ltspice17 = "measurement_failed" }, on = { ltspice26 = { rule = "measurement_error.lt26" }, ltspice17 = { rule = "measurement_failed.lt" } }, not_established = "deck/save_omits_meas records the measurement unstepped." }
+unsaved = { form = "measurement_error", phase = "stepped", text = { ltspice26 = "Voltage not found."  }, states = { ltspice26 = "measurement_error"  }, on = { ltspice26 = { rule = "measurement_error.lt26" }  }, not_established = "deck/save_omits_meas records the measurement unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_meas_failed"]
 [grid.log-condition.cell.items]
-never = { form = "measurement_failed", phase = "stepped", states = "measurement_failed", text = { ltspice26 = 'Measurement "never" FAIL', ltspice17 = 'Measurement "never" FAIL' }, on = { ltspice26 = { rule = "measurement_failed.lt" }, ltspice17 = { rule = "measurement_failed.lt" } }, not_established = "log/meas_failed records the measurement unstepped; a stepped run may print it as a table." }
+never = { form = "measurement_failed", phase = "stepped", states = "measurement_failed", text = { ltspice26 = 'Measurement "never" FAIL'  }, on = { ltspice26 = { rule = "measurement_failed.lt26" }  }, not_established = "log/meas_failed records the measurement unstepped; a stepped run may print it as a table." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_op_fallback"]
 [grid.log-condition.cell.items]
-newton = { form = "operating_point_fallback", phase = "stepped", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point.", ltspice17 = "Direct Newton iteration failed to find .op point." }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }, ltspice17 = { rule = "operating_point_fallback.xvii" } }, not_established = "log/op_stepping records the search unstepped." }
+newton = { form = "operating_point_fallback", phase = "stepped", states = "operating_point_fallback", text = { ltspice26 = "Direct Newton iteration failed to find operating point."  }, on = { ltspice26 = { rule = "operating_point_fallback.lt26" }  }, not_established = "log/op_stepping records the search unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_step_timestep_collapse"]
 [grid.log-condition.cell.items]
-collapse = { form = "convergence_failed", phase = "stepped", states = "convergence_failed", text = { ltspice26 = "Time step too small", ltspice17 = "Time step too small" }, on = { ltspice26 = { rule = "convergence_failed.lt" }, ltspice17 = { rule = "convergence_failed.lt" } }, not_established = "log/timestep_collapse_mid records the collapse unstepped." }
+collapse = { form = "convergence_failed", phase = "stepped", states = "convergence_failed", text = { ltspice26 = "Time step too small"  }, on = { ltspice26 = { rule = "convergence_failed.lt26" }  }, not_established = "log/timestep_collapse_mid records the collapse unstepped." }
 
 [[grid.log-condition.cell]]
 cases = ["log/cond_grid_model_value_word"]
 [grid.log-condition.cell.items]
-word = { states = "deck_error", text = { ltspice26 = "cond_grid_model_value_word.cir(5):", ltspice17 = "Error on line 5 : .model dx" }, on = { ltspice26 = { rule = "deck_error.lt26.1" }, ltspice17 = { rule = "deck_error.xvii.1" } }, not_established = "No recording shows XVII's Error on line followed by a line no named rule reads, which is all that rule deck_error.xvii.1 takes; this deck is a guess at one." }
+word = { states = "deck_error", text = { ltspice26 = "cond_grid_model_value_word.cir(5):"  }, on = { ltspice26 = { rule = "deck_error.lt26.1" }  } }
 
 # The step a value belongs to ------------------------------------------------
 
@@ -4906,7 +4881,7 @@ groups = [
 "raw/step_tran_op_raw" = "The case keeps only the .op.raw a stepped .tran leaves, the operating point it starts from, which test_recorded_ltspice_results reads; the run's steps are the cells of raw/step_tran, the same deck."
 "raw/step_ac_op_raw" = "The case keeps only the .op.raw a stepped .ac leaves, which test_recorded_ltspice_results reads; the run's steps are the cells of raw/step_ac, the same deck."
 "deck/step_bare" = "A .step naming nothing steps no value: each build refuses the deck (test_recorded_ltspice_decks), so no value names a step of it."
-"deck/step_param_bare" = "A .step param naming no values steps no value: XVII refuses the deck and LTspice 26 prints .step lines with no value (test_recorded_ltspice_decks), so no value names a step of it."
+"deck/step_param_bare" = "A .step param naming no values steps no value: LTspice 26 prints .step lines with no value (test_recorded_ltspice_decks), so no value names a step of it."
 
 [grid.step-value.axis]
 # How the .step card sweeps: a list, or a linear, decade or octave sweep, whose
@@ -5405,7 +5380,6 @@ at = { points = "one" }
 [grid.results-layout.cell.items]
 raw = { analysis = "ac", differs = [
     { build = "ltspice26", route = "plot_waveform charted", reason = "plot_waveform refuses a frequency sweep of one point as a corrupt or truncated raw (it wants three points), though the file is whole and a noise sweep of one point is charted (raw/noise_one_freq)" },
-    { build = "ltspice17", route = "plot_waveform charted", reason = "plot_waveform refuses a frequency sweep of one point as a corrupt or truncated raw (it wants three points), though the file is whole and a noise sweep of one point is charted (raw/noise_one_freq)" },
 ] }
 
 [[grid.results-layout.cell]]
@@ -5511,50 +5485,47 @@ cases = ["raw/tran_op_raw"]
 cases = ["raw/step_tran_op_raw"]
 at = { stepped = "param" }
 [grid.results-layout.cell.items]
-"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op", ltspice17 = "stepped_op" }, steps = { ltspice26 = 0, ltspice17 = 1 } }
+"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op"  }, steps = { ltspice26 = 0  } }
 
 [[grid.results-layout.cell]]
 cases = ["raw/step_ac_op_raw"]
 at = { stepped = "param" }
 [grid.results-layout.cell.items]
-"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op" }, steps = { ltspice26 = 0 }, refused = { ltspice17 = "XVII writes no .op.raw beside a stepped .ac: its run of raw/step_ac_op_raw leaves none" } }
+"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op" }, steps = { ltspice26 = 0 }  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/fra"]
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", compression = "on" }
-"fra_1.raw" = { analysis = "fra", refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra"  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/fra_step"]
 at = { stepped = "param" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", compression = "on", steps = 2 }
-"fra_1.raw" = { analysis = "fra", steps = 2, refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", steps = 2  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/fra_numdgt7"]
 at = { numdgt = "above_6" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", compression = "on" }
-"fra_1.raw" = { analysis = "fra", refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra"  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_tran_source"]
 at = { stepped = "source" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", compression = "on", steps = 2, not_established = "No recording shows a tran stepped over a source; the recording settles the layout, the kind and the steps declared here." }
-"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op", ltspice17 = "stepped_op" }, steps = { ltspice26 = 0, ltspice17 = 1 }, not_established = "No recording shows the .op.raw a transient stepped over a source leaves; the recording settles the layout, the kind and the steps declared here." }
+"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op"  }, steps = { ltspice26 = 0  }, not_established = "No recording shows the .op.raw a transient stepped over a source leaves; the recording settles the layout, the kind and the steps declared here." }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_tran_model"]
 at = { stepped = "model" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", compression = "on", steps = 2, not_established = "No recording shows a tran stepped over a model parameter; the recording settles the layout, the kind and the steps declared here." }
-"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op", ltspice17 = "stepped_op" }, steps = { ltspice26 = 0, ltspice17 = 1 }, not_established = "No recording shows the .op.raw a transient stepped over a model parameter leaves; the recording settles the layout, the kind and the steps declared here." }
+"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op"  }, steps = { ltspice26 = 0  }, not_established = "No recording shows the .op.raw a transient stepped over a model parameter leaves; the recording settles the layout, the kind and the steps declared here." }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_ac_temp"]
@@ -5643,26 +5614,23 @@ raw = { analysis = "tf", steps = 2, not_established = "No recording shows a tf s
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_fra_temp"]
 at = { stepped = "temp" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", steps = 2, not_established = "No recording shows a fra stepped over the temperature; the recording settles the layout, the kind and the steps declared here.", compression = "on" }
-"fra_1.raw" = { analysis = "fra", steps = 2, not_established = "No recording shows a fra stepped over the temperature; the recording settles the layout, the kind and the steps declared here.", refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", steps = 2, not_established = "No recording shows a fra stepped over the temperature; the recording settles the layout, the kind and the steps declared here."  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_fra_source"]
 at = { stepped = "source" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", steps = 2, not_established = "No recording shows a fra stepped over a source; the recording settles the layout, the kind and the steps declared here.", compression = "on" }
-"fra_1.raw" = { analysis = "fra", steps = 2, not_established = "No recording shows a fra stepped over a source; the recording settles the layout, the kind and the steps declared here.", refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", steps = 2, not_established = "No recording shows a fra stepped over a source; the recording settles the layout, the kind and the steps declared here."  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_fra_model"]
 at = { stepped = "model" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", steps = 2, not_established = "No recording shows a fra stepped over a model parameter; the recording settles the layout, the kind and the steps declared here.", compression = "on" }
-"fra_1.raw" = { analysis = "fra", steps = 2, not_established = "No recording shows a fra stepped over a model parameter; the recording settles the layout, the kind and the steps declared here.", refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", steps = 2, not_established = "No recording shows a fra stepped over a model parameter; the recording settles the layout, the kind and the steps declared here."  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_ac_one_temp"]
@@ -5752,7 +5720,7 @@ raw = { analysis = "tf", not_established = "No recording shows a tf  under numdg
 cases = ["raw/layout_grid_step_temp_op_raw"]
 at = { stepped = "temp" }
 [grid.results-layout.cell.items]
-"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op", ltspice17 = "stepped_op" }, steps = { ltspice26 = 0, ltspice17 = 1 }, not_established = "No recording shows the .op.raw a transient stepped over the temperature leaves; the recording settles the layout, the kind and the steps declared here." }
+"op.raw" = { analysis = "op", file = "op_beside", kind = { ltspice26 = "stepped_run_op"  }, steps = { ltspice26 = 0  }, not_established = "No recording shows the .op.raw a transient stepped over the temperature leaves; the recording settles the layout, the kind and the steps declared here." }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_text_tran_param"]
@@ -5925,42 +5893,37 @@ raw = { analysis = "tf", not_established = "No recording shows a tf stepped (mod
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_text_fra_no"]
 at = { storage = "text", stepped = "no" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", not_established = "No recording shows a fra written as text; the recording settles the layout, the kind and the steps declared here.", compression = "on" }
-"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra written as text; the recording settles the layout, the kind and the steps declared here.", refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra written as text; the recording settles the layout, the kind and the steps declared here."  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_text_fra_param"]
 at = { storage = "text", stepped = "param" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", not_established = "No recording shows a fra stepped (param) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, compression = "on" }
-"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (param) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (param) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_text_fra_temp"]
 at = { storage = "text", stepped = "temp" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", not_established = "No recording shows a fra stepped (temp) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, compression = "on" }
-"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (temp) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (temp) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_text_fra_source"]
 at = { storage = "text", stepped = "source" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", not_established = "No recording shows a fra stepped (source) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, compression = "on" }
-"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (source) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (source) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_text_fra_model"]
 at = { storage = "text", stepped = "model" }
-refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" }
 [grid.results-layout.cell.items]
 raw = { analysis = "tran", not_established = "No recording shows a fra stepped (model) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, compression = "on" }
-"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (model) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2, refused = { ltspice17 = "XVII 17.0.37 has no .fra (raw/fra: it refuses the deck)" } }
+"fra_1.raw" = { analysis = "fra", not_established = "No recording shows a fra stepped (model) written as text; the recording settles the layout, the kind and the steps declared here.", steps = 2  }
 
 [[grid.results-layout.cell]]
 cases = ["raw/layout_grid_fastaccess_ac"]
@@ -6052,7 +6015,7 @@ groups = [
 # sampled axis (trace_quantity's axis).
 what = { values = ["node_voltage", "current", "terminal_current", "port_current", "noise", "gain", "axis"] }
 # How deep in subcircuit instances the trace is: at the top, in a block, or
-# in a block in a block (trace_keys's path; XVII drops each instance's X).
+# in a block in a block (trace_keys's path).
 depth = { values = ["top", "block", "nested"] }
 # The analysis of the run.
 analysis = { values = ["tran", "ac", "dc", "noise", "op"] }
@@ -6089,14 +6052,14 @@ at = { analysis = "tran" }
 [grid.trace-name.cell.items]
 "time" = { what = "axis", depth = "top", trace = "time" }
 "V(outa)" = { what = "node_voltage", depth = "top", trace = "V(outa)" }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)", ltspice17 = "V(a:in:mid)" } }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)"  } }
 "I(V1)" = { what = "current", depth = "top", trace = "I(V1)" }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)", ltspice17 = "I(a:Rd)" } }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)", ltspice17 = "I(a:in:Rin)" } }
-"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)", ltspice17 = "Id(a:Mdrv)" } }
-"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)", ltspice17 = "Id(a:in:Mtail)" } }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" } }
-"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)", ltspice17 = "Ix(a:in:P)" } }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)"  } }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)"  } }
+"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)"  } }
+"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)"  } }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  } }
+"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)"  } }
 "v(OUTA)" = { what = "node_voltage", depth = "top", trace = "V(outa)", form = "mixed_case" }
 
 [[grid.trace-name.cell]]
@@ -6106,7 +6069,7 @@ at = { analysis = "tran" }
 "time" = { what = "axis", depth = "top", trace = "time" }
 "V(outa)" = { what = "node_voltage", depth = "top", trace = "V(outa)" }
 "I(V1)" = { what = "current", depth = "top", trace = "I(V1)" }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" } }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  } }
 "v(OUTA)" = { what = "node_voltage", depth = "top", trace = "V(outa)", form = "mixed_case" }
 
 [[grid.trace-name.cell]]
@@ -6115,17 +6078,16 @@ at = { analysis = "op" }
 [grid.trace-name.cell.items]
 "V(outa)" = { what = "node_voltage", depth = "top", trace = "V(outa)" }
 "I(V1)" = { what = "current", depth = "top", trace = "I(V1)" }
-"Ix(xa:top)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:top)", ltspice17 = "Ix(a:TOP)" } }
+"Ix(xa:top)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:top)"  } }
 "v(OUTA)" = { what = "node_voltage", depth = "top", trace = "V(outa)", form = "mixed_case" }
 
 [[grid.trace-name.cell]]
 cases = ["log/subckt_names"]
 at = { analysis = "op" }
-refused = { ltspice17 = "XVII refuses the deck for its .options logopinfo, and writes no raw (subckt-device-names)" }
 [grid.trace-name.cell.items]
 "V(outa)" = { what = "node_voltage", depth = "top", trace = "V(outa)" }
 "I(V1)" = { what = "current", depth = "top", trace = "I(V1)" }
-"Ix(xa:top)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:top)", ltspice17 = "Ix(a:TOP)" } }
+"Ix(xa:top)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:top)"  } }
 "v(OUTA)" = { what = "node_voltage", depth = "top", trace = "V(outa)", form = "mixed_case" }
 
 [[grid.trace-name.cell]]
@@ -6133,38 +6095,37 @@ cases = ["log/subckt_names_off_saved"]
 at = { analysis = "op" }
 [grid.trace-name.cell.items]
 "V(outa)" = { what = "node_voltage", depth = "top", trace = "V(outa)" }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)", ltspice17 = "V(a:in:mid)" } }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)"  } }
 "I(V1)" = { what = "current", depth = "top", trace = "I(V1)" }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)", ltspice17 = "I(a:Rd)" } }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)", ltspice17 = "I(a:in:Rin)" } }
-"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)", ltspice17 = "Id(a:Mdrv)" } }
-"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)", ltspice17 = "Id(a:in:Mtail)" } }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" } }
-"Ix(xa:xin:n)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:n)", ltspice17 = "Ix(a:in:N)" } }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)"  } }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)"  } }
+"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)"  } }
+"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)"  } }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  } }
+"Ix(xa:xin:n)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:n)"  } }
 
 [[grid.trace-name.cell]]
 cases = ["log/subckt_names_saved"]
 at = { analysis = "op" }
-refused = { ltspice17 = "XVII refuses the deck for its .options logopinfo, and writes no raw (subckt-device-names)" }
 [grid.trace-name.cell.items]
 "V(outa)" = { what = "node_voltage", depth = "top", trace = "V(outa)" }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)", ltspice17 = "V(a:in:mid)" } }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)"  } }
 "I(V1)" = { what = "current", depth = "top", trace = "I(V1)" }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)", ltspice17 = "I(a:Rd)" } }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)", ltspice17 = "I(a:in:Rin)" } }
-"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)", ltspice17 = "Id(a:Mdrv)" } }
-"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)", ltspice17 = "Id(a:in:Mtail)" } }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" } }
-"Ix(xa:xin:n)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:n)", ltspice17 = "Ix(a:in:N)" } }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)"  } }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)"  } }
+"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)"  } }
+"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)"  } }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  } }
+"Ix(xa:xin:n)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:n)"  } }
 
 [[grid.trace-name.cell]]
 cases = ["raw/save_subckt_names"]
 at = { analysis = "tran" }
 [grid.trace-name.cell.items]
 "time" = { what = "axis", depth = "top", trace = "time" }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = "V(xa:xin:mid)", refused = { ltspice17 = "The deck's .save spells each instance with its X, which XVII's .save does not take: XVII saves nothing it names (save-subckt-names)" } }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = "I(xa:Rd)", refused = { ltspice17 = "The deck's .save spells each instance with its X, which XVII's .save does not take: XVII saves nothing it names (save-subckt-names)" } }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = "I(xa:xin:Rin)", refused = { ltspice17 = "The deck's .save spells each instance with its X, which XVII's .save does not take: XVII saves nothing it names (save-subckt-names)" } }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = "V(xa:xin:mid)"  }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = "I(xa:Rd)"  }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = "I(xa:xin:Rin)"  }
 
 [[grid.trace-name.cell]]
 cases = ["raw/save_subckt_names_no_x"]
@@ -6181,20 +6142,20 @@ at = { analysis = "noise" }
 [grid.trace-name.cell.items]
 "frequency" = { what = "axis", depth = "top", trace = "frequency" }
 "gain" = { what = "gain", depth = "top", trace = "gain" }
-"V(onoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)", ltspice17 = "V(onoise)" } }
-"V(inoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(inoise)", ltspice17 = "V(inoise)" } }
-"V(R1)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(R1)", ltspice17 = "V(r1)" } }
-"onoise" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)", ltspice17 = "V(onoise)" }, form = "mixed_case" }
+"V(onoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)"  } }
+"V(inoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(inoise)"  } }
+"V(R1)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(R1)"  } }
+"onoise" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)"  }, form = "mixed_case" }
 
 [[grid.trace-name.cell]]
 cases = ["raw/step_noise_one_freq"]
 at = { analysis = "noise" }
 [grid.trace-name.cell.items]
 "gain" = { what = "gain", depth = "top", trace = "gain" }
-"V(onoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)", ltspice17 = "V(onoise)" } }
-"V(inoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(inoise)", ltspice17 = "V(inoise)" } }
-"V(R1)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(R1)", ltspice17 = "V(r1)" } }
-"onoise" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)", ltspice17 = "V(onoise)" }, form = "mixed_case" }
+"V(onoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)"  } }
+"V(inoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(inoise)"  } }
+"V(R1)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(R1)"  } }
+"onoise" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)"  }, form = "mixed_case" }
 
 [[grid.trace-name.cell]]
 cases = ["export/load_name_op", "deck/section_sign_utf8", "deck/section_sign_cp1252"]
@@ -6216,7 +6177,7 @@ at = { analysis = "op" }
 [grid.trace-name.cell.items]
 "V(out)" = { what = "node_voltage", depth = "top", trace = "V(out)" }
 "I(R3)" = { what = "current", depth = "top", trace = "I(R3)" }
-"Ix(x1:in)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(x1:in)", ltspice17 = "Ix(x1:IN)" } }
+"Ix(x1:in)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(x1:in)"  } }
 
 [[grid.trace-name.cell]]
 cases = ["export/sheet_part_names"]
@@ -6225,8 +6186,8 @@ at = { analysis = "op" }
 "V(n001)" = { what = "node_voltage", depth = "top", trace = "V(n001)" }
 "I(R1)" = { what = "current", depth = "top", trace = "I(R1)" }
 "Id(mb1:M1)" = { what = "terminal_current", depth = "block", trace = "Id(mb1:M1)" }
-"Id(xmb2:M1)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xmb2:M1)", ltspice17 = "Id(mb2:M1)" } }
-"Ix(mb1:d)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(mb1:d)", ltspice17 = "Ix(mb1:D)" } }
+"Id(xmb2:M1)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xmb2:M1)"  } }
+"Ix(mb1:d)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(mb1:d)"  } }
 
 [[grid.trace-name.cell]]
 cases = ["raw/ac"]
@@ -6241,7 +6202,7 @@ at = { analysis = "ac" }
 cases = ["raw/dc"]
 at = { analysis = "dc" }
 [grid.trace-name.cell.items]
-"V1" = { what = "axis", depth = "top", trace = { ltspice26 = "V1", ltspice17 = "v1" } }
+"V1" = { what = "axis", depth = "top", trace = { ltspice26 = "V1"  } }
 "V(out)" = { what = "node_voltage", depth = "top", trace = "V(out)" }
 "I(R1)" = { what = "current", depth = "top", trace = "I(R1)" }
 "v(OUT)" = { what = "node_voltage", depth = "top", trace = "V(out)", form = "mixed_case" }
@@ -6252,16 +6213,16 @@ at = { analysis = "tran" }
 [grid.trace-name.cell.items]
 "time" = { what = "axis", depth = "top", trace = "time", not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "V(top)" = { what = "node_voltage", depth = "top", trace = "V(top)", not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)", ltspice17 = "V(a:n1)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)", ltspice17 = "V(a:in:mid)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "I(R1)" = { what = "current", depth = "top", trace = "I(R1)", not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)", ltspice17 = "I(a:Rd)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)", ltspice17 = "I(a:in:Rin)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "Id(M1)" = { what = "terminal_current", depth = "top", trace = "Id(M1)", not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)", ltspice17 = "Id(a:Mdrv)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)", ltspice17 = "Id(a:in:Mtail)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)", ltspice17 = "Ix(a:in:P)" }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "v(TOP)" = { what = "node_voltage", depth = "top", trace = "V(top)", form = "mixed_case", not_established = "No recording shows the names of every kind of trace at each depth in a tran run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 
 [[grid.trace-name.cell]]
@@ -6270,34 +6231,34 @@ at = { analysis = "ac" }
 [grid.trace-name.cell.items]
 "frequency" = { what = "axis", depth = "top", trace = "frequency", not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "V(top)" = { what = "node_voltage", depth = "top", trace = "V(top)", not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)", ltspice17 = "V(a:n1)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)", ltspice17 = "V(a:in:mid)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "I(R1)" = { what = "current", depth = "top", trace = "I(R1)", not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)", ltspice17 = "I(a:Rd)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)", ltspice17 = "I(a:in:Rin)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "Id(M1)" = { what = "terminal_current", depth = "top", trace = "Id(M1)", not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)", ltspice17 = "Id(a:Mdrv)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)", ltspice17 = "Id(a:in:Mtail)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)", ltspice17 = "Ix(a:in:P)" }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "v(TOP)" = { what = "node_voltage", depth = "top", trace = "V(top)", form = "mixed_case", not_established = "No recording shows the names of every kind of trace at each depth in a ac run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 
 [[grid.trace-name.cell]]
 cases = ["raw/trace_grid_dc"]
 at = { analysis = "dc" }
 [grid.trace-name.cell.items]
-"V1" = { what = "axis", depth = "top", trace = { ltspice26 = "V1", ltspice17 = "v1" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V1" = { what = "axis", depth = "top", trace = { ltspice26 = "V1"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "V(top)" = { what = "node_voltage", depth = "top", trace = "V(top)", not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)", ltspice17 = "V(a:n1)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)", ltspice17 = "V(a:in:mid)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "I(R1)" = { what = "current", depth = "top", trace = "I(R1)", not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)", ltspice17 = "I(a:Rd)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)", ltspice17 = "I(a:in:Rin)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "Id(M1)" = { what = "terminal_current", depth = "top", trace = "Id(M1)", not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)", ltspice17 = "Id(a:Mdrv)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)", ltspice17 = "Id(a:in:Mtail)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)", ltspice17 = "Ix(a:in:P)" }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "v(TOP)" = { what = "node_voltage", depth = "top", trace = "V(top)", form = "mixed_case", not_established = "No recording shows the names of every kind of trace at each depth in a dc run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 
 [[grid.trace-name.cell]]
@@ -6305,16 +6266,16 @@ cases = ["raw/trace_grid_op"]
 at = { analysis = "op" }
 [grid.trace-name.cell.items]
 "V(top)" = { what = "node_voltage", depth = "top", trace = "V(top)", not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)", ltspice17 = "V(a:n1)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)", ltspice17 = "V(a:in:mid)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:n1)" = { what = "node_voltage", depth = "block", trace = { ltspice26 = "V(xa:n1)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"V(xa:xin:mid)" = { what = "node_voltage", depth = "nested", trace = { ltspice26 = "V(xa:xin:mid)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "I(R1)" = { what = "current", depth = "top", trace = "I(R1)", not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)", ltspice17 = "I(a:Rd)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)", ltspice17 = "I(a:in:Rin)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:Rd)" = { what = "current", depth = "block", trace = { ltspice26 = "I(xa:Rd)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"I(xa:xin:Rin)" = { what = "current", depth = "nested", trace = { ltspice26 = "I(xa:xin:Rin)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "Id(M1)" = { what = "terminal_current", depth = "top", trace = "Id(M1)", not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)", ltspice17 = "Id(a:Mdrv)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)", ltspice17 = "Id(a:in:Mtail)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)", ltspice17 = "Ix(a:OUT)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
-"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)", ltspice17 = "Ix(a:in:P)" }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:Mdrv)" = { what = "terminal_current", depth = "block", trace = { ltspice26 = "Id(xa:Mdrv)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Id(xa:xin:Mtail)" = { what = "terminal_current", depth = "nested", trace = { ltspice26 = "Id(xa:xin:Mtail)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:out)" = { what = "port_current", depth = "block", trace = { ltspice26 = "Ix(xa:out)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
+"Ix(xa:xin:p)" = { what = "port_current", depth = "nested", trace = { ltspice26 = "Ix(xa:xin:p)"  }, not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 "v(TOP)" = { what = "node_voltage", depth = "top", trace = "V(top)", form = "mixed_case", not_established = "No recording shows the names of every kind of trace at each depth in a op run with subcircuit voltages and currents saved; the recording settles the names declared here." }
 
 [[grid.trace-name.cell]]
@@ -6323,11 +6284,11 @@ at = { analysis = "noise" }
 [grid.trace-name.cell.items]
 "frequency" = { what = "axis", depth = "top", trace = "frequency", not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
 "gain" = { what = "gain", depth = "top", trace = "gain", not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
-"V(onoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)", ltspice17 = "V(onoise)" }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
-"V(inoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(inoise)", ltspice17 = "V(inoise)" }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
-"V(R1)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(R1)", ltspice17 = "V(r1)" }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
-"V(xa:Rd)" = { what = "noise", depth = "block", trace = { ltspice26 = "v(xa:Rd)", ltspice17 = "V(a:rd)" }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
-"V(xa:xin:Rin)" = { what = "noise", depth = "nested", trace = { ltspice26 = "v(xa:xin:Rin)", ltspice17 = "V(a:in:rin)" }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
+"V(onoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(onoise)"  }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
+"V(inoise)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(inoise)"  }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
+"V(R1)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(R1)"  }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
+"V(xa:Rd)" = { what = "noise", depth = "block", trace = { ltspice26 = "v(xa:Rd)"  }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
+"V(xa:xin:Rin)" = { what = "noise", depth = "nested", trace = { ltspice26 = "v(xa:xin:Rin)"  }, not_established = "No recording shows whether a noise run names the contribution of a resistor inside a block, and how; the recording settles the names declared here." }
 
 [[grid.trace-name.cell]]
 cases = ["raw/trace_grid_section_ac"]
@@ -6341,13 +6302,13 @@ cases = ["raw/trace_grid_section_dc"]
 at = { analysis = "dc" }
 [grid.trace-name.cell.items]
 "I(R§Load)" = { what = "current", depth = "top", trace = "I(Load)", form = "section_sign", not_established = "No recording shows the current of a part named with a section sign in a DC sweep; the recording settles the names declared here." }
-"I1" = { what = "axis", depth = "top", trace = { ltspice26 = "I1", ltspice17 = "i1" }, not_established = "No recording shows the current of a part named with a section sign in a DC sweep; the recording settles the names declared here." }
+"I1" = { what = "axis", depth = "top", trace = { ltspice26 = "I1"  }, not_established = "No recording shows the current of a part named with a section sign in a DC sweep; the recording settles the names declared here." }
 
 [[grid.trace-name.cell]]
 cases = ["raw/trace_grid_section_noise"]
 at = { analysis = "noise" }
 [grid.trace-name.cell.items]
-"V(R§Load)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(Load)", ltspice17 = "V(load)" }, form = "section_sign", not_established = "No recording shows the noise contribution of a part named with a section sign; the recording settles the names declared here." }
+"V(R§Load)" = { what = "noise", depth = "top", trace = { ltspice26 = "v(Load)"  }, form = "section_sign", not_established = "No recording shows the noise contribution of a part named with a section sign; the recording settles the names declared here." }
 
 # ---------------------------------------------------------------- the value-number grid
 
@@ -6529,27 +6490,27 @@ cases = ["deck/suffix_prefix_match"]
 [[grid.value-number.cell]]
 cases = ["deck/suffix_percent"]
 [grid.value-number.cell.items]
-"8%" = { node = "n01", mantissa = "whole", symbol = "percent", number = { ltspice17 = 0.08 }, refused = { ltspice26 = "LTspice 26 stops on a percent sign after a number (deck/suffix_percent)" }, differs = [{ build = "ltspice17", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }] }
+"8%" = { node = "n01", mantissa = "whole", symbol = "percent",  refused = { ltspice26 = "LTspice 26 stops on a percent sign after a number (deck/suffix_percent)" }  }
 
 [[grid.value-number.cell]]
 cases = ["deck/ohm_utf8"]
 [grid.value-number.cell.items]
-"10Ω" = { node = "a", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf8", number = 10.0, differs = [{ build = "ltspice26", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }, { build = "ltspice17", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }] }
+"10Ω" = { node = "a", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf8", number = 10.0, differs = [{ build = "ltspice26", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }] }
 
 [[grid.value-number.cell]]
 cases = ["deck/ohm_utf16le_bom"]
 [grid.value-number.cell.items]
-"10Ω" = { node = "a", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le_bom", number = 10.0, differs = [{ build = "ltspice26", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }, { build = "ltspice17", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }] }
+"10Ω" = { node = "a", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le_bom", number = 10.0, differs = [{ build = "ltspice26", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }] }
 
 [[grid.value-number.cell]]
 cases = ["deck/ohm_cp1253"]
 [grid.value-number.cell.items]
-"10Ω" = { node = "a", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "cp1253", number = 10.0, differs = [{ build = "ltspice26", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }, { build = "ltspice17", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }] }
+"10Ω" = { node = "a", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "cp1253", number = 10.0, differs = [{ build = "ltspice26", routes = ["values_equal"], reason = "values_equal compares a value it cannot read as a number by its text, so it reports the value and the number LTspice took as two values though LTspice runs them alike: parse_spice_value refuses a value followed by a sign that is not a letter." }] }
 
 [[grid.value-number.cell]]
 cases = ["deck/micro_utf8"]
 [grid.value-number.cell.items]
-"1µ" = { node = "a", mantissa = "whole", suffix = "micro_sign", case = "lower", tail = "none", after = "suffix", sign = "micro_sign", encoding = "utf8", number = { ltspice26 = 1e-06, ltspice17 = 1.0 }, decoded = [{ build = "ltspice17", reads = "1Âµ", reason = "LTspice XVII decodes a UTF-8 deck as cp1252, so it reads the stored bytes of the sign as two letters that are no scale and took 1; the server, and LTspice 26, read the sign. The difference is the decoding of the stored file, not a reading of the text: every route that starts from the stored file states it (stored_values), and a route that reads text is not held to a number read from other text." }] }
+"1µ" = { node = "a", mantissa = "whole", suffix = "micro_sign", case = "lower", tail = "none", after = "suffix", sign = "micro_sign", encoding = "utf8", number = { ltspice26 = 1e-06  }  }
 
 [[grid.value-number.cell]]
 cases = ["deck/micro_cp1252"]
@@ -6559,7 +6520,7 @@ cases = ["deck/micro_cp1252"]
 [[grid.value-number.cell]]
 cases = ["deck/micro_utf8_bom"]
 [grid.value-number.cell.items]
-"1µ" = { node = "a", mantissa = "whole", suffix = "micro_sign", case = "lower", tail = "none", after = "suffix", sign = "micro_sign", encoding = "utf8_bom", number = { ltspice26 = 1e-06, ltspice17 = 1.0 }, decoded = [{ build = "ltspice17", reads = "1Âµ", reason = "LTspice XVII decodes a UTF-8 deck as cp1252, so it reads the stored bytes of the sign as two letters that are no scale and took 1; the server, and LTspice 26, read the sign. The difference is the decoding of the stored file, not a reading of the text: every route that starts from the stored file states it (stored_values), and a route that reads text is not held to a number read from other text." }] }
+"1µ" = { node = "a", mantissa = "whole", suffix = "micro_sign", case = "lower", tail = "none", after = "suffix", sign = "micro_sign", encoding = "utf8_bom", number = { ltspice26 = 1e-06  }  }
 
 [[grid.value-number.cell]]
 cases = ["deck/micro_utf16le_bom"]
@@ -6574,7 +6535,7 @@ cases = ["deck/micro_utf16le"]
 [[grid.value-number.cell]]
 cases = ["deck/greek_mu_utf8"]
 [grid.value-number.cell.items]
-"1μ" = { node = "a", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "none", after = "suffix", sign = "greek_mu", encoding = "utf8", number = { ltspice26 = 1e-06, ltspice17 = 1.0 }, decoded = [{ build = "ltspice17", reads = "1Î¼", reason = "LTspice XVII decodes a UTF-8 deck as cp1252, so it reads the stored bytes of the sign as two letters that are no scale and took 1; the server, and LTspice 26, read the sign. The difference is the decoding of the stored file, not a reading of the text: every route that starts from the stored file states it (stored_values), and a route that reads text is not held to a number read from other text." }] }
+"1μ" = { node = "a", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "none", after = "suffix", sign = "greek_mu", encoding = "utf8", number = { ltspice26 = 1e-06  }  }
 
 # Cells of number-grid ------------------------------------------------------
 
@@ -6604,8 +6565,8 @@ cases = ["deck/number_grid_suffixes"]
 "1UΩ" = { node = "n21", mantissa = "whole", suffix = "u", case = "upper", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le_bom", number = 1e-06 }
 "1µV" = { node = "n22", mantissa = "whole", suffix = "micro_sign", case = "lower", tail = "letters", sign = "micro_sign", encoding = "utf16le_bom", number = 1e-06 }
 "1µΩ" = { node = "n23", mantissa = "whole", suffix = "micro_sign", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le_bom", number = 1e-06 }
-"1μV" = { node = "n24", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "letters", sign = "greek_mu", encoding = "utf16le_bom", number = { ltspice26 = 1e-06 }, not_established = "No recording shows LTspice XVII read a Greek mu it decodes as one character (UTF-16)." }
-"1μΩ" = { node = "n25", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le_bom", number = { ltspice26 = 1e-06 }, not_established = "No recording shows LTspice XVII read a Greek mu it decodes as one character (UTF-16)." }
+"1μV" = { node = "n24", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "letters", sign = "greek_mu", encoding = "utf16le_bom", number = { ltspice26 = 1e-06 } }
+"1μΩ" = { node = "n25", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le_bom", number = { ltspice26 = 1e-06 } }
 "1nΩ" = { node = "n26", mantissa = "whole", suffix = "n", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le_bom", number = 1e-09 }
 "1N" = { node = "n27", mantissa = "whole", suffix = "n", case = "upper", tail = "none", after = "suffix", number = 1e-09 }
 "1NV" = { node = "n28", mantissa = "whole", suffix = "n", case = "upper", tail = "letters", number = 1e-09 }
@@ -6733,13 +6694,13 @@ cases = ["deck/number_grid_cp1253"]
 [[grid.value-number.cell]]
 cases = ["deck/number_grid_utf8_bom"]
 [grid.value-number.cell.items]
-"1μ" = { node = "n01", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "none", after = "suffix", sign = "greek_mu", encoding = "utf8_bom", number = { ltspice26 = 1e-06, ltspice17 = 1.0 }, not_established = "No recording shows LTspice XVII read a Greek mu it decodes as one character (UTF-16)." }
+"1μ" = { node = "n01", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "none", after = "suffix", sign = "greek_mu", encoding = "utf8_bom", number = { ltspice26 = 1e-06  } }
 "2Ω" = { node = "n02", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf8_bom", number = 1.0 }
 
 [[grid.value-number.cell]]
 cases = ["deck/number_grid_utf16le"]
 [grid.value-number.cell.items]
-"1μ" = { node = "n01", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "none", after = "suffix", sign = "greek_mu", encoding = "utf16le", number = { ltspice26 = 1e-06 }, not_established = "No recording shows LTspice XVII read a Greek mu it decodes as one character (UTF-16)." }
+"1μ" = { node = "n01", mantissa = "whole", suffix = "greek_mu", case = "lower", tail = "none", after = "suffix", sign = "greek_mu", encoding = "utf16le", number = { ltspice26 = 1e-06 } }
 "2Ω" = { node = "n02", mantissa = "whole", suffix = "none", case = "lower", tail = "ohm_sign", sign = "ohm_sign", encoding = "utf16le", number = 1.0 }
 
 [[grid.value-number.cell]]
@@ -7167,7 +7128,7 @@ I1 = { first_line = "card", node = "a", volts = { "1" = 1000.0, "5" = 5000.0 }, 
 [[grid.deck-card.cell]]
 cases = ["deck/title_directive"]
 [grid.deck-card.cell.items]
-r = { first_line = "directive", subject = "param r", node = "a", volts = { "absent" = "refused", "2000" = 2000.0 }, reads = "absent", refused = { ltspice26 = "The title is the .param its resistor needs.", ltspice17 = "The title is the .param its resistor needs." } }
+r = { first_line = "directive", subject = "param r", node = "a", volts = { "absent" = "refused", "2000" = 2000.0 }, reads = "absent", refused = { ltspice26 = "The title is the .param its resistor needs."  } }
 
 [[grid.deck-card.cell]]
 cases = ["deck/bytes_outside_cp1252"]
@@ -7239,7 +7200,7 @@ R3 = { node = "b", volts = { "1000" = 1000.0, "absent" = "missing" }, reads = "1
 [[grid.deck-card.cell]]
 cases = ["deck/byte_85_in_comment"]
 [grid.deck-card.cell.items]
-R3 = { line_ending = "nel", node = "b", volts = { "absent" = 0.5, "1000" = 0.333333 }, reads = { ltspice26 = "1000", ltspice17 = "absent" }, differs = [{ build = "ltspice26", routes = ["lex_deck", "lex_for_edit", "lex_deck with its included files", "extract_netlist_info", "parse_netlist_graph", "load_hierarchy", "netlist_diff.read_deck", "spice_validator._instance_terminals", "variation targets", "inspect components", "api inspect components"], reason = "LTspice 26 ends a line at byte 85 inside a comment and reads the card after it; every route reads the deck in cp1252, where byte 85 is an ellipsis, and reads no card there. The lint warns of it (byte-85-comment), so the reply says so." }] }
+R3 = { line_ending = "nel", node = "b", volts = { "absent" = 0.5, "1000" = 0.333333 }, reads = { ltspice26 = "1000"  }, differs = [{ build = "ltspice26", routes = ["lex_deck", "lex_for_edit", "lex_deck with its included files", "extract_netlist_info", "parse_netlist_graph", "load_hierarchy", "netlist_diff.read_deck", "spice_validator._instance_terminals", "variation targets", "inspect components", "api inspect components"], reason = "LTspice 26 ends a line at byte 85 inside a comment and reads the card after it; every route reads the deck in cp1252, where byte 85 is an ellipsis, and reads no card there. The lint warns of it (byte-85-comment), so the reply says so." }] }
 
 [[grid.deck-card.cell]]
 cases = ["deck/save_omits_meas"]
@@ -7470,13 +7431,6 @@ reason = "These take a controlling source, inductors or a model after their node
 at = { follows = ["nothing"], letter = ["E", "G", "F", "H", "B", "K", "D", "Q", "M", "J", "Z", "O", "U", "T", "W", "S", "X", "@", "A"] }
 reason = "A card of these with nothing after its nodes has no model, gain or parameter to read: only a two-terminal value element may lack one."
 
-[[grid.element-node.exclude]]
-at = { letter = ["@"] }
-builds = ["ltspice17"]
-reason = "LTspice XVII has no frequency response analyzer."
-
-# Recorded cells ------------------------------------------------------------
-
 [[grid.element-node.cell]]
 cases = ["deck/element_z"]
 [grid.element-node.cell.items]
@@ -7506,7 +7460,7 @@ W1 = { letter = "W", follows = "model", nodes = ["a"], model = "sw" }
 [[grid.element-node.cell]]
 cases = ["deck/element_fra"]
 [grid.element-node.cell.items]
-"@1" = { letter = "@", follows = "keyed", nodes = ["a", "b"], on = { ltspice17 = { letter = "" } }, refused = { ltspice17 = "LTspice XVII has no frequency response analyzer." } }
+"@1" = { letter = "@", follows = "keyed", nodes = ["a", "b"]   }
 
 [[grid.element-node.cell]]
 cases = ["deck/keyed_r"]
@@ -7516,12 +7470,12 @@ R1 = { letter = "R", follows = "keyed", nodes = ["a"] }
 [[grid.element-node.cell]]
 cases = ["deck/keyed_c"]
 [grid.element-node.cell.items]
-C1 = { letter = "C", follows = "keyed", nodes = ["b"], refused = { ltspice26 = "Both builds refuse a value keyed C=: an unknown parameter.", ltspice17 = "Both builds refuse a value keyed C=: an unknown parameter." } }
+C1 = { letter = "C", follows = "keyed", nodes = ["b"], refused = { ltspice26 = "Both builds refuse a value keyed C=: an unknown parameter."  } }
 
 [[grid.element-node.cell]]
 cases = ["deck/keyed_l"]
 [grid.element-node.cell.items]
-L1 = { letter = "L", follows = "keyed", nodes = ["b"], refused = { ltspice26 = "Both builds refuse a value keyed L=: an unknown parameter.", ltspice17 = "Both builds refuse a value keyed L=: an unknown parameter." } }
+L1 = { letter = "L", follows = "keyed", nodes = ["b"], refused = { ltspice26 = "Both builds refuse a value keyed L=: an unknown parameter."  } }
 
 [[grid.element-node.cell]]
 cases = ["deck/bsource_r"]
@@ -7547,9 +7501,9 @@ D1 = { node_count = "area_after_model", nodes = ["d"], model = "dn" }
 
 [[grid.element-node.cell]]
 cases = ["deck/default_models"]
-refused = { ltspice26 = "M1 names the device type NMOS, which is no model: a node or model name expected.", ltspice17 = "M1 names the device type NMOS, which is no model: no definition of its model." }
+refused = { ltspice26 = "M1 names the device type NMOS, which is no model: a node or model name expected."  }
 [grid.element-node.cell.items]
-M1 = { node_count = "m_four", nodes = ["d", "d"], model = "nmos", refused = { ltspice26 = "M1 names the device type NMOS, which is no model: a node or model name expected.", ltspice17 = "M1 names the device type NMOS, which is no model: no definition of its model." } }
+M1 = { node_count = "m_four", nodes = ["d", "d"], model = "nmos", refused = { ltspice26 = "M1 names the device type NMOS, which is no model: a node or model name expected."  } }
 D1 = { letter = "D", follows = "model", nodes = ["a"], model = "d" }
 Q1 = { letter = "Q", follows = "model", nodes = ["c", "b"], model = "npn" }
 
@@ -7750,7 +7704,7 @@ cases = ["deck/decl_grid_param"]
 [grid.declaration.cell.items]
 pa = { param_form = "one", via = "V01", node = "n01", volts = { "1000" = 1000.0, "absent" = "refused" }, reads = "1000" }
 pb1 = { param_form = "several_first", via = "V02", node = "n02", volts = { "2000" = 2000.0, "absent" = "refused" }, reads = "2000" }
-pb2 = { param_form = "several_later", via = "V03", node = "n03", volts = { "3000" = 3000.0, "absent" = "refused" }, reads = "3000", differs = [{ build = "ltspice26", routes = ["ParamCard"], reason = "ParamCard reads a .param card's first assignment alone and leaves pb2 out; no module calls it outside the views today, and every caller of a card's parameters reads them with assigned_params." }, { build = "ltspice17", routes = ["ParamCard"], reason = "ParamCard reads a .param card's first assignment alone and leaves pb2 out; no module calls it outside the views today, and every caller of a card's parameters reads them with assigned_params." }] }
+pb2 = { param_form = "several_later", via = "V03", node = "n03", volts = { "3000" = 3000.0, "absent" = "refused" }, reads = "3000", differs = [{ build = "ltspice26", routes = ["ParamCard"], reason = "ParamCard reads a .param card's first assignment alone and leaves pb2 out; no module calls it outside the views today, and every caller of a card's parameters reads them with assigned_params." }] }
 pc = { param_form = "braces", via = "V04", node = "n04", volts = { "4000" = 4000.0, "absent" = "refused" }, reads = "4000" }
 pd = { param_form = "spaced_both", via = "V05", node = "n05", volts = { "5000" = 5000.0, "absent" = "refused" }, reads = "5000" }
 pe = { param_form = "spaced_before", via = "V06", node = "n06", volts = { "6000" = 6000.0, "absent" = "refused" }, reads = "6000" }
@@ -7781,23 +7735,3 @@ at = { follows = "keyed" }
 V1 = { letter = "V", nodes = ["a", "b"] }
 I1 = { letter = "I", nodes = ["d"] }
 
-[[case]]
-id = "log/meas_ac_reduce"
-behaviour = "log-meas-ac-reduce"
-source = "log/meas_ac_reduce.cir"
-keep = ["log"]
-builds = ["current"]
-
-[[case]]
-id = "log/op_step_two"
-behaviour = "log-op-step-last"
-source = "log/op_step_two.cir"
-keep = ["log"]
-builds = ["current"]
-
-[[case]]
-id = "log/op_step_two_swapped"
-behaviour = "log-op-step-last"
-source = "log/op_step_two_swapped.cir"
-keep = ["log"]
-builds = ["current"]

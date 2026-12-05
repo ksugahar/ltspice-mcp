@@ -1610,7 +1610,9 @@ class DefinitionRule:
 #: A rule that keeps no definition of a name given more than once in one
 #: scope, for a reader of a file as written (a structural diff, a components
 #: listing): it asks only which definitions share a scope and a name.
-AS_WRITTEN = DefinitionRule("a reading as written", "unestablished", "unestablished", "unestablished")
+AS_WRITTEN = DefinitionRule(
+    "a reading as written", "unestablished", "unestablished", "unestablished"
+)
 
 
 def definition_rule(producer: Producer) -> DefinitionRule:
@@ -1622,35 +1624,18 @@ def definition_rule(producer: Producer) -> DefinitionRule:
       ngspice 42 in every compatibility mode, at the top level, inside a
       subcircuit, within an included file and across an include, with two
       and three definitions (``tests/test_subckt_defined_twice_per_reader.py``).
-    - LTspice 26.1.1 refuses two top-level definitions in the deck itself;
-      XVII runs the last of the two (recorded: ``deck/subckt_defined_twice``).
-      Every LTspice 26 build is read as 26.1.1. Neither build is recorded with
-      the definitions inside a subcircuit, in an included file, or with more
-      than two.
-    - Any other LTspice build, an LTspice whose build is not known yet,
-      QSPICE and Xyce: nothing is recorded.
+    - LTspice refuses two top-level definitions in the deck itself
+      (recorded on 26.1.1: ``deck/subckt_defined_twice``). Every LTspice is
+      read as that build. It is not recorded with the definitions inside a
+      subcircuit, in an included file, or with more than two.
+    - QSPICE and Xyce: nothing is recorded.
     """
-    # Here, not at the top: simulator_build reads raws, whose parser reads
-    # decks through this module.
-    from ltspice_mcp.lib.simulator_build import which_ltspice
-
     if producer.family == "ngspice":
         return DefinitionRule("ngspice", "first", "first", "first")
     if producer.family != "ltspice":
         reader = DISPLAY.get(producer.family or "", "a simulator that is not known")
         return DefinitionRule(reader, "unestablished", "unestablished", "unestablished")
-    found = which_ltspice(producer.program, producer.build)
-    if found is not None and found.generation == "xvii":
-        return DefinitionRule("LTspice XVII", "last", "unestablished", "unestablished", most=2)
-    if found is not None and found.generation == "current" and found.major == 26:
-        return DefinitionRule("LTspice 26", "refused", "unestablished", "unestablished", most=2)
-    if found is None:
-        reader = "an LTspice whose build is not known yet"
-    elif found.generation == "iv":
-        reader = "LTspice IV"
-    else:
-        reader = f"LTspice {found.major}" if found.major else "an LTspice of an unnumbered build"
-    return DefinitionRule(reader, "unestablished", "unestablished", "unestablished")
+    return DefinitionRule("LTspice 26", "refused", "unestablished", "unestablished", most=2)
 
 
 #: A subcircuit name in the scope it is defined in: the scope's names and the

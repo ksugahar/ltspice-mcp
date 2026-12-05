@@ -1,7 +1,7 @@
 """How the server reads a deck, held against what LTspice did with the same deck.
 
 Every expectation here comes from ``tests/fixtures/ltspice_recorded``: decks
-LTspice 26 and LTspice XVII each ran. Most are operating points of a 1 A
+LTspice 26 ran. Most are operating points of a 1 A
 current source into one resistor, so the node voltage in the recorded raw is
 the resistance LTspice read off the card. The server's value parser, lexer,
 lint and arity rules read the same card and have to reach the same answer.
@@ -58,12 +58,7 @@ from ltspice_mcp.lib.runner_base import deck_requirements
 from ltspice_mcp.lib.schematic_ops import netlist_card_value
 from ltspice_mcp.lib.services import extract_netlist_info
 from ltspice_mcp.lib.simulator import detect_simulators
-from ltspice_mcp.lib.simulator_build import (
-    Producer,
-    executable_path,
-    is_cp1252_ltspice_build,
-    which_ltspice,
-)
+from ltspice_mcp.lib.simulator_build import Producer
 from ltspice_mcp.lib.spice_lex import (
     LTSPICE_26_REFUSAL,
     SpiceCard,
@@ -278,15 +273,10 @@ def test_a_digit_after_the_letters_is_declined_inside_an_expression():
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
-def test_a_percent_sign_is_an_error_to_26_and_a_hundredth_to_xvii(build: str, tmp_path: Path):
+def test_a_percent_sign_is_an_error_to_26(build: str):
     with pytest.raises(ValueError, match="Cannot parse"):
         parse_spice_value("8%")
-    if rec.generation(build) == "xvii":
-        assert rec.operating_point(build, "deck/suffix_percent", tmp_path)["v(n01)"] == (
-            pytest.approx(0.08)
-        )
-    else:
-        assert rec.entry(build, "deck/suffix_percent")["exit_code"] == 1
+    assert rec.entry(build, "deck/suffix_percent")["exit_code"] == 1
 
 
 def flagged_as_milli(case_id: str) -> set[str]:
@@ -324,19 +314,18 @@ def test_the_mega_or_milli_lint_flags_each_capital_m_ltspice_read_as_milli(
 # Deck encoding
 # --------------------------------------------------------------------------
 
-#: Each micro-sign deck: the codec it is stored in, and whether a build that
-#: decodes a deck as cp1252 still sees a micro sign in it.
+#: Each micro-sign deck and the codec it is stored in.
 MICRO_DECKS = {
-    "deck/micro_cp1252": ("cp1252", True),
-    "deck/micro_utf8": ("utf-8", False),
-    "deck/micro_utf8_bom": ("utf-8-sig", False),
-    "deck/micro_utf16le_bom": ("utf-16-le", True),
-    "deck/micro_utf16le": ("utf-16-le", True),
-    "deck/greek_mu_utf8": ("utf-8", False),
+    "deck/micro_cp1252": "cp1252",
+    "deck/micro_utf8": "utf-8",
+    "deck/micro_utf8_bom": "utf-8-sig",
+    "deck/micro_utf16le_bom": "utf-16-le",
+    "deck/micro_utf16le": "utf-16-le",
+    "deck/greek_mu_utf8": "utf-8",
 }
 
 
-@pytest.mark.parametrize(("case_id", "codec"), [(k, v[0]) for k, v in MICRO_DECKS.items()])
+@pytest.mark.parametrize(("case_id", "codec"), list(MICRO_DECKS.items()))
 def test_each_micro_sign_deck_is_detected_in_the_codec_it_is_stored_in(case_id: str, codec: str):
     data = (INPUTS / rec.CASES.case(case_id).source).read_bytes()
     text, detected = decode_spice_bytes_with_encoding(data)
@@ -347,22 +336,9 @@ def test_each_micro_sign_deck_is_detected_in_the_codec_it_is_stored_in(case_id: 
 
 
 @pytest.mark.parametrize(("build", "case_id"), list(rec.per_build(list(MICRO_DECKS))))
-def test_a_cp1252_reader_loses_a_utf8_micro_sign_and_nothing_else(
-    build: str, case_id: str, tmp_path: Path
-):
-    """LTspice XVII reads ``1µ`` stored as UTF-8 as 1: a million times too
-    large, with no diagnostic. It reads cp1252 and UTF-16 correctly, and
-    LTspice 26 reads every encoding correctly. The server folds the sign to
-    ``u`` for exactly the builds it calls cp1252 readers."""
-    manifest = rec.manifest(build)
-    cp1252_reader = is_cp1252_ltspice_build(manifest["reported_build"])
-    # The executable, before any run on it, gives the same answer as its runs.
-    found = which_ltspice(executable_path(rec.launcher(build)), None)
-    assert found is not None and found.before_24 == cp1252_reader
-    assert cp1252_reader == (rec.generation(build) == "xvii")
-    survives_cp1252 = MICRO_DECKS[case_id][1]
-    expected = 1e-6 if survives_cp1252 or not cp1252_reader else 1.0
-    assert rec.operating_point(build, case_id, tmp_path)["v(a)"] == pytest.approx(expected)
+def test_ltspice_reads_a_micro_sign_in_every_encoding(build: str, case_id: str, tmp_path: Path):
+    """LTspice 26 reads ``1µ`` as 1e-6 in every encoding it is stored in."""
+    assert rec.operating_point(build, case_id, tmp_path)["v(a)"] == pytest.approx(1e-6)
     # Not a line of the log says the suffix was dropped.
     log = rec.recorded(build, f"{case_id}.log").read_bytes().lower()
     assert b"error" not in log
@@ -528,7 +504,7 @@ def test_a_name_two_parts_answer_to_is_refused(tmp_path: Path):
 #: in a node name of ``deck/bytes_in_node_names``.
 UNDEFINED_IN_CP1252 = {0x81: "a", 0x8D: "b", 0x8F: "c", 0x90: "d", 0x9D: "e"}
 
-#: Bytes cp1252 does define, which both builds read as the control character
+#: Bytes cp1252 does define, which LTspice reads as the control character
 #: of the same number all the same: an 8-bit deck is Latin-1 to LTspice. The
 #: server reads the cp1252 character, so a name holding one is not the name
 #: the build saved.
@@ -537,11 +513,10 @@ READ_AS_CP1252_BY_THE_SERVER_ONLY = {0x80: ("f", "€"), 0x93: ("g", "“")}
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_byte_cp1252_leaves_undefined_is_read_as_each_build_reads_it(build: str, tmp_path: Path):
-    """A deck that is not UTF-8 is read a byte at a time by both builds, each
-    byte the character of the same number. XVII saves a node named with one;
-    LTspice 26 takes no control character in a name and echoes the card it
-    refuses, in UTF-8. Either way the name is on record, and for the five
-    bytes cp1252 lacks the server reads the same one."""
+    """A deck that is not UTF-8 is read a byte at a time by LTspice, each byte
+    the character of the same number. LTspice 26 takes no control character in
+    a name and echoes the card it refuses, in UTF-8, so the name is on record,
+    and for the five bytes cp1252 lacks the server reads the same one."""
     case_id = "deck/bytes_in_node_names"
     nodes: set[str] = set()
     for card in lex_deck(deck_text(case_id)).cards:
@@ -549,18 +524,12 @@ def test_a_byte_cp1252_leaves_undefined_is_read_as_each_build_reads_it(build: st
         if line is not None:
             nodes.update(line.nodes)
     assert "�" not in "".join(nodes)
-    if rec.generation(build) == "xvii":
-        saved = set(rec.operating_point(build, case_id, tmp_path))
+    assert not ran(build, case_id)
+    log = rec.recorded(build, f"{case_id}.log").read_bytes()
+    assert b"Expected node name here." in log
 
-        def read_by_the_build(name: str) -> bool:
-            return f"v({name})" in saved
-    else:
-        assert not ran(build, case_id)
-        log = rec.recorded(build, f"{case_id}.log").read_bytes()
-        assert b"Expected node name here." in log
-
-        def read_by_the_build(name: str) -> bool:
-            return f" {name} ".encode() in log
+    def read_by_the_build(name: str) -> bool:
+        return f" {name} ".encode() in log
 
     for byte, letter in UNDEFINED_IN_CP1252.items():
         name = f"n{chr(byte)}{letter}"
@@ -574,7 +543,8 @@ def test_a_byte_cp1252_leaves_undefined_is_read_as_each_build_reads_it(build: st
 def test_every_node_name_holding_a_control_byte_is_named_before_the_run():
     """Each node of ``deck/bytes_in_node_names`` holding a byte from 0x80 to
     0x9F is a lint warning, whichever of the two readings the server shows,
-    and its ``saved_as`` is the name XVII saved (LTspice 26 refused them)."""
+    and its ``saved_as`` is the name read a byte at a time (LTspice 26
+    refused them)."""
     findings = [
         finding
         for finding in lint_input("deck/bytes_in_node_names")
@@ -596,26 +566,18 @@ def test_every_node_name_holding_a_control_byte_is_named_before_the_run():
 def test_byte_85_in_a_comment_ends_the_line_for_ltspice_26_alone(build: str, tmp_path: Path):
     """85 is an ellipsis in cp1252 and the next-line control in Latin-1, and
     it is half of many double-byte characters. LTspice 26 ends the comment
-    there, and what follows is a card: the deck has a third resistor. XVII
-    reads one comment. The server reads it as XVII does, so on LTspice 26 the
-    circuit it describes is not the one that ran; the linter says so unless
-    the session's LTspice is known to be XVII."""
+    there, and what follows is a card: the deck has a third resistor. The
+    server reads one comment, so the circuit it describes is not the one that
+    ran; the linter says so."""
     case_id = "deck/byte_85_in_comment"
     traces = set(rec.operating_point(build, case_id, tmp_path))
-    assert ("i(r3)" in traces) == (rec.generation(build) != "xvii")
+    assert "i(r3)" in traces
     cards = lex_deck(deck_text(case_id)).cards
     assert {card.name for card in cards if card.kind == "instance"} == {"V1", "R1", "R2"}
-    xvii = rec.generation(build) == "xvii"
-    findings = lint_input(
-        case_id, cp1252_reader=rec.manifest(build)["reported_build"] if xvii else None
-    )
-    if xvii:
-        assert findings == []
-    else:
-        (finding,) = findings
-        assert finding["rule_id"] == "byte-85-ltspice"
-        assert finding["at"]["line"] == 5
-        assert finding["evidence"]["read_as_cards"] == ["R3 b 0 1k"]
+    (finding,) = lint_input(case_id)
+    assert finding["rule_id"] == "byte-85-ltspice"
+    assert finding["at"]["line"] == 5
+    assert finding["evidence"]["read_as_cards"] == ["R3 b 0 1k"]
 
 
 # --------------------------------------------------------------------------
@@ -1261,7 +1223,7 @@ async def test_a_charge_or_flux_defined_part_has_two_terminals(
 ):
     """``C1 b 0 Q=100n*x`` and ``L1 c 0 Flux=1m*x``, each behind 1k from a
     1 V step: current flows through each to ground, so the node it sits on
-    stays below the step where both builds measured it. Every reader of the
+    stays below the step where LTspice measured it. Every reader of the
     card's terminals gives both: the graph, the inspect net query and the
     validator."""
     logs = rec.decode_log(build, "deck/keyword_values", tmp_path)
@@ -1292,21 +1254,16 @@ async def test_a_charge_or_flux_defined_part_has_two_terminals(
 def test_a_function_the_directive_check_refuses_fails_in_ltspice(build: str, function: str):
     """``vdb()``, ``phase()`` and ``group_delay()`` are not functions a
     ``.meas`` can call. LTspice 26 stops at the directive and takes none of
-    the deck's measurements; XVII fails that one and takes the others."""
+    the deck's measurements."""
     case_id = f"deck/meas_function_{function}"
     directive = next(line for line in deck_text(case_id).splitlines() if " asked " in line)
     error = validate_directive(directive, "LTspice")
     assert error is not None
     assert error.rule_name == f"{function}_in_meas"
     log = read_spice_text(rec.recorded(build, f"{case_id}.log"))
-    if rec.generation(build) == "xvii":
-        assert 'Measurement "asked" FAIL\'ed' in log
-        assert "before:" in log
-        assert "after:" in log
-    else:
-        assert "No such function defined." in log
-        assert "before:" not in log
-        assert "after:" not in log
+    assert "No such function defined." in log
+    assert "before:" not in log
+    assert "after:" not in log
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -1337,7 +1294,7 @@ def pair_run(build: str, case_id: str, tmp_path: Path) -> tuple[list[str], Measu
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_pair_measured_from_its_two_saved_nodes_passes_the_lint(build: str, tmp_path: Path):
-    """``.save V(in) V(mid)`` with ``FIND V(in,mid)``: both builds take the
+    """``.save V(in) V(mid)`` with ``FIND V(in,mid)``: LTspice takes the
     measurement from the two nodes, the only voltages the raw holds, and
     ``save-meas-coverage`` accepts the deck, reading the pair as its nodes."""
     traces, data = pair_run(build, "deck/save_pair_both_nodes", tmp_path)
@@ -1362,18 +1319,14 @@ def test_saving_a_pair_saves_its_two_nodes(build: str, tmp_path: Path):
 def test_a_node_against_ground_is_not_measured_with_only_the_node_saved(
     build: str, tmp_path: Path
 ):
-    """``.save V(mid)`` with ``FIND V(mid,0)``: neither build takes the
-    measurement. LTspice 26 stops it with "Voltage not found." and XVII prints
-    it FAIL'ed. The raw holds V(mid) alone, and ``save-meas-coverage`` refuses
-    the deck."""
+    """``.save V(mid)`` with ``FIND V(mid,0)``: LTspice 26 does not take the
+    measurement and stops it with "Voltage not found.". The raw holds V(mid)
+    alone, and ``save-meas-coverage`` refuses the deck."""
     traces, data = pair_run(build, "deck/save_pair_to_ground", tmp_path)
     assert traces == ["time", "V(mid)"]
-    if rec.generation(build) == "xvii":
-        assert data["failed_measurements"] == ["vground"]
-    else:
-        assert "vground" not in data["measurements"]
-        log = read_spice_text(rec.recorded(build, "deck/save_pair_to_ground.log"))
-        assert "Voltage not found." in log
+    assert "vground" not in data["measurements"]
+    log = read_spice_text(rec.recorded(build, "deck/save_pair_to_ground.log"))
+    assert "Voltage not found." in log
     assert refusals("deck/save_pair_to_ground") == {"save-meas-coverage"}
 
 
@@ -1443,21 +1396,12 @@ UNKNOWN_INSTANCE_PARAMETER = {
 @pytest.mark.parametrize(
     ("build", "case_id"), [(b, c) for b in rec.BUILDS for c in UNKNOWN_INSTANCE_PARAMETER]
 )
-def test_an_instance_parameter_ltspice_lacks_stops_26_and_xvii_runs_without_it(
-    build: str, case_id: str, tmp_path: Path
-):
+def test_an_instance_parameter_ltspice_lacks_stops_26(build: str, case_id: str):
     """``mulu0`` on BSIM4 and BSIM3, and ``delvto`` on BSIM3, are unknown to
-    both builds. LTspice 26 stops on "Unknown parameter"; XVII prints the same
-    error and runs on with the parameter dropped, so the device draws its twin's
-    current."""
+    LTspice 26, which stops on "Unknown parameter"."""
     assert "Unknown parameter" in read_spice_text(rec.recorded(build, f"{case_id}.log"))
-    if rec.generation(build) == "xvii":
-        i = source_currents(build, case_id, tmp_path)
-        for given, twin in UNKNOWN_INSTANCE_PARAMETER[case_id]:
-            assert i[given] == i[twin]
-    else:
-        assert rec.entry(build, case_id)["exit_code"] == 1
-        assert not rec.has(build, f"{case_id}.raw")
+    assert rec.entry(build, case_id)["exit_code"] == 1
+    assert not rec.has(build, f"{case_id}.raw")
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -1488,17 +1432,11 @@ def test_a_subcircuit_copy_uses_the_model_copy_it_names(build: str, tmp_path: Pa
 @pytest.mark.parametrize("build", rec.BUILDS)
 class TestDeckSemantics:
     def test_a_parameter_named_temp_never_sets_the_temperature(self, build: str, tmp_path: Path):
-        """LTspice 26 refuses ``.param temp=50``; XVII runs the deck at 27
-        degrees as if the line were not there. The lint refuses it for both."""
+        """LTspice 26 refuses ``.param temp=50``, and so does the lint."""
         findings = lint_input("deck/param_temp")
         assert [f["rule_id"] for f in findings if f["severity"] == "error"] == ["temp-as-param"]
-        if rec.generation(build) == "xvii":
-            # 1 V across 1k with tc1=0.01: 1 mA only at the nominal 27 degrees.
-            current = rec.operating_point(build, "deck/param_temp", tmp_path)["i(r1)"]
-            assert current == pytest.approx(1e-3)
-        else:
-            log = read_spice_text(rec.recorded(build, "deck/param_temp.log"))
-            assert '"temp" is a reserved symbol for temperature' in log
+        log = read_spice_text(rec.recorded(build, "deck/param_temp.log"))
+        assert '"temp" is a reserved symbol for temperature' in log
         hot = rec.operating_point(build, "deck/options_temp", tmp_path / "hot")["i(r1)"]
         assert hot == pytest.approx(1 / (1000 * (1 + 0.01 * (50 - 27))), rel=1e-5)
 
@@ -1555,11 +1493,8 @@ def test_ltspice_reads_a_lib_section_name_as_part_of_the_file_name(build: str):
     refuses the deck before the run."""
     assert not ran(build, "deck/lib_section")
     log = read_spice_text(rec.recorded(build, "deck/lib_section.log"))
-    if rec.generation(build) == "xvii":
-        assert 'Could not open library file "corners.lib tt"' in log
-    else:
-        assert "File not found." in log
-        assert ".lib corners.lib tt" in log
+    assert "File not found." in log
+    assert ".lib corners.lib tt" in log
     findings = lint_input("deck/lib_section")
     assert [f["rule_id"] for f in findings if f["severity"] == "error"] == ["lib-section-ltspice"]
 
@@ -1645,21 +1580,15 @@ def test_three_node_q_cards_match_the_export_of_three_pin_transistors(build: str
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_three_node_m_card_is_not_the_card_an_export_writes(build: str, tmp_path: Path):
-    """With a level-1 model LTspice 26 refuses a three-node M card and XVII
-    runs it with the bulk at ground, where the export puts the bulk at the
-    source. The comparison reports the arity and says what to write."""
+    """With a level-1 model LTspice 26 refuses a three-node M card, where the
+    export puts the bulk at the source. The comparison reports the arity and
+    says what to write."""
     case_id = "deck/mos_three_node"
-    if rec.generation(build) == "xvii":
-        read = waves(build, case_id, tmp_path)
-        for stage, at_source, at_ground in (("1", "2", "3"), ("4", "5", "6")):
-            assert same_wave(read[f"v(s{stage})"], read[f"v(s{at_ground})"])
-            assert not same_wave(read[f"v(s{stage})"], read[f"v(s{at_source})"])
-    else:
-        assert not ran(build, case_id)
-        log = read_spice_text(rec.recorded(build, f"{case_id}.log"))
-        assert log.count("Node or model name expected.") == 2
-        assert "M1 vdd gn s1 NM" in log
-        assert "M4 vss gp s4 PM" in log
+    assert not ran(build, case_id)
+    log = read_spice_text(rec.recorded(build, f"{case_id}.log"))
+    assert log.count("Node or model name expected.") == 2
+    assert "M1 vdd gn s1 NM" in log
+    assert "M4 vss gp s4 PM" in log
     text = deck_text(case_id)
     result = compare_graphs(
         text, with_card(text, "M1 vdd gn s1 NM", "M1 vdd gn s1 s1 NM"), reader=LTSPICE_READER
@@ -1705,7 +1634,7 @@ def instance_lines(text: str) -> dict[str, InstanceLine]:
 def test_both_words_of_a_source_that_plays_a_file_were_run_as_its_nodes(
     build: str, case_id: str, tmp_path: Path
 ):
-    """Quoted or not, both builds wire V1 between a and b: v(a) is 0.25 and
+    """Quoted or not, LTspice wires V1 between a and b: v(a) is 0.25 and
     v(b) -0.25, which no reading of b as a value gives."""
     read = waves(build, case_id, tmp_path)
     for name, volts in WAVEFILE_VOLTAGES.items():
@@ -1859,19 +1788,14 @@ def test_every_element_deck_is_listed():
 def test_each_element_ran_on_the_nodes_the_server_reads(build: str, tmp_path: Path):
     """Z2 is Z1 with an area of 2 after its model, and draws twice its
     current. LTspice 26 runs the frequency response analyzer in series between
-    a and b; XVII has no such element."""
+    a and b."""
     for case_id, voltages in ELEMENT_RUNS.items():
         read = rec.operating_point(build, case_id, tmp_path / Path(case_id).name)
         assert {name: read[name] for name in voltages} == pytest.approx(voltages), case_id
     z = rec.operating_point(build, "deck/element_z", tmp_path / "z")
     assert z["v(s2)"] / z["v(s1)"] == pytest.approx(2, rel=0.01)
-    if rec.generation(build) == "xvii":
-        assert not ran(build, "deck/element_fra")
-        log = read_spice_text(rec.recorded(build, "deck/element_fra.log"))
-        assert 'Unknown SPICE device type "@"' in log
-    else:
-        fra = rec.operating_point(build, "deck/element_fra", tmp_path / "fra")
-        assert (fra["v(a)"], fra["v(b)"], fra["i(@1)"]) == pytest.approx((1, 1, 1e-3), rel=1e-4)
+    fra = rec.operating_point(build, "deck/element_fra", tmp_path / "fra")
+    assert (fra["v(a)"], fra["v(b)"], fra["i(@1)"]) == pytest.approx((1, 1, 1e-3), rel=1e-4)
 
 
 @pytest.mark.parametrize("case_id", sorted(ELEMENT_READINGS))
@@ -1916,7 +1840,7 @@ def test_every_reader_takes_an_elements_nodes_as_ltspice_ran_them(case_id: str):
 # A source's own parameters after its value
 # --------------------------------------------------------------------------
 
-#: What both builds ran in deck/source_parameters (a transient): each source
+#: What LTspice ran in deck/source_parameters (a transient): each source
 #: into 1k through Rser=1k, whatever form its value takes, and I1 as a load,
 #: which gives e none of its current.
 SOURCE_VOLTAGES = {"v(a)": 2.5, "v(b)": 1.0, "v(c)": 1.5, "v(d)": 2.0, "v(e)": 0.0}
@@ -2100,7 +2024,7 @@ async def test_the_listings_read_a_source_by_the_rule_an_edit_does(
     case_id: str, state_no_sim, work_dir: Path
 ):
     """``inspect(kind="components")``, the netlist info and the hierarchy
-    read every source of the decks both builds ran, with its value and own
+    read every source of the decks LTspice ran, with its value and own
     parameters as the card view has them."""
     path = work_dir / Path(rec.CASES.case(case_id).source).name
     path.write_bytes((INPUTS / rec.CASES.case(case_id).source).read_bytes())
@@ -2174,17 +2098,10 @@ def test_a_source_that_plays_a_file_has_no_value_to_edit():
 # A .step with nothing to step
 # --------------------------------------------------------------------------
 
-#: What each build says of each deck: LTspice 26 reads neither line as a
-#: directive, and XVII names what is missing.
+#: What LTspice 26 says of each deck: it reads neither line as a directive.
 STEP_REFUSED = {
-    "current": {
-        "deck/step_bare": "Expected device instantiation or directive here.",
-        "deck/step_param_bare": "Expected number here.",
-    },
-    "xvii": {
-        "deck/step_bare": "Empty .step command",
-        "deck/step_param_bare": "Missing step range in .STEP command.",
-    },
+    "deck/step_bare": "Expected device instantiation or directive here.",
+    "deck/step_param_bare": "Expected number here.",
 }
 
 
@@ -2195,7 +2112,7 @@ def test_a_step_with_nothing_to_step_stops_ltspice_and_is_refused_before_the_run
 ):
     assert not ran(build, case_id)
     log = read_spice_text(rec.recorded(build, f"{case_id}.log"))
-    assert STEP_REFUSED[rec.generation(build)][case_id] in log
+    assert STEP_REFUSED[case_id] in log
     blocking = [f["rule_id"] for f in lint_input(case_id) if f["severity"] == "error"]
     assert blocking == ["step-without-values-ltspice"]
     (step,) = [
@@ -2215,7 +2132,7 @@ def test_a_step_with_values_and_a_comment_passes():
 
 
 def test_no_recorded_step_that_ran_is_refused():
-    """Every ``.step`` line of every recorded deck both builds ran passes the
+    """Every ``.step`` line of every recorded deck LTspice ran passes the
     check: it refuses only what LTspice refuses."""
     checked = 0
     for case in rec.CASES.cases:
@@ -2242,23 +2159,15 @@ def _log(build: str, case_id: str) -> str:
     return read_spice_text(rec.recorded(build, f"{case_id}.log"))
 
 
-#: The body LTspice XVII runs of a subcircuit defined twice: the last (2k).
-#: LTspice 26 refuses the deck.
-LAST_BODY_RUN_BY_XVII = 2000.0
-
 #: Who reads the deck on each recorded build, as a run names it.
-_RECORDED_READER = {
-    "ltspice26": Producer("ltspice", "LTspice 26.1.1 for Windows", None),
-    "ltspice17": Producer("ltspice", "Linear Technology Corporation LTspice XVII", None),
-}
+_RECORDED_READER = {"ltspice26": Producer("ltspice", "LTspice 26.1.1 for Windows", None)}
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_subcircuit_defined_twice(build: str, tmp_path: Path):
     """LTspice 26 refuses the deck ("more than one sub-circuit definition with
     this name, which is ill-formed"), and the server's checks refuse it
-    before a run; XVII runs the second body (2k), which the server reads for
-    it (``spice_lex.definition_rule``)."""
+    before a run (``spice_lex.definition_rule``)."""
     case_id = "deck/subckt_defined_twice"
     reader = _RECORDED_READER[build]
     text = deck_text(case_id)
@@ -2270,21 +2179,12 @@ def test_a_subcircuit_defined_twice(build: str, tmp_path: Path):
         for f in lint_deck(text, path, "ltspice", "LTspice", reader=reader)
         if f["severity"] == "error"
     }
-    if rec.generation(build) == "xvii":
-        assert ran(build, case_id)
-        v_in = rec.operating_point(build, case_id, tmp_path)["v(in)"]
-        assert v_in == LAST_BODY_RUN_BY_XVII
-        (body,) = graph.subckts["amp"].components
-        assert body.value is not None
-        assert parse_spice_value(body.value) == v_in
-        assert lint == set()
-    else:
-        assert not ran(build, case_id)
-        assert LTSPICE_26_REFUSAL in _log(build, case_id)
-        assert "amp" not in graph.subckts
-        assert lint == {"subckt-defined-twice"}
-        (record,) = graph.duplicate_subckts
-        assert record.reason is not None and LTSPICE_26_REFUSAL in record.reason
+    assert not ran(build, case_id)
+    assert LTSPICE_26_REFUSAL in _log(build, case_id)
+    assert "amp" not in graph.subckts
+    assert lint == {"subckt-defined-twice"}
+    (record,) = graph.duplicate_subckts
+    assert record.reason is not None and LTSPICE_26_REFUSAL in record.reason
 
 
 #: What v(a) is when a build reads the copy of the data file beside the deck;
@@ -2295,10 +2195,9 @@ DATA_BESIDE_THE_DECK = 0.5
 @pytest.mark.parametrize("build", rec.BUILDS)
 @pytest.mark.parametrize("stem", ["relative_wavefile", "relative_pwl_file"])
 def test_a_relative_data_file_is_read_beside_the_deck(build: str, stem: str, tmp_path: Path):
-    """Both builds read ``data/level.wav`` and ``data/level.txt`` from the
-    deck's folder, not the folder they were started in, and fail when only
-    that folder holds the file: LTspice 26 "Could not open wavefile." or
-    "File ... not found.", XVII "Could not open"."""
+    """LTspice reads ``data/level.wav`` and ``data/level.txt`` from the deck's
+    folder, not the folder it was started in, and fails when only that folder
+    holds the file: "Could not open wavefile." or "File ... not found."."""
     raw = rec.decode(build, f"deck/{stem}", tmp_path).raw
     assert set(np.asarray(raw.get_wave("V(a)", 0)).round(6)) == {DATA_BESIDE_THE_DECK}
     alone = f"deck/{stem}_cwd_only"
@@ -2366,7 +2265,7 @@ def test_which_folder_a_relative_data_path_in_an_included_file_is_read_from(
     ), level
 
 
-#: ``V1 a 0 wavefile level.wav``, with no ``=``: both builds play the file, and
+#: ``V1 a 0 wavefile level.wav``, with no ``=``: LTspice plays the file, and
 #: the source view reads ``wavefile level.wav`` as the source's value. The
 #: reader of data cards (``scan_data_references``) reads it as playing the file,
 #: so staging copies it and a recoverable run checks it is frozen.
@@ -2389,7 +2288,7 @@ def test_a_wavefile_written_without_equals_is_played(build: str, tmp_path: Path)
 async def test_a_recoverable_run_does_not_refuse_a_wavefile_without_equals(
     config: ServerConfig, work_dir: Path
 ):
-    """The card both builds play (the test above) is staged and its file
+    """The card LTspice plays (the test above) is staged and its file
     frozen, so the deck check a recoverable run makes passes it, as it passes
     ``wavefile=`` (``test_a_recoverable_run_checks_a_source_that_plays_a_file``).
     What refuses this run, if anything, is a later stage, and names no file."""
@@ -2425,7 +2324,7 @@ DIRECTIVE_SPELLINGS = {
 @pytest.mark.parametrize("case_id", sorted(DIRECTIVE_SPELLINGS))
 def test_a_short_or_variant_directive_name_is_read(build: str, case_id: str, tmp_path: Path):
     """``.opt``, ``.params`` and ``.function`` are read as ``.options``,
-    ``.param`` and ``.func`` on both builds, and the checks pass each deck."""
+    ``.param`` and ``.func``, and the checks pass each deck."""
     v_a = rec.operating_point(build, case_id, tmp_path)["v(a)"]
     assert v_a == pytest.approx(DIRECTIVE_SPELLINGS[case_id], rel=1e-6)
     assert refusals(case_id) == set()
@@ -2439,9 +2338,9 @@ def test_fourier_is_read_as_four(build: str):
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_save_in_an_included_file_is_read(build: str, tmp_path: Path):
-    """``probes.inc`` holds ``.save V(in)``: both builds save V(in) alone and
-    so do not take the ``.meas`` of V(out) (LTspice 26 "Voltage not found.",
-    XVII FAIL'ed). A list split between the deck and the file saves both."""
+    """``probes.inc`` holds ``.save V(in)``: LTspice saves V(in) alone and so
+    does not take the ``.meas`` of V(out) ("Voltage not found."). A list split
+    between the deck and the file saves both."""
     traces, data = pair_run(build, "deck/save_in_include", tmp_path)
     assert traces == ["time", "V(in)"]
     taken = {
@@ -2460,13 +2359,10 @@ def test_a_global_named_inside_a_body_is_the_global(build: str, tmp_path: Path):
     assert refusals("deck/global_in_body") == set()
 
 
-#: How each build refuses a Z, O or U card naming a model nothing defines. The
+#: How LTspice refuses a Z, O or U card naming a model nothing defines. The
 #: server's checks pass all three decks: no rule asks whether an element's
 #: model is defined, so the run is what fails.
-UNDEFINED_ELEMENT_MODEL_PASSED_BY_THE_CHECKS = {
-    "current": 'Undefined model "{model}".',
-    "xvii": 'Unable to find definition of model "{model}"',
-}
+UNDEFINED_ELEMENT_MODEL_PASSED_BY_THE_CHECKS = 'Undefined model "{model}".'
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -2483,24 +2379,23 @@ def test_an_undefined_element_model_stops_the_run(build: str, case_id: str, mode
     each log back unchanged), and the failure is classified as a missing
     model naming it."""
     assert not ran(build, case_id)
-    wording = UNDEFINED_ELEMENT_MODEL_PASSED_BY_THE_CHECKS[rec.generation(build)]
+    wording = UNDEFINED_ELEMENT_MODEL_PASSED_BY_THE_CHECKS
     assert wording.format(model=model) in _log(build, case_id)
     errors = extract_log_diagnostics(rec.recorded(build, f"{case_id}.log"))["errors"]
     assert classify_failure_code(errors) == ("missing_model", {"missing_refs": [model]})
     assert refusals(case_id) == set()
 
 
-#: Both builds run ``10Ω`` as 10 ohms; the server's value parser refuses it,
+#: LTspice runs ``10Ω`` as 10 ohms; the server's value parser refuses it,
 #: and the lint only warns of a non-ASCII suffix (``value-suffix-nonascii``).
 READ_AS_TEN_BY_LTSPICE_AND_REFUSED_BY_THE_VALUE_PARSER = "10Ω"
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_value_written_with_an_ohm_sign_is_its_number(build: str, tmp_path: Path):
-    """``10Ω`` runs as 10 ohms in UTF-8, in UTF-16 and in cp1253 on both
-    builds (cp1252 has no ohm sign; XVII reads the UTF-8 bytes as two cp1252
-    letters, which it skips as it skips any unit). The checks pass the
-    decks, and the server's value parser refuses the value."""
+    """``10Ω`` runs as 10 ohms in UTF-8, in UTF-16 and in cp1253 (cp1252 has
+    no ohm sign). The checks pass the decks, and the server's value parser
+    refuses the value."""
     for stem in ("ohm_utf8", "ohm_utf16le_bom", "ohm_cp1253"):
         assert rec.operating_point(build, f"deck/{stem}", tmp_path / stem)["v(a)"] == 10.0
         assert refusals(f"deck/{stem}") == set()
@@ -2510,7 +2405,7 @@ def test_a_value_written_with_an_ohm_sign_is_its_number(build: str, tmp_path: Pa
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_params_with_no_space_after_the_colon_is_passed(build: str, tmp_path: Path):
-    """``X1 a 0 sub params:g=3`` runs with g=3 (3000 V) on both builds."""
+    """``X1 a 0 sub params:g=3`` runs with g=3 (3000 V)."""
     assert rec.operating_point(build, "deck/params_no_space", tmp_path)["v(a)"] == 3000.0
     assert refusals("deck/params_no_space") == set()
 
@@ -2525,21 +2420,18 @@ def test_a_lib_path_holding_a_space_is_one_path(build: str, tmp_path: Path):
     assert refusals("deck/lib_path_space_unquoted") == set()
 
 
-#: The spelling of XAMP's node mid each build's ``.meas`` takes when the
-#: settings save subcircuit nodes; on the defaults neither build takes either.
-OWN_MEAS_SPELLING = {"current": "deck/meas_subckt_node_x", "xvii": "deck/meas_subckt_node_no_x"}
+#: The spelling of XAMP's node mid LTspice's ``.meas`` takes when the settings
+#: save subcircuit nodes; on the defaults it takes neither.
+OWN_MEAS_SPELLING = "deck/meas_subckt_node_x"
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_measurement_of_a_node_inside_a_subcircuit(build: str):
-    """LTspice 26 takes ``V(xamp:mid)`` and XVII ``V(amp:mid)``, each only with
-    the subcircuit's nodes saved: on the defaults both fail (LTspice 26
-    "Voltage not found.", XVII FAIL'ed), and the other build's spelling fails
-    either way. Linted for the build that runs it, the other build's
-    spelling is refused and the build's own is a warning
-    (``tests/test_names_through_the_resolver.py``); for no known build,
-    neither is refused, as which spelling the run takes is not established."""
-    taken = OWN_MEAS_SPELLING[rec.generation(build)]
+    """LTspice 26 takes ``V(xamp:mid)`` only with the subcircuit's nodes
+    saved: on the defaults it fails ("Voltage not found."), and ``V(amp:mid)``
+    fails either way. Linted, ``V(amp:mid)`` is refused and the own spelling
+    is a warning (``tests/test_names_through_the_resolver.py``)."""
+    taken = OWN_MEAS_SPELLING
     for stem in ("deck/meas_subckt_node_x", "deck/meas_subckt_node_no_x"):
         for suffix in ("", "_saved"):
             data = parse_measurements(rec.recorded(build, f"{stem}{suffix}.log"))
@@ -2554,15 +2446,14 @@ def test_a_measurement_of_a_node_inside_a_subcircuit(build: str):
             if f["severity"] == "error"
         }
         assert refused == (set() if stem == taken else {"save-meas-coverage"})
-        assert refusals(stem) == set()
+        assert refusals(stem) == refused
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_options_seed_is_refused_and_draws_repeat_without_it(build: str, tmp_path: Path):
-    """Neither build takes ``.options seed`` (LTspice 26 "syntax error", XVII
-    "unrecognized option"), which the checks pass. With no seed, ``mc()``,
-    ``gauss()`` and ``flat()`` draw the same numbers on every run of a build,
-    and other numbers on the other build."""
+    """LTspice 26 does not take ``.options seed`` ("syntax error"), which the
+    checks pass. With no seed, ``mc()``, ``gauss()`` and ``flat()`` draw the
+    same numbers on every run."""
     for stem in ("seed_7", "seed_7_again", "seed_8"):
         assert not ran(build, f"deck/{stem}")
     assert refusals("deck/seed_7") == set()

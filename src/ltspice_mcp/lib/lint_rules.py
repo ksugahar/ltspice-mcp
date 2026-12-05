@@ -136,9 +136,6 @@ class _LintContext:
     ngbehavior: str | None = None
     # The codec the deck itself was decoded in.
     codec: str = "utf-8"
-    # An LTspice the session knows reads decks as cp1252 (XVII or earlier),
-    # with the evidence; None when nothing shows one.
-    cp1252_reader: str | None = None
     # Which definition of a subcircuit defined twice the deck's reader keeps
     # (``spice_lex.definition_rule``); None reads as the family's reader of
     # no known build.
@@ -328,20 +325,6 @@ def _coverage(context: _LintContext) -> _Coverage | None:
         for text in _probe_signals(probe, context)
     ]
     patterns = [probe.text for _card, probe in probes if probe_is_pattern(probe)]
-    if any(entry.read.voids_save for entry in saved):
-        if len(saves) == 1:
-            # XVII refuses the whole .save and saves every signal, as with no
-            # .save at all (recorded: raw/save_subckt_names on XVII).
-            return _Coverage(saved, measured, listed=False, patterns=[])
-        # What XVII does with a deck's other .save cards is not recorded.
-        unsettled = DeckSignal(
-            None,
-            "XVII refuses a .save naming a path it does not store and saves every "
-            "signal instead; what it does with the deck's other .save cards is not "
-            "recorded",
-            established=False,
-        )
-        saved = [*saved, _Read(saves[0].card, ".save", unsettled)]
     return _Coverage(saved, measured, listed=bool(saves), patterns=patterns)
 
 
@@ -514,8 +497,8 @@ def _meas_subckt_node_unsaved_ltspice(context: _LintContext, rule: LintRule) -> 
                     "directive": entry.card.body,
                     "reason": (
                         "LTspice keeps a node inside a subcircuit only when its 'Save "
-                        "subcircuit node voltages' setting is on, which is off by default "
-                        "on LTspice 26 and XVII, and the measurement fails without it. "
+                        "subcircuit node voltages' setting is on, which is off by default, "
+                        "and the measurement fails without it. "
                         f"Name it in a .save ({entry.text.strip()}) to have it kept."
                     ),
                 },
@@ -551,13 +534,13 @@ def _meas_ngspice_batch(
 
 
 #: The functions whose angle LTspice's .meas evaluator reads or returns in the
-#: unit its RadianMeasure setting names, which is degrees on the defaults of
-#: LTspice 26 and XVII. A B source uses radians. The hyperbolic functions take
+#: unit its RadianMeasure setting names, which is degrees on LTspice's
+#: defaults. A B source uses radians. The hyperbolic functions take
 #: no angle and give the same value in either unit.
 MEAS_ANGLE_FUNCTIONS = frozenset({"sin", "cos", "tan", "asin", "acos", "atan", "atan2"})
 
 MEAS_ANGLE_REASON = (
-    "On the default settings of LTspice 26 and XVII, sin, cos, tan, asin, acos, "
+    "On LTspice's default settings, sin, cos, tan, asin, acos, "
     "atan and atan2 take and give degrees inside a .meas and radians inside a "
     "B source: atan2(1,1) is 45 in a .meas and 0.785398 in a B source, and "
     "cos(pi) is 0.998497 against -1. The .meas unit is the per-user setting "
@@ -863,8 +846,7 @@ def _analysis_count_ltspice(
     rule: LintRule,
 ) -> list[LintFinding]:
     """LTspice runs one analysis a deck, with ``.op`` allowed beside it; two
-    stop the run ("More than one analysis specified." on LTspice 26, a fatal
-    error on XVII, recorded on both)."""
+    stop the run ("More than one analysis specified.", recorded)."""
     analyses = [
         (file.path, card)
         for file in context.files
@@ -898,8 +880,7 @@ def _meas_function_ltspice(
     rule: LintRule,
 ) -> list[LintFinding]:
     """A ``.meas`` calling a function only LTspice's waveform viewer has: LTspice
-    26 stops at the directive and takes no measurement, XVII fails that one
-    (recorded on both)."""
+    stops at the directive and takes no measurement (recorded)."""
     findings = []
     for card in context.cards:
         refused = meas_functions_refused(card, "LTspice") if card.kind == "meas" else []
@@ -926,8 +907,7 @@ def _meas_name_ltspice(
     rule: LintRule,
 ) -> list[LintFinding]:
     """A ``.meas`` named for a constant of the expression evaluator (``e``, ``k``,
-    ``pi``, ``q``): LTspice 26 refuses the deck, XVII skips that measurement
-    (recorded on both)."""
+    ``pi``, ``q``): LTspice refuses the deck (recorded)."""
     return [
         _finding(
             context,
@@ -1419,7 +1399,7 @@ def definition_sites(
     of ``definitions`` keeps no definition of (``spice_lex.subckt_definitions``),
     at its first definition: the cards the linter's two rules and
     ``verify_circuit``'s syntax check report, so both say the same thing. A
-    name the reader settles (ngspice's first, XVII's last of two) is no site:
+    name the reader settles (ngspice's first) is no site:
     every reader of a body reads the definition in force."""
     sites: list[DefinitionSite] = []
     for answer in subckt_definitions(cards, definitions).unsettled.values():
@@ -1476,36 +1456,13 @@ def deck_generator(text: str) -> str | None:
 
     Only the first lines are read: the exporter writes the header at the top.
     The header ends in a full stop the build's own name does not have, so it
-    is left off and the name reads as the log's banner does. LTspice XVII
-    writes no such line.
+    is left off and the name reads as the log's banner does.
     """
     for line in text.split("\n", 8)[:8]:
         match = _GENERATOR_RE.match(line.strip())
         if match:
             return match.group(1).rstrip(".")
     return None
-
-
-# An LTspice export opens with the path of the schematic it came from. LTspice
-# 24 and later follow it with the ``* Generated by`` line; XVII writes the path
-# alone, so an export that names its schematic and no generator is XVII's or
-# an earlier build's.
-_EXPORT_SOURCE_RE = re.compile(r"(?i)^\*\s*(?:[a-z]:|\\\\)[^\r\n]*\.asc$")
-UNNAMED_EXPORT_WRITER = "LTspice XVII or earlier (an export that names no generator)"
-
-
-def export_writer(text: str) -> str | None:
-    """The LTspice that exported a deck, as far as the deck itself shows.
-
-    The build its ``* Generated by`` line names; otherwise, for a deck that
-    opens with the path of its schematic as an export does,
-    :data:`UNNAMED_EXPORT_WRITER`; otherwise None.
-    """
-    named = deck_generator(text)
-    if named is not None:
-        return named
-    first = text.lstrip("\ufeff").split("\n", 1)[0].strip()
-    return UNNAMED_EXPORT_WRITER if _EXPORT_SOURCE_RE.match(first) else None
 
 
 def value_suffix_evidence(site: ValueSuffixSite, *, generated_by: str | None) -> dict[str, Any]:
@@ -1603,13 +1560,10 @@ _BYTE_85 = bytes([0x85]).decode("cp1252")
 def _byte_85_ltspice(context: _LintContext, rule: LintRule) -> list[LintFinding]:
     """A byte 0x85 in an 8-bit file, with a card after it on the same line.
 
-    LTspice 24 and later end the line at that byte, so what follows it is read
-    as a card of its own; XVII reads one line, as the server does. The byte is
-    an ellipsis typed in a Western editor, and half of many double-byte
-    characters. Silent when the session's LTspice is known to be XVII.
+    LTspice ends the line at that byte, so what follows it is read as a card
+    of its own. The byte is an ellipsis typed in a Western editor, and half of
+    many double-byte characters.
     """
-    if context.cp1252_reader is not None:
-        return []
     findings: list[LintFinding] = []
     for path, text, _cards, codec in context.files:
         if codec != "cp1252" or _BYTE_85 not in text:
@@ -1631,10 +1585,9 @@ def _byte_85_ltspice(context: _LintContext, rule: LintRule) -> list[LintFinding]
                         "read_as_cards": cards,
                         "reason": (
                             "byte 0x85, shown here as an ellipsis, ends the line for "
-                            "LTspice 24 and later, which read an 8-bit file as Latin-1, "
-                            "where it is the next-line control. What follows it is read "
-                            "as a card of its own; LTspice XVII reads one line. Remove "
-                            "the byte, or save the file as UTF-8."
+                            "LTspice, which reads an 8-bit file as Latin-1, where it is "
+                            "the next-line control. What follows it is read as a card of "
+                            "its own. Remove the byte, or save the file as UTF-8."
                         ),
                     },
                 )
@@ -1651,9 +1604,8 @@ def _node_control_byte_ltspice(context: _LintContext, rule: LintRule) -> list[Li
     """A node name in an 8-bit file holding a byte from 0x80 to 0x9F.
 
     LTspice reads each such byte as a control character, where the server
-    shows cp1252's character for most of them. LTspice 26 refuses the card
-    ("Expected node name here."); XVII runs it and saves the name with the
-    control character, which is not the name the server reads.
+    shows cp1252's character for most of them. LTspice refuses the card
+    ("Expected node name here.").
     """
     findings: list[LintFinding] = []
     for path, text, cards, codec in context.files:
@@ -1682,10 +1634,8 @@ def _node_control_byte_ltspice(context: _LintContext, rule: LintRule) -> list[Li
                             "reason": (
                                 f"node {node!r} holds a byte from 0x80 to 0x9F, which "
                                 "LTspice reads as a control character in an 8-bit "
-                                "file. LTspice 26 refuses the card; XVII runs it and "
-                                "saves the node under that control character, so ask "
-                                "for its signal by the saved name. Rename the node "
-                                "with ASCII to avoid both."
+                                "file, and refuses the card. Rename the node with "
+                                "ASCII."
                             ),
                         },
                     )
@@ -1787,8 +1737,7 @@ RULES: tuple[LintRule, ...] = (
     LintRule(
         "lib-sections-dropped-ngspice", "blocking", _lib_read_nothing_ngspice, family="ngspice"
     ),
-    # Blocking: LTspice refuses each of these decks before it runs, or, on XVII
-    # for a .meas function or name, fails the measurement the caller asked for.
+    # Blocking: LTspice refuses each of these decks before it runs.
     LintRule("analysis-count-ltspice", "blocking", _analysis_count_ltspice, family="ltspice"),
     LintRule("meas-function-ltspice", "blocking", _meas_function_ltspice, family="ltspice"),
     LintRule("meas-name-ltspice", "blocking", _meas_name_ltspice, family="ltspice"),
@@ -1797,12 +1746,10 @@ RULES: tuple[LintRule, ...] = (
     LintRule(
         "step-without-values-ltspice", "blocking", _step_without_values_ltspice, family="ltspice"
     ),
-    # A warning, not blocking: LTspice 24 and later run another circuit than
-    # the one the server reads, XVII the same one, and which build will run
-    # the deck is not always known here.
+    # A warning, not blocking: LTspice runs another circuit than the one the
+    # server reads, and says nothing of it.
     LintRule("byte-85-ltspice", "warning", _byte_85_ltspice, family="ltspice"),
-    # A warning: LTspice 26 refuses the card and says so in its log, while
-    # XVII runs it under a name the server does not spell the same way.
+    # A warning: LTspice refuses the card and says so in its log.
     LintRule("node-control-byte-ltspice", "warning", _node_control_byte_ltspice, family="ltspice"),
     LintRule("model-missing", "blocking", _model_missing),
     # One rule per validate_netlist_arity check, each at the disposition its
@@ -1825,10 +1772,9 @@ RULES: tuple[LintRule, ...] = (
     # A warning: the deck runs, but a parameter given twice is read one way or
     # the other, and which is not recorded here.
     LintRule("duplicate-param", "warning", _duplicate_param),
-    # A warning: LTspice 26 and XVII each refuse two top-level cards with one
-    # spelling of a reference (recorded: log/err_duplicate_name), so that run
-    # fails with the simulator's own error; what either does with other
-    # repeats is not recorded.
+    # A warning: LTspice refuses two top-level cards with one spelling of a
+    # reference (recorded: log/err_duplicate_name), so that run fails with the
+    # simulator's own error; what it does with other repeats is not recorded.
     LintRule("repeated-reference", "warning", _repeated_reference),
     # Blocking: LTspice 26 refuses a deck that defines one subcircuit twice
     # (recorded: deck/subckt_defined_twice), so the run would fail.
@@ -1924,7 +1870,6 @@ def lint_deck(
     includes: Sequence[tuple[Path, str, str]] = (),
     ngbehavior: str | None = None,
     codec: str = "utf-8",
-    cp1252_reader: str | None = None,
     reader: Producer | None = None,
 ) -> list[LintFinding]:
     """Run all unsuppressed rules and return fixable findings only.
@@ -1933,9 +1878,7 @@ def lint_deck(
     text, codec) snapshots so rules resolve declarations through the snapshot
     instead of re-reading the deck's rewritten references from disk. ``codec``
     is the one the deck was decoded in, as each snapshot's is
-    (``StagedFile.codec``); ``cp1252_reader`` is the evidence that the
-    session's LTspice reads decks as cp1252 (``services.cp1252_ltspice``).
-    ``reader`` is who will read the deck (``services.deck_producer``); None
+    (``StagedFile.codec``). ``reader`` is who will read the deck (``services.deck_producer``); None
     reads it as the family's reader of no known build.
     """
     suppressed = set(suppress)
@@ -1949,7 +1892,6 @@ def lint_deck(
         includes=tuple(includes),
         ngbehavior=ngbehavior,
         codec=codec,
-        cp1252_reader=cp1252_reader,
         definitions=definition_rule(reader or Producer(family, None, None)),
         reader=reader or Producer(family, None, None),
     )

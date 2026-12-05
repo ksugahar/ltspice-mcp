@@ -111,7 +111,6 @@ from ltspice_mcp.lib.response_budget import estimate_tokens
 from ltspice_mcp.lib.result_kinds import AC_SHAPED
 from ltspice_mcp.lib.result_observations import (
     coarse_waveform_observation,
-    compressed_xvii_observation,
     deck_observation_inputs,
     measurements_failed_in_every_run,
     one_note_per_cause,
@@ -125,7 +124,6 @@ from ltspice_mcp.tools._base import (
     DIAGNOSTICS_COVERAGE_SCHEMA,
     HINT_SCHEMA,
     MEASUREMENT_STATS_SCHEMA,
-    NOT_ESTABLISHED_SCHEMA,
     PAGE_OF_SCHEMA,
     PRINTED_ONCE_SCHEMA,
     ROWS_WITHOUT_TARGET,
@@ -958,7 +956,6 @@ def _serialize_run(run: _ResolvedRun) -> dict[str, Any]:
         "trusted_job_artifact": run.source.trusted_job_artifact,
         "job_id": run.job_id,
         "producer": asdict(run.source.producer) if run.source.producer is not None else None,
-        "device_table_withheld": run.source.device_table_withheld,
     }
 
 
@@ -992,7 +989,6 @@ def _deserialize_runs(item: result_store.ResultSet, state: SessionState) -> list
                     identity=dict(data.get("identity") or {}),
                     trusted_job_artifact=bool(data.get("trusted_job_artifact")),
                     producer=_stored_producer(data.get("producer")),
-                    device_table_withheld=data.get("device_table_withheld"),
                 ),
                 job_id=data.get("job_id"),
             )
@@ -1183,11 +1179,7 @@ async def _capture_ltspice_raws(
 ) -> None:
     """Read the raw of each run that may be LTspice's compressed transient,
     for a recipe that reads only the log, so the reply can say the run was
-    left coarse. LTspice XVII computes its own .meas results from points its
-    compressed raw does not hold (``raw/compress_1mv``: within 0.25% of the
-    uncompressed run's, where values read from the stored points were up to
-    1.15% off), and the observation says so by build. Read before the log
-    is, the capture serves both. A raw whose header says it is no compressed
+    left coarse. Read before the log is, the capture serves both. A raw whose header says it is no compressed
     transient is not read, and one that is absent or cannot be read is not
     this recipe's failure."""
     for run in runs:
@@ -1208,20 +1200,13 @@ async def _may_be_coarse(source: services.AnalysisSource) -> bool:
 def _coarse_waveform_observations(
     runs: list[_ResolvedRun],
     captures: Mapping[_CaptureKey, ParsedArtifacts],
-    *,
-    samples: bool = True,
 ) -> list[Observation]:
-    """The transient runs a unit read that waveform compression left coarse,
-    and the LTspice XVII ones it saved compressed that are not coarse
-    (``services.compression_drops_points``).
+    """The transient runs a unit read that waveform compression left coarse.
 
-    Every value read from such a run is interpolated across its gaps. Only a
-    run whose samples were read has them to look at; the evidence is the first
-    such run's. A unit that read only the log (the measurements recipe) took
-    no samples, so it is told only of a coarse run.
+    Every value read from such a run is interpolated across its gaps; the
+    evidence is the first such run's.
     """
     coarse: list[tuple[str, dict[str, float]]] = []
-    dropped: list[str] = []
     for run in runs:
         artifacts = captures.get(_capture_key(run.source))
         if artifacts is None or artifacts.raw is None:
@@ -1230,16 +1215,10 @@ def _coarse_waveform_observations(
             raw = services.select_raw(artifacts, run.source.plot_index)
             if (found := services.coarse_waveform(run.source, raw)) is not None:
                 coarse.append((run.label, found))
-            elif samples and services.compression_drops_points(run.source, raw):
-                dropped.append(run.label)
     observations = []
     if coarse:
         observations.append(
             Observation.of(coarse_waveform_observation(coarse, run_cap=_SOLVE_FAILURE_RUN_CAP))
-        )
-    if dropped:
-        observations.append(
-            Observation.of(compressed_xvii_observation(dropped, run_cap=_SOLVE_FAILURE_RUN_CAP))
         )
     return observations
 
@@ -2268,9 +2247,8 @@ def _measurements_compact(value: dict[str, Any]) -> dict[str, Any]:
     ``failed_measurements`` (LTspice printed it failed), ``unreadable``
     (LTspice printed something other than a finite number, quoted: LTspice 26
     prints a stepped FRA's gain margin ``infdB``, recorded as
-    ``raw/fra_step``), ``answer_unknown`` (which field holds the result is not
-    known) and ``not_established`` (the printed value is not established as
-    the result). A stepped run's per-name spread is its answer, so it gets
+    ``raw/fra_step``) and ``answer_unknown`` (which field holds the result is
+    not known). A stepped run's per-name spread is its answer, so it gets
     none of this, and neither does an empty selection.
     """
     stats = value.get("stats")
@@ -3079,10 +3057,9 @@ _ATTRIBUTED_VALUE_SCHEMA: dict[str, Any] = {
                 "printed beside a result that is its value}. A null in 'measured' is "
                 "named once by why: 'failed_measurements' (LTspice printed it failed), "
                 "'unreadable' {name: {line, reason, steps}} (it printed something "
-                "other than a finite number for the result, quoted in reason), "
+                "other than a finite number for the result, quoted in reason) or "
                 "'answer_unknown' {name: reason} (which field holds the result is not "
-                "known) or 'not_established' {name: {steps, reason}} (what it printed "
-                "is not established as the result). 'printed_once' {name: "
+                "known). 'printed_once' {name: "
                 "{step_count, step, reason}} names a value the log printed once for a "
                 "run of several steps (a stepped .op), with the step whose value it is "
                 "where that is established. Its 'stats' block is left off the default "
@@ -3132,15 +3109,6 @@ _ATTRIBUTED_VALUE_SCHEMA: dict[str, Any] = {
                         "The measurements whose 'measured' is null because which "
                         "field of what the log printed holds the result is not "
                         "known, with why."
-                    ),
-                },
-                "not_established": {
-                    "type": "object",
-                    "additionalProperties": NOT_ESTABLISHED_SCHEMA,
-                    "description": (
-                        "The measurements with a step whose printed value is not "
-                        "established as the result, such as a 0 LTspice XVII prints "
-                        "for a failed step: no number is given for those steps."
                     ),
                 },
                 # An inline waveform's samples: the axis and each signal's
@@ -4247,14 +4215,7 @@ async def _evaluate_unit(
     observations.extend(_value_observations(key, records))
     observations.extend(_log_precision_observations(records))
     observations.extend(
-        await asyncio.to_thread(
-            functools.partial(
-                _coarse_waveform_observations,
-                samples=not isinstance(recipe, MeasurementsRecipe),
-            ),
-            eligible_runs,
-            captures,
-        )
+        await asyncio.to_thread(_coarse_waveform_observations, eligible_runs, captures)
     )
     return WorkUnit(
         key=key,

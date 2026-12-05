@@ -1,7 +1,7 @@
 The server read some cards' nodes differently from LTspice, so `inspect`,
 `verify_circuit`'s comparison and node checks, and the lint before a run
 could miss a node or count a word that is not one. They now read each card
-as LTspice 26 and XVII were recorded running it:
+as LTspice was recorded running it:
 
 - a source that plays a .wav file (`V1 a b wavefile="in.wav"`) has both
   words as its nodes, where the second was read as its value;
@@ -12,7 +12,7 @@ as LTspice 26 and XVII were recorded running it:
   shows in a comparison;
 - a MESFET's word after its model (`Z2 d g s nmf 2`) is its area, where it
   was read as the model and the model as a fourth node;
-- LTspice 26's frequency response analyzer (`@1 a b ...`) has two nodes,
+- LTspice's frequency response analyzer (`@1 a b ...`) has two nodes,
   where the second was read as a model.
 
 Such cards with too few nodes are now refused by the `element-arity` check.

@@ -106,7 +106,7 @@ async def test_a_dc_sweep_and_a_noise_run_have_panes_of_their_own(
 async def test_a_file_ltspice_26_wrote_keeps_its_other_sections(asc_state, sheet: Path):
     """LTspice 26 writes the file in UTF-8 and with a micro sign in a unit; the
     section the op does not name keeps its text, in the encoding written here."""
-    existing = recorded("ltspice26", "plot/math.plt").read_bytes()
+    existing = recorded("ltspice26", "plot/math_grid.plt").read_bytes()
     assert "µ".encode() in existing
     plot = sheet.with_suffix(".plt")
     plot.write_bytes(existing)
@@ -123,7 +123,6 @@ async def test_a_file_ltspice_26_wrote_keeps_its_other_sections(asc_state, sheet
     ("build", "name"),
     [
         ("ltspice26", "plot/math.plt"),
-        ("ltspice17", "plot/math_grid.plt"),
         ("ltspice26", "plot/math_grid.plt"),
     ],
 )
@@ -213,22 +212,6 @@ async def test_a_pane_with_no_trace_is_refused_by_the_model(asc_state, sheet: Pa
         )
 
 
-async def test_a_file_in_two_encodings_is_refused_and_left_alone(asc_state, sheet: Path):
-    """LTspice XVII saving over a file in LTspice 26's encoding leaves its own
-    UTF-16 section followed by the old file's bytes; the op will not guess at it."""
-    mixed = recorded("ltspice17", "plot/read_utf8.plt").read_bytes()
-    plot = sheet.with_suffix(".plt")
-    plot.write_bytes(mixed)
-    sha = sha_of(sheet)
-
-    data = await apply_ops(asc_state, "rc.asc", [_panes("tran", [{"traces": ["V(out)"]}])])
-
-    assert data["outcome"] == "failed"
-    assert "outside its sections" in data["failures"][0]["error"]
-    assert plot.read_bytes() == mixed
-    assert sha_of(sheet) == sha
-
-
 @pytest.mark.parametrize("existing", [None, "plot/math.plt"])
 async def test_a_sheet_rename_that_fails_puts_the_old_panes_back(
     asc_state, sheet: Path, monkeypatch: pytest.MonkeyPatch, existing: str | None
@@ -261,7 +244,7 @@ async def test_a_plot_settings_write_that_fails_leaves_both_files(
     asc_state, sheet: Path, monkeypatch: pytest.MonkeyPatch
 ):
     plot = sheet.with_suffix(".plt")
-    existing = recorded("ltspice17", "plot/math.plt").read_bytes()
+    existing = recorded("ltspice26", "plot/math_grid.plt").read_bytes()
     plot.write_bytes(existing)
     sha = sha_of(sheet)
 

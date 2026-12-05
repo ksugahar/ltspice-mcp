@@ -518,7 +518,7 @@ class TestRender:
             (
                 "Title: * three pole\nDate: x\nPlotname: AC Analysis\nFlags: complex forward log\n"
                 f"No. Variables: 2\nNo. Points: {len(freqs)}\nOffset: 0.0\n"
-                "Command: Linear Technology Corporation LTspice XVII\nVariables:\n"
+                "Command: LTspice 26.1.1 for Windows\nVariables:\n"
                 "\t0\tfrequency\tfrequency\n\t1\tV(out)\tvoltage\nValues:\n" + rows
             ).encode("ascii")
         )

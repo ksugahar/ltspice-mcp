@@ -296,7 +296,9 @@ class TestFindWindowsLtspiceExe:
             assert find_windows_ltspice_exe() == exe
         wsl_mod._is_wsl_cached = None
 
-    def test_program_files_legacy_hit(self, tmp_path: Path):
+    def test_a_legacy_install_is_not_found(self, tmp_path: Path):
+        """LTspice XVII's install is no candidate: the server runs LTspice 24
+        and later only."""
         import ltspice_mcp.lib.wsl as wsl_mod
 
         wsl_mod._is_wsl_cached = True
@@ -308,7 +310,7 @@ class TestFindWindowsLtspiceExe:
             return tmp_path if var == "ProgramFiles" else None
 
         with patch("ltspice_mcp.lib.wsl._resolve_win_env", side_effect=fake_env):
-            assert find_windows_ltspice_exe() == exe
+            assert find_windows_ltspice_exe() is None
         wsl_mod._is_wsl_cached = None
 
     def test_no_install_found(self, tmp_path: Path):

@@ -4160,7 +4160,9 @@ class TestNoEditSplitsANetItWasNotAskedTo:
         result = apply_one(
             asc_state, asc, {"op": "remove_component", "reference": "R1", "cleanup_wires": True}
         )
-        assert result["removed_wires"] == [{"from": {"x": 96, "y": 292}, "to": {"x": 96, "y": 340}}]
+        assert result["removed_wires"] == [
+            {"from": {"x": 96, "y": 292}, "to": {"x": 96, "y": 340}}
+        ]
         assert [kept["joins"] for kept in result["kept_wires"]] == [
             ["R2.1", "R3.1"],
             ["R2.1", "R3.1"],
@@ -4178,9 +4180,14 @@ class TestNoEditSplitsANetItWasNotAskedTo:
         result = apply_one(
             asc_state, asc, {"op": "remove_component", "reference": "R1", "cleanup_wires": True}
         )
-        assert result["removed_wires"] == [{"from": {"x": 96, "y": 196}, "to": {"x": 96, "y": 148}}]
+        assert result["removed_wires"] == [
+            {"from": {"x": 96, "y": 196}, "to": {"x": 96, "y": 148}}
+        ]
         assert result["kept_wires"] == [
-            {"wire": {"from": {"x": 96, "y": 292}, "to": {"x": 288, "y": 292}}, "joins": ["R4.1", "R5.1"]}
+            {
+                "wire": {"from": {"x": 96, "y": 292}, "to": {"x": 288, "y": 292}},
+                "joins": ["R4.1", "R5.1"],
+            }
         ]
         assert "WIRE 96 292 288 292" in _records(asc)
         assert await _net_pins(asc_state, asc, "R4.1") == {"R4.1", "R5.1"}
@@ -4308,7 +4315,10 @@ class TestNoEditSplitsANetItWasNotAskedTo:
         )
         assert "removed_wires" not in result
         assert result["kept_wires"] == [
-            {"wire": {"from": {"x": 96, "y": 196}, "to": {"x": 288, "y": 196}}, "joins": ["R2.1", "label '0'"]}
+            {
+                "wire": {"from": {"x": 96, "y": 196}, "to": {"x": 288, "y": 196}},
+                "joins": ["R2.1", "label '0'"],
+            }
         ]
         assert "WIRE 96 196 288 196" in _records(asc)
 

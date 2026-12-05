@@ -28,7 +28,6 @@ def _ids(
     simulator: str = "LTspice",
     suppress=(),
     codec: str = "cp1252",
-    cp1252_reader: str | None = None,
     reader: Producer | None = None,
     ngbehavior: str | None = None,
 ) -> set[str]:
@@ -41,7 +40,6 @@ def _ids(
         simulator,
         suppress=suppress,
         codec=codec,
-        cp1252_reader=cp1252_reader,
         reader=reader,
         ngbehavior=ngbehavior,
     )
@@ -258,8 +256,9 @@ _SEED_CASES = [
     ),
     (
         "save-meas-spelling-unestablished",
+        # A dotted path in an LTspice deck: its reading is not recorded.
         "V1 in 0 1\nXamp in div\n.subckt div top\nR1 top mid 1k\nR2 mid 0 1k\n.ends\n"
-        ".save V(in) V(xamp:mid)\n.tran 1m\n.end\n",
+        ".save V(in) V(xamp.mid)\n.tran 1m\n.end\n",
         None,
         "LTspice",
     ),
@@ -284,15 +283,17 @@ _SEED_CASES = [
     ),
     (
         "subckt-defined-twice-unrecorded",
-        _DEFINED_TWICE,
+        # Two definitions inside one subcircuit: LTspice's reading is not recorded.
+        "* t\n.subckt outer p\n.subckt amp a b\nR1 a b 1k\n.ends\n"
+        ".subckt amp a b\nR1 a b 2k\n.ends\nX1 p 0 amp\n.ends\nI1 0 in 1\nX0 in outer\n"
+        ".op\n.end\n",
         None,
         "LTspice",
     ),
 ]
 _CASE_IDS = [case[0] for case in _SEED_CASES]
 #: Who reads a seed rule's deck, where a rule turns on the build: LTspice 26
-#: refuses a subcircuit defined twice, and an LTspice whose build is not known
-#: (no reader given) has nothing recorded.
+#: refuses a subcircuit defined twice at the top level.
 _SEED_READERS = {
     "subckt-defined-twice": Producer("ltspice", "LTspice 26.1.1 for Windows", None),
     # The node is kept only on a setting, and its spelling is the build's.
@@ -953,10 +954,9 @@ def test_a_db_of_a_complex_value_in_an_ac_meas_is_a_warning(
 class TestValueSuffixRule:
     """A non-ASCII character where a scale suffix goes.
 
-    LTspice 24 and later write the micro sign as UTF-8 (bytes C2 B5). LTspice
-    XVII decodes a deck as cp1252, sees 'Âµ', recognises neither character as
-    a scale, and runs 23µ as 23 without a word: a factor of 1e6. That damage
-    shows as a cp1252 reading of a UTF-8 lead byte ('Â', 'Î', 'Ã') and blocks.
+    LTspice writes the micro sign as UTF-8 (bytes C2 B5). A deck decoded as
+    cp1252 shows 'Âµ', neither character a scale, and runs 23µ as 23 without a
+    word: a factor of 1e6. That damage shows as a cp1252 reading of a UTF-8 lead byte ('Â', 'Î', 'Ã') and blocks.
     Any other symbol ('10Ω', '25°C') is also read as the bare number, which is
     usually what was meant, so it is a warning. A micro sign itself is not
     flagged: staging spells it 'u' before the deck is linted.
@@ -1147,10 +1147,6 @@ def test_an_ellipsis_in_a_utf8_deck_is_no_byte_85(tmp_path: Path):
     assert "byte-85-ltspice" not in _ids(_BYTE_85_DECK, tmp_path, codec="utf-8")
 
 
-def test_byte_85_is_one_line_to_a_known_xvii(tmp_path: Path):
-    assert "byte-85-ltspice" not in _ids(_BYTE_85_DECK, tmp_path, cp1252_reader="XVIIx64.exe")
-
-
 def test_byte_85_before_a_comment_or_the_line_end_changes_no_card(tmp_path: Path):
     deck = "* t\nV1 a 0 1\nR1 a 0 1k ; ten\u2026\n* one\u2026* two\n.op\n.end\n"
     assert "byte-85-ltspice" not in _ids(deck, tmp_path)
@@ -1233,8 +1229,8 @@ def test_a_card_that_cannot_be_read_in_a_staged_include_is_reported_there(tmp_pa
 
 
 def test_a_measurement_with_a_parenthesis_left_open_blocks_an_ltspice_run(tmp_path):
-    """LTspice 26 refuses the recorded deck at that .meas and runs nothing;
-    XVII runs it without the measurement (log/meas_bad_syntax). What ngspice
+    """LTspice 26 refuses the recorded deck at that .meas and runs nothing
+    (log/meas_bad_syntax). What ngspice
     does with it is not recorded, so there it is the warning any card no rule
     can read is."""
     source = FIXTURES_DIR / "ltspice_recorded" / "inputs" / "log" / "meas_bad_syntax.cir"

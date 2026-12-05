@@ -477,7 +477,7 @@ ElementKind = Literal["model", "value", "params_only", "none"]
 # V / I — the words after a source's nodes: its value and its own parameters
 # ---------------------------------------------------------------------------
 
-#: A source's own parameters by its letter, which both LTspice builds read
+#: A source's own parameters by its letter, which LTspice reads
 #: after its value whatever form the value takes (the ``source-parameters``
 #: recordings): a voltage source's series resistance and parallel capacitance,
 #: and either source's AC magnitude, written ``AC=2`` or ``AC 2``. A value edit
@@ -489,8 +489,8 @@ SOURCE_PARAMETERS: dict[str, frozenset[str]] = {
 }
 #: Each own keyed parameter as a message names it.
 SOURCE_PARAMETER_NAMES = {"rser": "Rser=", "cpar": "Cpar=", "ac": "AC="}
-#: The flag after a current source's value that makes it a load, which both
-#: builds read there (``deck/source_parameters``).
+#: The flag after a current source's value that makes it a load, which
+#: LTspice reads there (``deck/source_parameters``).
 LOAD_FLAG = "load"
 #: The keyword of a source that plays a .wav file, which sets its level in
 #: place of a value (``deck/wavefile_nodes``).
@@ -506,7 +506,7 @@ class SourceText:
     ``played`` answers which words are nodes and which are the value, for an
     edit or a display of the card. Which file a card reads when it runs is
     ``deck_staging.scan_data_references``, which also reads ``wavefile
-    level.wav`` with no ``=`` as playing the file, as both LTspice builds do;
+    level.wav`` with no ``=`` as playing the file, as LTspice does;
     here those words stay the value (``PLAYED_BY_LTSPICE_AND_READ_AS_A_VALUE_BY_THE_SERVER``
     in ``tests/test_recorded_ltspice_decks.py`` pins both readings)."""
 
@@ -672,7 +672,7 @@ ELEMENT_SPECS: dict[str, ElementSpec] = {
     "Q": ElementSpec(default_kind="model", min_nodes=3),
     "J": ElementSpec(default_kind="model", min_nodes=3),
     "X": ElementSpec(default_kind="model", min_nodes=1),
-    # The node counts of these are what both LTspice builds ran
+    # The node counts of these are what LTspice 26 ran
     # (element-terminals): a MESFET's drain, gate and source, then its model
     # and an area factor (deck/element_z); a lossy line's two ports and an RC
     # line's two ends and the node its capacitance goes to, each before its
@@ -683,9 +683,9 @@ ELEMENT_SPECS: dict[str, ElementSpec] = {
     "O": ElementSpec(default_kind="model", min_nodes=4),
     "U": ElementSpec(default_kind="model", min_nodes=3),
     "W": ElementSpec(default_kind="model", min_nodes=2, controlled=True),
-    # A lossless line's two ports, and LTspice 26's frequency response analyzer
+    # A lossless line's two ports, and LTspice's frequency response analyzer
     # between two nodes: nodes, then parameters only (deck/element_t,
-    # deck/element_fra; LTspice XVII has no analyzer).
+    # deck/element_fra).
     "T": ElementSpec(default_kind="params_only", min_nodes=4),
     "@": ElementSpec(default_kind="params_only", min_nodes=2),
     # Passives and independent sources: positional value, never params-only.
@@ -734,7 +734,7 @@ _EXACT_NODE_COUNT: dict[str, int] = {
 # its charge or an inductor by its flux (``C1 b 0 Q=100n*x``,
 # ``L1 c 0 Flux=1m*x``) or by its hysteretic core (``L1 c 0 Hc=20 Bs=0.4
 # Br=0.2 ...``, run by LTspice 26), and a source that plays a .wav file
-# (``V1 a b wavefile="in.wav"``), whose second node both LTspice builds wire
+# (``V1 a b wavefile="in.wav"``), whose second node LTspice wires
 # as written, quoted or not (wavefile-source-nodes).
 _DEFINING_KEYS: dict[str, frozenset[str]] = {
     "C": frozenset({"q"}),
@@ -992,8 +992,8 @@ class InstanceLine:
             value = params[value_param_key]
         elif any(key.casefold() in _DEFINING_KEYS.get(prefix, frozenset()) for key in params):
             # A capacitor defined by its charge, an inductor by its flux
-            # (``C1 b 0 Q=100n*x``), a source that plays a .wav file: both
-            # builds run each as a part between its two nodes
+            # (``C1 b 0 Q=100n*x``), a source that plays a .wav file:
+            # LTspice runs each as a part between its two nodes
             # (deck/keyword_values, deck/wavefile_nodes). Every positional is
             # a node and the card has no value.
             nodes = [t.text for t in positional]
@@ -1380,9 +1380,7 @@ def repeated_references(cards: Sequence[SpiceCard]) -> list[RepeatedReference]:
         if card.kind == "instance" and card.name and i not in aside:
             found.setdefault((card.scope, fold_name(card.name)), []).append(card)
     return [
-        RepeatedReference(
-            scope, same[0].name or "", tuple(c.line_start for c in same), same[0]
-        )
+        RepeatedReference(scope, same[0].name or "", tuple(c.line_start for c in same), same[0])
         for (scope, _), same in found.items()
         if len(same) > 1
     ]

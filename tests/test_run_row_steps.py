@@ -8,7 +8,7 @@ asks the record: each route that shows a run row (the ``run_experiments``
 receipt, ``jobs`` status, wait and runs, and the Python API) and a chart of
 several cases, whose ``cases[].n_steps`` is the same fact.
 
-The runs are recordings of LTspice 26 and LTspice XVII
+The runs are recordings of LTspice 26
 (``tests/fixtures/ltspice_recorded``), handed back by the suite's stand-in
 simulator.
 """
@@ -30,7 +30,7 @@ from ltspice_mcp.tools.jobs import JobsInput, handle_jobs
 from tests.conftest import SyncApi, replaying_simulator
 
 RECORDED = Path(__file__).parent / "fixtures" / "ltspice_recorded"
-BUILDS = ["ltspice26", "ltspice17"]
+BUILDS = ["ltspice26"]
 
 
 def _recorded(build: str, name: str) -> tuple[Path, Path]:
@@ -295,7 +295,11 @@ async def test_a_raw_that_cannot_be_read_when_its_run_ends_records_no_steps(
     """A failed read says nothing of how the results are stepped: the record
     keeps none and the row says not_recorded, never a reason built from the
     parser's error."""
-    raw, log = _recorded("ltspice17", "tran_killed")
+    recorded_raw, log = _recorded("ltspice26", "tran_killed")
+    # The recorded raw cut inside its header: a file the reader cannot read.
+    raw = work_dir / "cut" / "tran_killed.raw"
+    raw.parent.mkdir()
+    raw.write_bytes(recorded_raw.read_bytes()[:200])
     receipt = await _ran(state_with_sim, monkeypatch, work_dir, raw, log, "killed")
     job = state_with_sim.all_jobs[receipt["job_id"]]
     (case,) = job.cases

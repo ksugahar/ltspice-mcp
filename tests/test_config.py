@@ -639,7 +639,7 @@ ENV_OVERRIDES: dict[str, str] = {
     # A native Windows path, drive colon and all, beside a family-qualified
     # POSIX one: ';' separates entries on every platform.
     "LTSPICE_MCP_SIMULATOR_EXECUTABLES": (
-        "XVII=C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe; ngspice:nightly=/opt/env/ngspice;"
+        "LT25=C:\\Program Files\\ADI\\LTspice25\\LTspice.exe; ngspice:nightly=/opt/env/ngspice;"
     ),
     "LTSPICE_MCP_NGBEHAVIOR": "  hsa  ",
     "LTSPICE_MCP_LTSPICE_INI": "/opt/env/established.ini",
@@ -683,7 +683,7 @@ enabled = ["NGspice", " LTspice "]
 ngbehavior = "  kipsa  "
 
 [simulator.executables]
-xvii = 'C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe'
+lt25 = 'C:\\Program Files\\ADI\\LTspice25\\LTspice.exe'
 "NGspice:Dev" = "/opt/toml/ngspice-dev"
 
 [simulator.executables.ltspice]
@@ -756,7 +756,7 @@ class TestLoadCoversEveryKey:
             "enabled_simulators": ["ngspice", "ltspice"],
             "simulator_exe": Path("/opt/toml/ngspice"),
             "simulator_executables": {
-                "xvii": Path("C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe"),
+                "lt25": Path("C:\\Program Files\\ADI\\LTspice25\\LTspice.exe"),
                 "ngspice:dev": Path("/opt/toml/ngspice-dev"),
                 "ltspice:lt24": Path("C:/Program Files/ADI/LTspice/LTspice.exe"),
             },
@@ -805,7 +805,7 @@ class TestLoadCoversEveryKey:
             "enabled_simulators": ["ltspice", "xyce"],
             "simulator_exe": Path("/opt/env/ltspice"),
             "simulator_executables": {
-                "xvii": Path("C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe"),
+                "lt25": Path("C:\\Program Files\\ADI\\LTspice25\\LTspice.exe"),
                 "ngspice:nightly": Path("/opt/env/ngspice"),
             },
             "ltspice_ini": Path("/opt/env/established.ini"),

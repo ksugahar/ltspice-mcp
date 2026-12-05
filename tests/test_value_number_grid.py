@@ -27,8 +27,7 @@ round it by less than a part in ten million) or declines the value; a route
 that takes another number, or takes one where LTspice refused the deck, is a
 difference, declared on its cell (``differs``) and counted in
 ``KNOWN_DIFFERENCES``. A build that reads other text than the server from
-the stored file (a micro sign stored as UTF-8, which LTspice XVII decodes as
-cp1252) is declared on its cell (``decoded``, with the text it reads): that
+the stored file is declared on its cell (``decoded``, with the text it reads): that
 difference is the decoding's, so no route that reads the server's text is
 held to the build's number, and every route that starts from the stored file
 states it, with that number (``stored_values``); a route states nothing for a
@@ -82,7 +81,7 @@ GRID = grid("value-number")
 #: How many routes answer otherwise than a recorded cell, per build, each
 #: declared on its cell (``differs``, with the route and the reason). A count
 #: may only fall: a fix lowers it here in the same change.
-KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 3, "ltspice17": 4}
+KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 3}
 
 
 def _recorded(build: str, case_id: str) -> bool:
@@ -391,13 +390,15 @@ async def _hierarchy_values(
 
 
 #: The name a statement gives each recorded build.
-_BUILD_NAMES = {"ltspice26": "LTspice 26", "ltspice17": "LTspice XVII"}
+_BUILD_NAMES = {"ltspice26": "LTspice 26"}
 
 
 def _decoded(cell: Cell, build: str) -> dict[str, Any] | None:
     """The cell's ``decoded`` entry for ``build``: that build reads other text
     than the server from the stored file."""
-    return next((entry for entry in cell.extra.get("decoded", ()) if entry["build"] == build), None)
+    return next(
+        (entry for entry in cell.extra.get("decoded", ()) if entry["build"] == build), None
+    )
 
 
 @pytest.mark.parametrize(("build", "case_id"), _runs())
@@ -415,13 +416,9 @@ async def test_every_recorded_cell_reads_as_ltspice_read_it_on_every_route(
     )
     deck = work_dir / _source_of(case_id).name
     deck.write_bytes(_source_of(case_id).read_bytes())
-    # A session that runs both recorded builds, so each build's reading of the
-    # stored file is stated (a reply states only the builds a session runs).
-    session = SessionState.create(
-        config,
-        available={"ltspice": rec.launcher("ltspice17")},
-        named={"ltspice:26": rec.launcher("ltspice26")},
-    )
+    # A session that runs the recorded build, so its reading of the stored
+    # file is stated (a reply states only the builds a session runs).
+    session = SessionState.create(config, available={"ltspice": rec.launcher("ltspice26")})
     hierarchy, stated = await _hierarchy_values(session, deck)
     read = _values_by_node(case_id, as_written=False)
     found: set[tuple[str, str]] = set()

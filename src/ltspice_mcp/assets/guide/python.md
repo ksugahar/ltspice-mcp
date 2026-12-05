@@ -150,8 +150,7 @@ parses one.
 another run's traces are from these. For each signal it reports the largest
 difference, that difference as a share of this run's peak, and where it
 occurs, and it lists the signals that only one run has. Signals are paired by
-name, ignoring case, and by their path inside subcircuits, so an LTspice 26
-run can be compared with an XVII run. Steps are paired by their parameters,
+name, ignoring case, and by their path inside subcircuits. Steps are paired by their parameters,
 each value matched as a `step` selector matches it; when the other run has no
 step with this one's, the refusal lists the steps it has.
 The other run is read at this run's points over the span both cover,
@@ -305,9 +304,9 @@ exactly one page, as the tool would.
 ## More than one build of a simulator
 
 Name each further executable, in `[simulator.executables]` of the config
-(`xvii = "C:/Program Files/LTC/LTspiceXVII/XVIIx64.exe"`) or as
-`Api(working_dir=".", simulator_executables={"xvii": "C:/.../XVIIx64.exe"})`,
-and select it per run with `execution={"simulator": "ltspice:xvii"}`. The plain
+(`"ngspice:44" = "C:/ngspice-44/bin/ngspice_con.exe"`) or as
+`Api(working_dir=".", simulator_executables={"ngspice:44": "C:/.../ngspice_con.exe"})`,
+and select it per run with `execution={"simulator": "ngspice:44"}`. The plain
 family name still runs the default build. `inspect(kind="capabilities")` lists
 the named builds under `named_executables`. Each job records the executable
 that ran it, and its replies name the simulator as `simulator`, the selector

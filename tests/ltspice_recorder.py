@@ -25,10 +25,9 @@ settings of the person recording, so each case runs against a copy of the
 build's settings file with the keys that change a result removed
 (``BEHAVIOUR_KEYS``), which leaves the build on its own defaults. Three things
 about that switch were learned the hard way. It goes after the input: given
-first, LTspice 26 exits 0 having run nothing, and LTspice XVII opens its
-window instead of running the batch. The copy is never an empty file: a
-build that starts with one behaves as on first launch, and LTspice XVII then
-runs its updater. And the input's path never holds the letters ``ini``: a
+first, LTspice 26 exits 0 having run nothing. The copy is never an empty
+file: a build that starts with one behaves as on first launch, and may then
+run its updater. And the input's path never holds the letters ``ini``: a
 build then ignores the switch (``refuse_unread_settings``).
 
 **Nothing from the recording machine is kept.** Logs, exports and raw headers
@@ -191,9 +190,8 @@ class Build:
     """One installed LTspice executable.
 
     ``label`` names the directory its recordings live in: ``ltspice`` and the
-    major version (``ltspice26``; XVII is ``ltspice17``). ``generation`` is the
-    server's own answer (``simulator_build.which_ltspice``): ``xvii`` keeps
-    its settings and library in other places than every later build does.
+    major version (``ltspice26``). ``generation`` is ``current``: the server
+    runs no other LTspice (``simulator_build.legacy_ltspice``).
     """
 
     exe: Path
@@ -207,29 +205,21 @@ class Build:
         appdata = os.environ.get("APPDATA")
         if not appdata:
             return None
-        name = "LTspiceXVII.ini" if self.generation == "xvii" else "LTspice.ini"
-        path = Path(appdata) / name
+        path = Path(appdata) / "LTspice.ini"
         return path if path.is_file() else None
 
     @property
     def library_root(self) -> Path | None:
         """The per-user library directory the build unpacks and reads."""
-        if self.generation == "xvii":
-            root = Path.home() / "Documents" / "LTspiceXVII" / "lib"
-        else:
-            local = os.environ.get("LOCALAPPDATA")
-            if not local:
-                return None
-            root = Path(local) / "LTspice" / "lib"
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            return None
+        root = Path(local) / "LTspice" / "lib"
         return root if root.is_dir() else None
 
 
 def file_version(exe: Path) -> str | None:
-    """The executable's version resource (``26.1.1.0``), or None off Windows.
-
-    LTspice XVII names its version in no file it writes, so the resource is the
-    only record of which XVII a recording came from.
-    """
+    """The executable's version resource (``26.1.1.0``), or None off Windows."""
     if sys.platform != "win32":
         return None
 
@@ -260,10 +250,7 @@ def identify_build(exe: Path, label: str | None = None) -> Build:
     exe = Path(exe)
     if not exe.is_file():
         raise RecorderError(f"not an executable file: {exe.name}")
-    from ltspice_mcp.lib.simulator_build import (
-        executable_file_version,
-        which_ltspice,
-    )
+    from ltspice_mcp.lib.simulator_build import executable_file_version, legacy_ltspice
 
     version = file_version(exe)
     # The server reads the version resource from the file on every platform;
@@ -273,10 +260,11 @@ def identify_build(exe: Path, label: str | None = None) -> Build:
         raise RecorderError(
             f"the server reads {exe.name}'s version as {read}, Windows as {version}"
         )
-    found = which_ltspice(str(exe), None)
-    if found is None or found.generation == "iv":
-        raise RecorderError(f"cannot tell which LTspice {exe.name} is")
-    generation = found.generation
+    legacy = legacy_ltspice(str(exe))
+    if legacy is not None:
+        raise RecorderError(
+            f"{exe.name} is an LTspice before 24 ({legacy}); record LTspice 24 or later"
+        )
     if label is None:
         if version is None:
             raise RecorderError(
@@ -285,7 +273,7 @@ def identify_build(exe: Path, label: str | None = None) -> Build:
         label = f"ltspice{version.split('.', 1)[0]}"
     if not re.fullmatch(r"[a-z0-9_]+", label):
         raise RecorderError(f"a build label is lowercase letters, digits and '_': {label!r}")
-    return Build(exe=exe, label=label, generation=generation, file_version=version)
+    return Build(exe=exe, label=label, generation="current", file_version=version)
 
 
 def _candidate_executables() -> list[Path]:
@@ -301,7 +289,6 @@ def _candidate_executables() -> list[Path]:
         if not root:
             continue
         found.append(Path(root) / "ADI" / "LTspice" / "LTspice.exe")
-        found.append(Path(root) / "LTC" / "LTspiceXVII" / "XVIIx64.exe")
     return found
 
 
@@ -655,7 +642,7 @@ _DATE = re.compile(
 )
 _ELAPSED = re.compile(r"(?m)^(Total elapsed time:[ \t]*)[\d.]+( seconds)")
 _THREADS = re.compile(r"(?m)^(Maximum thread count:[ \t]*)\d+")
-#: LTspice XVII times two matrix compilers and reports the one it kept
+#: A build that times two matrix compilers reports the one it kept
 #: ("Matrix Compiler2: 175 bytes object code size  0.0/0.0/[0.0]", or "off").
 #: Which one wins varies between runs of one deck, so the report is not kept.
 _COMPILER_REPORT = re.compile(r"(?m)^(Matrix Compiler\d:)[^\r\n]*")
@@ -677,10 +664,9 @@ def ansi_codec() -> str:
 def _eight_bit_codecs(ansi: str | None) -> tuple[str, ...]:
     """The codecs a local path is looked for in when the file is 8-bit.
 
-    LTspice 26 writes UTF-8. LTspice XVII writes cp1252, whatever the
-    machine's code page is. The machine's own code page is searched as well:
-    what this module removes and refuses should not rest on every release
-    having behaved as the two recorded ones do.
+    LTspice 26 writes UTF-8. cp1252 and the machine's own code page are
+    searched as well: what this module removes and refuses should not rest on
+    every release having behaved as the recorded one does.
     """
     return ("utf-8", "cp1252", ansi or ansi_codec())
 
@@ -691,8 +677,8 @@ def _spellings(path: str, ansi: str | None = None) -> set[str]:
     for codec in _eight_bit_codecs(ansi):
         with contextlib.suppress(UnicodeError, LookupError):
             spelled.add(path.encode(codec).decode("latin-1"))
-    # LTspice XVII writes a question mark for each character cp1252 lacks, so
-    # a folder named in Chinese reaches its export as question marks.
+    # A cp1252 writer puts a question mark for each character cp1252 lacks,
+    # so a folder named in Chinese reaches its export as question marks.
     spelled.add(path.encode("cp1252", "replace").decode("latin-1"))
     return spelled
 
@@ -1500,8 +1486,7 @@ class CaseResult:
 
     ``defaults`` is what the build wrote back into the settings copy for the
     keys the recorder had removed: its own default for each one it wrote.
-    LTspice XVII writes back the ones it knows when a batch run ends; LTspice
-    26 writes none.
+    LTspice 26 writes none.
     """
 
     entry: dict[str, Any]

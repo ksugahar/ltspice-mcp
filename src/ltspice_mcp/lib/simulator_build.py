@@ -17,8 +17,7 @@ opens the log it is told to write with a banner naming its release
 (``***** This is version Xyce Release 7.8.0-opensource``); ngspice prints a
 banner to its console, which the runner captures in the run's ``.exe.log``
 (``** ngspice-42 : Circuit level simulation program``); and the raw header's
-``Command:`` field names the writer where none of those does (LTspice XVII,
-which writes no log banner, and QSPICE). It is recorded per case because a case
+``Command:`` field names the writer where none of those does (QSPICE). It is recorded per case because a case
 is the unit that ran: an executable replaced while a job is in flight shows up
 as two builds in one job.
 
@@ -41,7 +40,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from ltspice_mcp.lib import now
 from ltspice_mcp.lib.cache import FileCache
@@ -73,125 +72,36 @@ _NGSPICE_BANNER = re.compile(r"^\*\*[ \t]*(ngspice-[^\s:]+)", re.MULTILINE)
 _NGSPICE_CREATED = re.compile(r"^\*\*[ \t]*Creation Date:[ \t]*(\S[^\r\n]*)", re.MULTILINE)
 _WHITESPACE = re.compile(r"\s+")
 # The file names LTspice XVII (XVIIx64.exe / XVIIx86.exe) and IV (scad3.exe)
-# install under. LTspice 24 and later install as LTspice.exe, a name an XVII
-# can be given too, so that name shows nothing.
-_STOCK_BEFORE_24 = re.compile(r"(?i)(?:^|[\\/])(XVIIx(?:64|86)|scad3)\.exe$")
-# How a run names an LTspice before 24: XVII's raw header names its writer
-# "Linear Technology Corporation LTspice XVII"; LTspice 24 and later open their
-# log with "LTspice 26.1.1 for Windows".
-_REPORTED_BEFORE_24 = re.compile(r"(?i)\bLTspice\s+(XVII|IV)\b")
-_REPORTED_NUMBERED = re.compile(r"(?i)\bLTspice\s+(\d+)\.")
-#: The first release numbered after the year, which reads its decks as UTF-8.
-_FIRST_CURRENT = 24
+# install under. LTspice 24 and later install as LTspice.exe.
+_STOCK_LEGACY = re.compile(r"(?i)(?:^|[\\/])(XVIIx(?:64|86)|scad3)\.exe$")
+#: The first release the server runs: the first numbered after the year.
+_FIRST_SUPPORTED = 24
 #: The signature that opens a version resource's VS_FIXEDFILEINFO.
 _FIXED_FILE_INFO = struct.pack("<I", 0xFEEF04BD)
 _RT_VERSION = 16
 #: File versions by executable, reread when the file's (mtime, size) stamp moves.
 _FILE_VERSIONS: FileCache[tuple[int, ...] | None] = FileCache(maxsize=32)
 
-LtspiceGeneration = Literal["iv", "xvii", "current"]
+#: What the server says of an LTspice before 24, wherever it meets one.
+LEGACY_REFUSAL = "the server runs LTspice 24 or later only; install the current LTspice"
 
 
-@dataclass(frozen=True)
-class Generation:
-    """Which LTspice an executable is, and what shows it.
+def legacy_ltspice(program: str | None) -> str | None:
+    """What shows ``program`` to be an LTspice before 24 (XVII or IV), which
+    the server does not run; None when nothing does.
 
-    ``generation`` is ``"xvii"`` (LTspice XVII), ``"iv"`` (LTspice IV) or
-    ``"current"`` (LTspice 24 and later). ``evidence`` names what shows it,
-    for a finding or a note to cite. ``major`` is the release number the
-    evidence shows (26 for LTspice 26.1.1, 17 for XVII's file version), None
-    when it shows none (a stock file name, XVII's raw header).
+    Evidence, the first that answers: the file version the program carries about itself (``executable_file_version``)
+    below 24; the file name XVII or IV installs under (``XVIIx64.exe``,
+    ``XVIIx86.exe``, ``scad3.exe``). Every other LTspice is taken to be the
+    current one. Call off the loop: it may read the program file.
     """
-
-    generation: LtspiceGeneration
-    evidence: str
-    major: int | None = None
-
-    @property
-    def before_24(self) -> bool:
-        """An LTspice before 24 decodes a deck as cp1252, prints each
-        semiconductor's operating point in the log of every ``.op`` run and
-        ends the run with "unrecognized option" when a deck asks for it with
-        ``.options logopinfo``, and writes each subcircuit instance's name
-        without its X."""
-        return self.generation != "current"
-
-
-def which_ltspice(program: str | None, reported: str | None) -> Generation | None:
-    """Which LTspice ``program`` is, or None when nothing shows it.
-
-    The one answer to that question, for everything that turns on it: the
-    deck a run is handed, how a deck's and a result's names are spelled, which
-    log wording is read, which encoding a deck is read in and which library a
-    run stages against. Evidence, the first that answers:
-
-    1. ``reported``, the build a run on this executable named in its own
-       output (``reported_build``): what the program says it is.
-    2. The version the program carries about itself, read without launching
-       it, on any platform (``executable_file_version``): a Windows
-       executable's version resource (its file version: 17 for XVII, 24 and
-       later for the current builds), or a macOS bundle's version.
-    3. The file name LTspice XVII or IV installs under (``XVIIx64.exe``,
-       ``XVIIx86.exe``, ``scad3.exe``).
-
-    ``LTspice.exe`` alone shows nothing: an XVII can carry that name. A
-    program none of these speak for (a wrapper script, a copy whose version
-    resource is gone, a build with no run yet on a platform whose executables
-    carry no version resource) answers None, and a caller says the generation
-    is not established instead of assuming one. Call off the loop: it may read
-    the program file.
-    """
-    if reported:
-        generation = _reported_generation(reported)
-        if generation is not None:
-            evidence = f"{reported} ({program})" if program else reported
-            numbered = _REPORTED_NUMBERED.search(reported)
-            return Generation(generation, evidence, int(numbered[1]) if numbered else None)
     if not program:
         return None
     version = executable_file_version(program)
-    if version is not None:
-        generation = _numbered_generation(version[0])
-        if generation is not None:
-            return Generation(
-                generation,
-                f"{program} (file version {'.'.join(map(str, version))})",
-                version[0],
-            )
-    stock = _STOCK_BEFORE_24.search(program)
-    if stock is not None:
-        return Generation("iv" if stock[1].lower() == "scad3" else "xvii", program)
-    return None
-
-
-def is_cp1252_ltspice_build(reported: str) -> bool:
-    """Whether a build a run reported (``reported_build``, or a raw header's
-    ``Command``) is an LTspice before 24, which decodes decks as cp1252: the
-    answer :func:`which_ltspice` gives from that report alone."""
-    found = which_ltspice(None, reported)
-    return found is not None and found.before_24
-
-
-def _reported_generation(reported: str) -> LtspiceGeneration | None:
-    named = _REPORTED_BEFORE_24.search(reported)
-    if named is not None:
-        return "iv" if named[1].upper() == "IV" else "xvii"
-    # A number establishes only a current build here: XVII names itself in no
-    # log banner, so a report of "LTspice 17.x" is not one this server has
-    # seen, and is left unestablished.
-    numbered = _REPORTED_NUMBERED.search(reported)
-    if numbered is not None and int(numbered[1]) >= _FIRST_CURRENT:
-        return "current"
-    return None
-
-
-def _numbered_generation(major: int) -> LtspiceGeneration | None:
-    # Recorded: XVII's file version is 17.0.37.0, LTspice 26's 26.1.1.0
-    # (tests/fixtures/ltspice_recorded/*/manifest.json, "executable").
-    if major == 17:
-        return "xvii"
-    if major >= _FIRST_CURRENT:
-        return "current"
+    if version is not None and version[0] < _FIRST_SUPPORTED:
+        return f"{program} (file version {'.'.join(map(str, version))})"
+    if _STOCK_LEGACY.search(program) is not None:
+        return program
     return None
 
 
@@ -204,7 +114,7 @@ def executable_file_version(program: str) -> tuple[int, ...] | None:
     VS_FIXEDFILEINFO), read from the file, so it answers on Linux, under Wine
     and on WSL as on Windows. For the program inside a macOS application
     bundle (``LTspice.app/Contents/MacOS/LTspice``), the bundle's
-    ``CFBundleShortVersionString``. Only :func:`which_ltspice` reads it
+    ``CFBundleShortVersionString``. Only :func:`legacy_ltspice` reads it
     (``pyproject.toml`` bans it elsewhere): a version alone is not an answer
     to which build a program is. Blocking.
     """
@@ -401,8 +311,8 @@ def _digest(program: Path, size: int) -> str | None:
 
 def log_banner_build(text: str) -> str | None:
     """The LTspice build a log's text names on its first line, which LTspice
-    24 and later open a log with (``LTspice 26.1.1 for Windows``); None for a
-    log that opens otherwise, as XVII's does, with its ``Circuit:`` line."""
+    opens a log with (``LTspice 26.1.1 for Windows``); None for a log that
+    opens otherwise."""
     first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     return _clean(first_line) if _LTSPICE_BANNER.fullmatch(first_line) else None
 

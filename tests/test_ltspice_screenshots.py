@@ -26,7 +26,7 @@ PIL = pytest.importorskip("PIL.Image")
 
 SHOTS = SCREENSHOT_SHEETS
 SHEETS = sorted(path.stem for path in SHOTS.glob("*.asc"))
-BUILDS = ("ltspice26", "ltspice17")
+BUILDS = ("ltspice26",)
 
 # Colours LTspice draws with: the sheet, wires (the crosses marking each
 # text's point among them), and symbol bodies. Every other colour is text.

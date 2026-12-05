@@ -2,7 +2,7 @@
 
 A job's replies name its simulator once, as ``simulator``: the selector
 ``run_experiments``' ``execution.simulator`` takes (``ltspice``, or
-``ltspice:xvii`` for an entry of ``[simulator.executables]``). A job records
+``ngspice:44`` for an entry of ``[simulator.executables]``). A job records
 the selector its run resolved to (``ExperimentJob.simulator_selector``,
 written from ``simulator.simulator_selector``), so the reply reads it back.
 

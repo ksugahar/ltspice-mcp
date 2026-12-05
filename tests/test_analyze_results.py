@@ -318,7 +318,7 @@ async def test_bode_point_reads_a_run_of_one_frequency_at_that_frequency(
         "Flags: complex",
         "No. Variables: 2",
         "No. Points: 1",
-        "Command: Linear Technology Corporation LTspice XVII",
+        "Command: LTspice 26.1.1 for Windows",
         "Variables:",
         "\t0\tfrequency\tfrequency",
         "\t1\tV(a)\tvoltage",
@@ -3124,18 +3124,26 @@ def _sweep_job(state: SessionState) -> str:
     return _meas_job(state, "exp_sweep_meas", _SWEEP_LOGS)
 
 
+def _failed_vfinal_log_text() -> str:
+    """A sweep run's log whose vfinal LTspice printed FAIL'ed, as LTspice 26
+    prints a measurement that failed whole (``log/meas_failed``), and whose
+    tcross it never printed."""
+    text = _SWEEP_LOGS[2].read_text(encoding="utf-8")
+    head, _measured = text.split("\nvfinal:", 1)
+    return f'{head}\nMeasurement "vfinal" FAIL\'ed\n'
+
+
 def _failed_vfinal_job(state: SessionState) -> str:
     """Three cases whose third has no vfinal.
 
-    The first two are cases of the recorded sweep. The third is LTspice XVII's
-    log of the same FIND with V(out) missing from .save, which XVII reports as
-    FAIL'ed (LTspice 26 refuses that deck instead). That log holds no tcross.
+    The first two are cases of the recorded sweep. The third is the same log
+    with vfinal printed FAIL'ed and no tcross (:func:`_failed_vfinal_log_text`).
     """
-    return _meas_job(
-        state,
-        "exp_failed_vfinal",
-        [*_SWEEP_LOGS[:2], recorded_ltspice.recorded("ltspice17", "deck/save_omits_meas.log")],
-    )
+    job_id = _meas_job(state, "exp_failed_vfinal", _SWEEP_LOGS)
+    log = state.all_jobs[job_id].cases[2].log_file
+    assert log is not None
+    log.write_text(_failed_vfinal_log_text(), encoding="utf-8")
+    return job_id
 
 
 def _meas_failed_sources(work_dir: Path) -> list[dict[str, Any]]:
@@ -3303,7 +3311,7 @@ async def test_a_reduction_counts_the_runs_that_gave_no_value(state_no_sim: Sess
     assert reduced["vfinal", "count"]["value"] == 2
     assert reduced["vfinal", "min"]["value"] == SWEEP_VFINAL[1]
     assert reduced["vfinal", "min"]["case_id"] == "case-0001"
-    # The FAIL'ed run and the run whose log never had tcross are counted alike.
+    # The run with no vfinal and the run whose log never had tcross are counted alike.
     assert {row["no_value_count"] for row in reduced.values()} == {1}
 
 

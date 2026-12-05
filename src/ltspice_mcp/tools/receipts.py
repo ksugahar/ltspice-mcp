@@ -296,15 +296,6 @@ RUN_RECORD_SCHEMA: dict[str, Any] = {
                 "run only: those steps, from 0. A name not here failed at every step."
             ),
         },
-        "measurements_not_established": {
-            "type": "object",
-            "additionalProperties": _STEPS_SCHEMA,
-            "description": (
-                "Steps, from 0, at which a .meas's printed value is not established "
-                "as its result (LTspice XVII prints 0 for a step whose measurement "
-                "failed); the measurements recipe reads them as null."
-            ),
-        },
         "measurements_not_printed": {
             "type": "array",
             "items": {"type": "string"},
@@ -452,9 +443,8 @@ RUNS_NOT_SHOWN_SCHEMA: dict[str, Any] = {
     "description": (
         "Present when run rows were left out and some of the runs after the rows "
         "sent carry a fact about their outcome. counts: per kind "
-        "('diagnostics.<code>', 'failed_measurements', 'measurements_not_established', "
-        "'measurements_not_printed', 'measurements_coverage.<value>', "
-        "'diagnostics_coverage.<value>', 'status.<status>'), how many of those runs "
+        "('diagnostics.<code>', 'failed_measurements', 'measurements_not_printed', "
+        "'measurements_coverage.<value>', 'diagnostics_coverage.<value>', 'status.<status>'), how many of those runs "
         f"carry it. runs: the first run of each of the first {NOT_SHOWN_NAMED} kinds "
         "that not every run of the job carries, with the cursor that reads its row "
         "when the job has a record. Bounded by itself, whatever the number of kinds "
@@ -488,7 +478,7 @@ JOB_SIMULATOR_SCHEMA: dict[str, Any] = {
     "description": (
         "The simulator the job ran with, as the selector execution.simulator takes: "
         "a family ('ltspice'), or a family and the name of a configured executable "
-        "('ltspice:xvii'). Passed back in this session, it runs the same executable. "
+        "('ngspice:44'). Passed back in this session, it runs the same executable. "
         "Null only for a record that names no simulator this server knows."
     ),
 }
@@ -699,7 +689,6 @@ def row_facts(row: Mapping[str, Any]) -> list[str]:
         field
         for field in (
             "failed_measurements",
-            "measurements_not_established",
             "measurements_not_printed",
         )
         if row.get(field)
@@ -793,7 +782,6 @@ def _kind_vocabulary() -> list[str]:
     return [
         *not_shown.log_kinds(),
         "failed_measurements",
-        "measurements_not_established",
         "measurements_not_printed",
         *(f"measurements_coverage.{value}" for value in MEASUREMENTS_COVERAGE),
         *(f"status.{status}" for status in _ENDED_WITHOUT_OUTPUT),
@@ -1431,7 +1419,6 @@ def run_row_diagnostics(case: ExperimentCase) -> dict[str, Any]:
 _MEASUREMENT_ROW_FIELDS = {
     "failed": "failed_measurements",
     "failed_steps": "failed_measurement_steps",
-    "not_established": "measurements_not_established",
     "not_printed": "measurements_not_printed",
     "coverage": "measurements_coverage",
 }
@@ -1623,7 +1610,6 @@ def _recovery_routes(snapshot: ReceiptSnapshot) -> list[str]:
         for row in snapshot.runs_by_key.values()
         for key in (
             "failed_measurements",
-            "measurements_not_established",
             "measurements_not_printed",
         )
     ):
@@ -1671,7 +1657,7 @@ def measurements_route(job_id: str) -> str:
     (``lib/said_once.py``)."""
     return (
         "A run row names a .meas that gave no value (failed_measurements, "
-        "measurements_not_established, measurements_not_printed); read every value "
+        "measurements_not_printed); read every value "
         "with analyze_results("
         f'sources=[{{"job_id": "{job_id}"}}], recipes=[{{"metric": '
         '"measurements"}]), or api.analyze_results in Python.'

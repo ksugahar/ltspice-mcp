@@ -1414,11 +1414,10 @@ class ApiMethodsMixin(ABC):
         says of them in ``ops.observations``.
 
         LTspice prints them in the log of an ``.op`` run, to three significant
-        digits whatever ``.options numdgt`` says: LTspice 26 under ``.options
-        logopinfo``, LTspice XVII always. A device inside a subcircuit is keyed
-        by its path (``ops["xa.xin.mtail"]``), whichever build named it in the
-        table, with the name the table gave it in ``ops.table_names``
-        (``u1:d1`` on LTspice 26, ``d:u1:1`` on XVII, for ``ops["xu1.d1"]``).
+        digits whatever ``.options numdgt`` says, under ``.options
+        logopinfo``. A device inside a subcircuit is keyed by its path
+        (``ops["xa.xin.mtail"]``), with the name the table gave it in
+        ``ops.table_names`` (``u1:d1`` for ``ops["xu1.d1"]``).
         Empty when the log has no such table, as an ngspice log never
         does: ngspice's are traces of its raw, read with
         ``load_raw(...).value("@m1[gm]")``. ``log_path`` is the older

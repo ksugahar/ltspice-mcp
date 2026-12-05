@@ -19,13 +19,12 @@ from ltspice_mcp.lib.raw_header import STEPPED_TEMPERATURE
 
 #: How many significant digits a step value is matched to. A stepped .tran,
 #: .ac, .dc, .noise or .fra keeps its step values only in its log's ``.step``
-#: lines (``result_kinds``). Both builds write an exponent there as C's ``%g``
-#: does (``c=1e-007`` on XVII, ``c=1e-07`` on LTspice 26,
-#: ``log/step_two_params``), and ``%g`` keeps six significant digits, so
+#: lines (``result_kinds``). LTspice writes an exponent there as C's ``%g``
+#: does (``c=1e-07`` on LTspice 26, ``log/step_two_params``), and ``%g`` keeps six significant digits, so
 #: ``.step param r list 2.1544346900318838k`` would be read back as 2154.43,
 #: two parts in a million from the deck's value. No recording yet has a step
 #: value that needs more than six digits: ``raw/step_digits`` is the deck that
-#: records how many each build prints. A raw that stores one point a step
+#: records how many LTspice prints. A raw that stores one point a step
 #: holds its step values to seven digits or more (its first variable in eight
 #: bytes, any other in four).
 #:
@@ -60,8 +59,8 @@ def step_axis_key(axis: str, values: Collection[str]) -> str:
     caller's step-axis name reads.
 
     The name itself where a step holds it, else the one that differs from it
-    only in case: SPICE compares names without case, and both LTspice builds
-    print a parameter the deck steps as ``Rv`` as ``.step rv=...`` in the log
+    only in case: SPICE compares names without case, and LTspice
+    prints a parameter the deck steps as ``Rv`` as ``.step rv=...`` in the log
     (recorded: ``log/meas_when_threshold_tran_step``). A stepped temperature
     is held as the deck's ``.step temp`` names it; LTspice's raw of a stepped
     operating point calls the same values ``temperature``, so that name reads

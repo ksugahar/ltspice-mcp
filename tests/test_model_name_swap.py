@@ -155,7 +155,7 @@ def test_a_text_that_is_no_model_name_is_refused_by_both_definitions(text: str):
         validate_payload("model", None, text)
 
 
-@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
+@pytest.mark.parametrize("build", ["ltspice26"])
 def test_the_recorded_export_names_2n2222_a_model_by_both_definitions(build: str):
     path = FIXTURES_DIR / "ltspice_recorded" / build / "export" / "attributes.net"
     cards = {
@@ -452,7 +452,7 @@ def test_the_value_path_refuses_an_empty_value_at_input():
 # --- what LTspice reads -------------------------------------------------------
 
 
-@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
+@pytest.mark.parametrize("build", ["ltspice26"])
 def test_ltspice_runs_the_model_a_leading_digit_name_swaps_to(build: str, tmp_path: Path):
     pending = rec.CASES.behaviours["model-name-leading-digit"].pending
     if pending:

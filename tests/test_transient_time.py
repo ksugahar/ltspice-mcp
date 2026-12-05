@@ -1,7 +1,7 @@
 """Where a transient's stored time sits in deck time, read one way.
 
 LTspice stores a windowed run's times from 0 with its start in the header's
-``Offset:`` field, and XVII stores some times negated. The full decode and
+``Offset:`` field, and may store a time negated. The full decode and
 the progress reader of a running job both correct a stored time with
 ``decoded_raw.time_offset`` and ``deck_time``, so the time a run has reached
 is a time of the result the run leaves.
@@ -37,7 +37,7 @@ def test_the_time_a_run_has_reached_is_a_time_of_its_result(
     build: str, case_id: str, tmp_path: Path
 ):
     """``raw/tran_window`` is ``.tran 0 2m 1m``, stored from 0 with its start
-    in ``Offset``; XVII stores some of ``raw/tran``'s times negated."""
+    in ``Offset``."""
     axis = np.asarray(rec.decode(build, case_id, tmp_path / "decoded").raw.get_axis(0))
     for points in (1, len(axis) // 2, len(axis) - 1):
         progress = read_partial_raw_progress(_cut(build, case_id, points, tmp_path), "ltspice")

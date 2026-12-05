@@ -1,16 +1,14 @@
 """Why a read of a log's device table holds nothing, on every route that reads it.
 
-LTspice 24 and later print the operating point of each semiconductor device
-(gm, vth, vdsat) only under ``.options logopinfo``; LTspice XVII prints it
-always (recorded: ``log/device_op_numdgt_off``, whose LTspice 26 log has no
-table and whose XVII log has one). ``run_experiments`` adds the option to an
-``.op`` run, except when which LTspice the executable is is not established,
-since XVII ends a run on it: the run then carries ``logopinfo_withheld``.
+LTspice prints the operating point of each semiconductor device (gm, vth,
+vdsat) only under ``.options logopinfo`` (recorded: ``log/device_op_numdgt_off``,
+whose LTspice 26 log has no table). ``run_experiments`` adds the option to an
+``.op`` run.
 
 An empty table read later is "no devices" only if the run asked for it. So
-every route that reads the table gives the reason with the empty table:
-the case's ``logopinfo_withheld`` by job, and, by path, where no job record
-says whether the table was asked for, that this is not known. Every route
+every route that reads the table by path, where no job record says whether
+the table was asked for, gives the reason with the empty table: that this is
+not known. Every route
 is listed once, in :func:`_every_route`.
 """
 
@@ -25,10 +23,9 @@ import pytest
 from spicelib.simulators.ltspice_simulator import LTspice
 
 from ltspice_mcp.config import ServerConfig
-from ltspice_mcp.lib import wsl
 from ltspice_mcp.state import SessionState
 from tests import _ltspice_recorded as rec
-from tests.conftest import SyncApi, dispatched, stand_in_program, terminal_experiment
+from tests.conftest import SyncApi, dispatched, stand_in_program
 
 #: An LTspice 26 .op run of a deck with a MOSFET, a BJT and a diode, made
 #: without '.options logopinfo': its log holds no device table.
@@ -100,44 +97,15 @@ async def _every_route(state: SessionState, source: dict[str, str]) -> dict[str,
         )
         routes[f"api {name}"] = _said(reply)
     ops = await asyncio.to_thread(
-        lambda: api.device_op_points(job_id=source["job_id"])
-        if "job_id" in source
-        else api.device_op_points(Path(source["path"]).with_suffix(".log"))
+        lambda: (
+            api.device_op_points(job_id=source["job_id"])
+            if "job_id" in source
+            else api.device_op_points(Path(source["path"]).with_suffix(".log"))
+        )
     )
     assert dict(ops) == {}, dict(ops)
     routes["api device_op_points"] = [f"{o['code']}: {o['detail']}" for o in ops.observations]
     return routes
-
-
-@pytest.mark.asyncio
-async def test_a_table_the_server_did_not_ask_for_says_so_on_every_route_by_job(
-    work_dir: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """The run withheld the option (``logopinfo_withheld`` on its receipt),
-    and its log holds no table. Every route that reads the table by job gives
-    that reason with the empty table, rather than an empty table that reads
-    as "no devices"."""
-    monkeypatch.setattr(wsl, "is_wsl", lambda: False)
-    state = _session(work_dir)
-    deck = work_dir / "devices.cir"
-    shutil.copyfile(_DECK, deck)
-    receipt = await terminal_experiment(
-        state,
-        {
-            "request_id": "withheld",
-            "circuits": [{"path": str(deck), "id": "dut"}],
-            "execution": {"wait_s": 30},
-            "lint": "off",
-        },
-    )
-    assert receipt["status"] == "completed", receipt
-    assert any(o["code"] == "logopinfo_withheld" for o in receipt.get("observations", []))
-
-    routes = await _every_route(state, {"job_id": receipt["job_id"]})
-    for route, said in routes.items():
-        assert any(line.startswith("logopinfo_withheld: ") for line in said) or any(
-            "'.options logopinfo'" in line and "not added" in line for line in said
-        ), (route, said)
 
 
 @pytest.mark.asyncio
@@ -210,14 +178,11 @@ async def test_an_empty_table_that_means_no_devices_gets_no_reason(
     state_no_sim: SessionState, work_dir: Path
 ):
     """Where an empty table does mean "no such device", no route adds a
-    reason: an ngspice log, which never holds the table; an XVII log, which
-    prints it unasked; and, through the operating-point recipe, an LTspice
-    26 run of a divider, whose raw shows no semiconductor."""
+    reason: an ngspice log, which never holds the table; and, through the
+    operating-point recipe, an LTspice 26 run of a divider, whose raw shows no
+    semiconductor."""
     api = SyncApi(state_no_sim)
-    for log in (
-        Path("tests/fixtures/ngspice_ac_no_meas.log"),
-        rec.recorded("ltspice17", "raw/op.log"),
-    ):
+    for log in (Path("tests/fixtures/ngspice_ac_no_meas.log"),):
         copy = work_dir / f"{log.parent.name}_{log.name}"
         shutil.copyfile(log, copy)
         ops = await asyncio.to_thread(lambda copy=copy: api.device_op_points(copy))
@@ -293,4 +258,4 @@ async def test_a_sweep_read_by_path_promises_no_rerun_of_itself(
         recipes=[{"key": "op", "metric": "operating_point"}],
     )
     (said,) = [line for line in _said(reply) if line.startswith("device_table_request_unknown")]
-    assert "rerun it with the option" in said, said
+    assert "Rerun it with the option" in said, said

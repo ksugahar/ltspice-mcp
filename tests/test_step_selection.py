@@ -93,7 +93,7 @@ STEPPED = stepped_runs()
 
 def test_the_corpus_has_stepped_runs_on_every_build():
     assert {build for build, _ in STEPPED} == set(rec.BUILDS)
-    assert len(STEPPED) >= 20
+    assert len(STEPPED) >= 17
 
 
 @pytest.mark.parametrize(("build", "case_id"), STEPPED)
@@ -219,9 +219,9 @@ def test_each_value_a_deck_steps_selects_its_step_from_what_its_log_printed(
     least the six digits a step value is matched to, and the deck's own value
     selects its step.
 
-    Both builds run a ``list`` in ascending order, not in the order the deck
+    LTspice runs a ``list`` in ascending order, not in the order the deck
     writes it, so a step's index is its place in the log, never in the deck.
-    LTspice 26 prints a value to fifteen significant digits and XVII to six."""
+    LTspice 26 prints a value to fifteen significant digits."""
     deck = (rec.INPUTS / "raw/step_digits.cir").read_text(encoding="utf-8")
     (line,) = [card for card in deck.splitlines() if card.startswith(".step ")]
     written = [parse_spice_value(token) for token in line.partition(" list ")[2].split()]
@@ -233,7 +233,7 @@ def test_each_value_a_deck_steps_selects_its_step_from_what_its_log_printed(
     printed_values = [step["r"] for step in steps]
     assert printed_values == sorted(printed_values)
     assert written != sorted(written)
-    digits = {"ltspice26": "2154.43469003188", "ltspice17": "2154.43"}[build]
+    digits = {"ltspice26": "2154.43469003188"}[build]
     assert float(digits) in printed_values
     for value in written:
         index = StepSelector(axis="r", value=value).pick(steps)
@@ -737,8 +737,8 @@ def test_the_python_api_reads_a_step_value_as_the_tools_do(
     assert decoded.get_steps(r="2154.436") == []
 
     stepped = api.load_raw(path=raw)
-    other_build = next(other for other in rec.BUILDS if other != build)
-    across = api.load_raw(path=rec.stage_run(other_build, "raw/step_tran", work_dir / other_build))
+    # Another run of the same deck, staged apart.
+    across = api.load_raw(path=rec.stage_run(build, "raw/step_tran", work_dir / "other_run"))
     assert stepped.compare(across, step=2) == stepped.compare(across, step=2, other_step=2)
     dc = api.load_raw(path=rec.stage_run(build, "raw/step_dc", work_dir / build))
     assert dc.steps == [{"r": 1000.0}, {"r": 3000.0}]

@@ -24446,7 +24446,7 @@
      "line": 1
     },
     "evidence": {
-     "detail": "the sheet starts with a UTF-16 LE byte order mark; neither LTspice 26 nor LTspice XVII reads a sheet that does (26 exports nothing from it, XVII stops on \"Unknown schematic syntax\"). Save it without the mark.",
+     "detail": "the sheet starts with a UTF-16 LE byte order mark; LTspice does not read a sheet that does (it exports nothing from it, and opening it stops on \"Unknown schematic syntax\"). Save it without the mark.",
      "mark": "UTF-16 LE"
     },
     "ok": false,
@@ -24481,7 +24481,7 @@
      "line": 1
     },
     "evidence": {
-     "detail": "the sheet starts with a UTF-8 byte order mark; neither LTspice 26 nor LTspice XVII reads a sheet that does (26 exports nothing from it, XVII stops on \"Unknown schematic syntax\"). Save it without the mark.",
+     "detail": "the sheet starts with a UTF-8 byte order mark; LTspice does not read a sheet that does (it exports nothing from it, and opening it stops on \"Unknown schematic syntax\"). Save it without the mark.",
      "mark": "UTF-8"
     },
     "ok": false,
@@ -79716,129 +79716,6 @@
     "rule_id": "dangling_label",
     "severity": "observation",
     "subject": "(96,144)"
-   }
-  ]
- },
- "fixtures/ltspice_recorded/ltspice17/save/built.asc": {
-  "dropped_wire": [],
-  "edit": {
-   "warnings": [],
-   "wiring": {
-    "pins_label_only": 1,
-    "pins_total": 4,
-    "pins_wired": 3,
-    "wire_segments": 3
-   }
-  },
-  "verify": []
- },
- "fixtures/ltspice_recorded/ltspice17/save/crlf.asc": {
-  "dropped_wire": [],
-  "edit": {
-   "warnings": [],
-   "wiring": {
-    "pins_label_only": 1,
-    "pins_total": 4,
-    "pins_wired": 3,
-    "wire_segments": 3
-   }
-  },
-  "verify": []
- },
- "fixtures/ltspice_recorded/ltspice17/save/micro_cp1252.asc": {
-  "dropped_wire": [],
-  "edit": {
-   "warnings": [],
-   "wiring": {
-    "pins_label_only": 2,
-    "pins_total": 2,
-    "pins_wired": 0,
-    "wire_segments": 0
-   }
-  },
-  "verify": []
- },
- "fixtures/ltspice_recorded/ltspice17/save/micro_utf16le.asc": {
-  "dropped_wire": [],
-  "edit": {
-   "warnings": [],
-   "wiring": {
-    "pins_label_only": 2,
-    "pins_total": 2,
-    "pins_wired": 0,
-    "wire_segments": 0
-   }
-  },
-  "verify": []
- },
- "fixtures/ltspice_recorded/ltspice17/save/micro_utf8.asc": {
-  "dropped_wire": [],
-  "edit": {
-   "warnings": [],
-   "wiring": {
-    "pins_label_only": 2,
-    "pins_total": 2,
-    "pins_wired": 0,
-    "wire_segments": 0
-   }
-  },
-  "verify": []
- },
- "fixtures/ltspice_recorded/ltspice17/save/shuffled.asc": {
-  "dropped_wire": [],
-  "edit": {
-   "warnings": [
-    {
-     "kind": "sheet_text_overlap",
-     "message": "The text 'a divider' at (16,48) is drawn across the text '.op' at (16,16)",
-     "other_text": ".op",
-     "points": [
-      {
-       "x": 16,
-       "y": 48
-      },
-      {
-       "x": 16,
-       "y": 16
-      }
-     ],
-     "text": "a divider",
-     "x": 16,
-     "y": 48
-    }
-   ],
-   "wiring": {
-    "pins_label_only": 1,
-    "pins_total": 4,
-    "pins_wired": 3,
-    "wire_segments": 3
-   }
-  },
-  "verify": [
-   {
-    "at": {
-     "file": "shuffled.asc",
-     "x": 16,
-     "y": 48
-    },
-    "evidence": {
-     "coords": [
-      [
-       16,
-       48
-      ],
-      [
-       16,
-       16
-      ]
-     ],
-     "detail": "The text 'a divider' at (16,48) is drawn across the text '.op' at (16,16)",
-     "refs": []
-    },
-    "ok": false,
-    "rule_id": "sheet_text_overlap",
-    "severity": "observation",
-    "subject": "(16,48)"
    }
   ]
  },

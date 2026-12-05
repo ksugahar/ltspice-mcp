@@ -5,13 +5,11 @@ the run rows of ``run_experiments`` and ``jobs``, the ``summary`` recipe and
 the Python API. A diagnostic is data, ``{code, count, first_text, channel}``,
 plus ``severity`` only where the simulator wrote one (the strongest over its
 occurrences): ``code`` is the server's name for the condition, ``severity`` the
-simulator's own word, kept apart
-because LTspice XVII calls an ignored model parameter an error on a run that
-finished.
+simulator's own word, kept apart.
 
 The wording differs by simulator and by build, so the rules are chosen by the
 run's producer (``simulator_build.Producer``). Each set of rules is built from logs the
-simulator wrote (``tests/fixtures/ltspice_recorded`` for LTspice 26 and XVII,
+simulator wrote (``tests/fixtures/ltspice_recorded`` for LTspice 26,
 the ngspice fixtures and a live ngspice run), and every line outside a known
 condition and outside the producer's routine output (banners, settings,
 timing, step lines, solver statistics, and the result blocks other readers
@@ -52,10 +50,6 @@ COVERAGE: dict[str, str] = {
         "the simulator that wrote the log is not known, so it was read with the "
         "wording of every simulator the server has recordings of"
     ),
-    "build_unrecorded": (
-        "the run named no build of its simulator that the server has recordings of, "
-        "so its log was read with the wording of every recorded build"
-    ),
     "unverified": (
         "the server has no recordings of this simulator's log wording, so its lines "
         "were read with the generic patterns the server used before it had "
@@ -80,7 +74,6 @@ RunDiagnostics = dict[str, Any]
 # --- Rules -----------------------------------------------------------------
 
 _LT26 = "ltspice26"
-_LT17 = "ltspice17"
 _NG = "ngspice"
 
 _Follow = Callable[[Sequence[str], int], int]
@@ -172,15 +165,11 @@ def _re(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern)
 
 
-_BOTH_LT = frozenset({_LT26, _LT17})
 _ONLY_26 = frozenset({_LT26})
-_ONLY_17 = frozenset({_LT17})
 _ONLY_NG = frozenset({_NG})
 
 #: LTspice 26's ``<deck>(<line>): <message>`` diagnostic.
 _FILE_LINE = r"^.+\(\d+\):\s+"
-#: LTspice XVII's ``Error on line <n> : <card>``, which the next line explains.
-_LINE_ERROR = _re(r"^Error on line \d+ : ")
 
 # A number as LTspice and ngspice print it in a table row: with a unit tail
 # (dB, a degree sign, a percent sign), or the word a failed or infinite one is.
@@ -256,13 +245,6 @@ _RULES: tuple[_Rule, ...] = (
     ),
     _Rule(
         "unknown_model_parameter",
-        _LINE_ERROR,
-        _ONLY_17,
-        _next(_re(r'^\* Unrecognized parameter ".*" -- ignored$')),
-        needs_follow=True,
-    ),
-    _Rule(
-        "unknown_model_parameter",
         _re(r"^Warning: Model issue on line \d+ :"),
         _ONLY_NG,
         _next(_re(r"^\.model\s"), _re(r"^unrecognized parameter \(.*\) - ignored$")),
@@ -275,26 +257,9 @@ _RULES: tuple[_Rule, ...] = (
         _ONLY_26,
         _source_and_caret(),
     ),
-    _Rule(
-        "unknown_instance_parameter",
-        _LINE_ERROR,
-        _ONLY_17,
-        _next(_re(r'^Unknown parameter ".*"$')),
-        needs_follow=True,
-    ),
-    _Rule(
-        "unknown_directive",
-        _LINE_ERROR,
-        _ONLY_17,
-        _next(_re(r"^Unknown control card$")),
-        needs_follow=True,
-    ),
     # A file an .include or .lib names that the simulator could not open.
     _Rule(
         "missing_include", _re(_FILE_LINE + r"File not found\.$"), _ONLY_26, _source_and_caret()
-    ),
-    _Rule(
-        "missing_include", _re(r"^Fatal Error: Could not open (?:include|library) file "), _ONLY_17
     ),
     # A model or subcircuit the deck uses and does not define.
     _Rule(
@@ -303,26 +268,12 @@ _RULES: tuple[_Rule, ...] = (
         _ONLY_26,
         _source_and_caret(),
     ),
-    _Rule("missing_model", _re(r'^Fatal Error:\s+Unable to find definition of model "'), _ONLY_17),
-    _Rule(
-        "missing_model",
-        _re(r"^Fatal Error: Unknown subcircuit called in:$"),
-        _ONLY_17,
-        _next(_re(r"\S")),
-    ),
     # A parameter an expression uses and nothing defines.
     _Rule(
         "undefined_parameter",
         _re(_FILE_LINE + r"No such parameter defined\.$"),
         _ONLY_26,
         _source_and_caret(),
-    ),
-    _Rule(
-        "undefined_parameter",
-        _re(r'^Questionable use of curly braces in ".*"$'),
-        _ONLY_17,
-        _next(_re(r'^Error: undefined symbol in: ".*"$')),
-        needs_follow=True,
     ),
     # A .meas the simulator could not read, and one it could not take.
     _Rule(
@@ -332,19 +283,12 @@ _RULES: tuple[_Rule, ...] = (
         _source_and_caret(_re(r"^(?i:\.meas)")),
         needs_follow=True,
     ),
-    _Rule(
-        "measurement_error",
-        _re(r"^(?i:\.meas)"),
-        _ONLY_17,
-        _next(_re(r"^Error: ")),
-        needs_follow=True,
-    ),
-    _Rule("measurement_failed", _failed_measurement, _BOTH_LT),
-    _Rule("floating_node", _re(r"^ERROR: Node \S+ is floating and connected to "), _BOTH_LT),
+    _Rule("measurement_failed", _failed_measurement, _ONLY_26),
+    _Rule("floating_node", _re(r"^ERROR: Node \S+ is floating and connected to "), _ONLY_26),
     _Rule(
         "singular_matrix",
         _re(r"^(?:Fatal Error: )?.+ are paralleled making an over-defined circuit matrix\.$"),
-        _BOTH_LT,
+        _ONLY_26,
         _next(_re(r"^You will need to correct the circuit or add some series resistance\.$")),
     ),
     _Rule("singular_matrix", _re(r"^Warning: singular matrix:\s+check node \S+$"), _ONLY_NG),
@@ -366,18 +310,6 @@ _RULES: tuple[_Rule, ...] = (
     _Rule(
         "operating_point_fallback",
         _re(
-            r"^(?:Direct Newton iteration failed to find \.op point\."
-            r"|Starting Gmin stepping$"
-            r"|Gmin stepping (?:failed|succeeded in finding the operating point\.)$"
-            r"|Starting source stepping with srcstepmethod=\d+$"
-            r"|Source stepping failed$"
-            r"|Pseudo Transient failed in finding the operating point at )"
-        ),
-        _ONLY_17,
-    ),
-    _Rule(
-        "operating_point_fallback",
-        _re(
             r"^(?:Note: Starting (?:dynamic gmin|true gmin|source) stepping$"
             r"|Warning: (?:Dynamic gmin|True gmin|source) stepping failed$"
             r"|Note: Source stepping completed$"
@@ -393,7 +325,7 @@ _RULES: tuple[_Rule, ...] = (
             r"|Simulation Failed: Iteration limit reached$"
             r"|Trouble finding operating point\.\.\.\.skipping operating point )"
         ),
-        _BOTH_LT,
+        _ONLY_26,
     ),
     _Rule(
         "device_size_warning",
@@ -401,13 +333,7 @@ _RULES: tuple[_Rule, ...] = (
             r'^(?:Instance ".*": (?:Length shorter|Width narrower) than recommended for a '
             r"level \d+ MOSFET\.|Warning: P[ds] = \S+ is less than W\.)$"
         ),
-        _BOTH_LT,
-    ),
-    _Rule("shorted_element", _re(r"^\S+: both pins shorted together -- ignoring\.$"), _ONLY_17),
-    _Rule(
-        "dangling_node",
-        _re(r"^WARNING: Less than two connections to node \S+\s+This node is used by \S+$"),
-        _ONLY_17,
+        _ONLY_26,
     ),
     _Rule("source_value_assumed", _re(r"^Note: \S+: has no value, DC 0 assumed$"), _ONLY_NG),
     # ngspice run with a rawfile in batch mode evaluates no top-level .meas
@@ -423,7 +349,7 @@ _RULES: tuple[_Rule, ...] = (
     _Rule(
         "simulator_note",
         _re(r"^lossy: using linear interpolation because trytocompact option specified$"),
-        _BOTH_LT,
+        _ONLY_26,
     ),
     # Anything else a deck had that the simulator refused or ignored.
     _Rule("deck_error", _re(_FILE_LINE + r"\S"), _ONLY_26, _source_and_caret()),
@@ -436,8 +362,6 @@ _RULES: tuple[_Rule, ...] = (
         ),
         _ONLY_26,
     ),
-    _Rule("deck_error", _LINE_ERROR, _ONLY_17),
-    _Rule("deck_error", _re(r"^Invalid \.save command\."), _ONLY_17),
     # ngspice's preamble names the compatibility mode in the form of a note.
     _Rule(
         None,
@@ -445,15 +369,16 @@ _RULES: tuple[_Rule, ...] = (
         _ONLY_NG,
     ),
     # Lines in the simulator's own diagnostic form whose condition has no name here.
-    _Rule("simulator_error", _re(r"^(?:Fatal Error|Error|ERROR)\s*:"), _BOTH_LT | _ONLY_NG),
-    _Rule("simulator_warning", _re(r"^(?:Warning|WARNING)\s*:"), _BOTH_LT | _ONLY_NG),
+    # No LTspice 26 recording shows an error line no named rule takes: such a
+    # line is counted under unclassified, with the word LTspice wrote.
+    _Rule("simulator_error", _re(r"^(?:Fatal Error|Error|ERROR)\s*:"), _ONLY_NG),
+    _Rule("simulator_warning", _re(r"^(?:Warning|WARNING)\s*:"), _ONLY_26 | _ONLY_NG),
     _Rule("simulator_note", _re(r"^Note: "), _ONLY_NG),
     # --- Routine output -----------------------------------------------------
     _Rule(None, _re(r"^LTspice [\d.]+ for Windows$"), _ONLY_26),
     _Rule(None, _re(r"^Start Time: "), _ONLY_26),
-    _Rule(None, _re(r"^Circuit: "), _BOTH_LT | _ONLY_NG),
+    _Rule(None, _re(r"^Circuit: "), _ONLY_26 | _ONLY_NG),
     _Rule(None, _re(r"^Files loaded:$"), _ONLY_26, _until_blank),
-    _Rule(None, _re(r"^Date: "), _ONLY_17),
     _Rule(
         None,
         _re(
@@ -463,62 +388,36 @@ _RULES: tuple[_Rule, ...] = (
         ),
         _ONLY_26,
     ),
-    _Rule(
-        None,
-        _re(
-            r"^(?:\.OP point found by inspection\."
-            r"|Direct Newton iteration for \.op point succeeded\."
-            r"|Per \.tran options, skipping operating point for transient analysis\.)$"
-        ),
-        _ONLY_17,
-    ),
     # Settings and solver statistics.
     _Rule(None, _re(r"^Options:\S"), _ONLY_26),
     _Rule(None, _re(r"^Maximum thread count: \d+$"), _ONLY_26),
     _Rule(None, _re(r"^\w+ = (?:true|false)$"), _ONLY_26),
-    _Rule(None, _re(r"^(?:tnom|temp) = \S+$"), _BOTH_LT),
-    _Rule(None, _re(r"^method = (?:trap|modified trap|Gear)$"), _BOTH_LT),
-    _Rule(None, _re(r"^solver = (?:Normal|Alternate)$"), _BOTH_LT),
-    _Rule(None, _re(r"^Total elapsed time: [\d.]+ seconds\.$"), _BOTH_LT),
+    _Rule(None, _re(r"^(?:tnom|temp) = \S+$"), _ONLY_26),
+    _Rule(None, _re(r"^method = (?:trap|modified trap|Gear)$"), _ONLY_26),
+    _Rule(None, _re(r"^solver = (?:Normal|Alternate)$"), _ONLY_26),
+    _Rule(None, _re(r"^Total elapsed time: [\d.]+ seconds\.$"), _ONLY_26),
     _Rule(None, _re(r"^Total iterations: \d+$"), _ONLY_26),
-    _Rule(
-        None,
-        _re(r"^(?:totiter|traniter|tranpoints|accept|rejected|matrix size|fillins) = \d+$"),
-        _ONLY_17,
-    ),
-    _Rule(None, _re(r"^Matrix Compiler\d: "), _ONLY_17),
     # Progress lines of a time step or bias-point search.
-    _Rule(None, _re(r"^Changing Tseed to \S+$"), _BOTH_LT),
-    # XVII's progress of a transient it is struggling with, read apart from
-    # the error it writes on the same line (log_lines).
-    _Rule(None, _re(r"^Heightened Def Con from \S+ \+*$"), _ONLY_17),
-    _Rule(
-        None,
-        _re(
-            r"^(?:Gmin = \S+|vernier = \S+|Source Step = \S+%"
-            r"|Increasing initial diagonal Gmin to \S+)$"
-        ),
-        _ONLY_17,
-    ),
+    _Rule(None, _re(r"^Changing Tseed to \S+$"), _ONLY_26),
     # Step lines and the result blocks the measurement, Fourier, device
     # operating-point and frequency-response readers decode.
-    _Rule(None, _step_line, _BOTH_LT),
+    _Rule(None, _step_line, _ONLY_26),
     # A measurement's result, or the heading of a stepped run's table of one,
     # as the measurement reader reads it, and the columns under that heading.
-    _Rule(None, _printed_measurement, _BOTH_LT),
-    _Rule(None, _re(r"^step\t"), _BOTH_LT),
-    _Rule(None, _re(r"^Semiconductor Device Operating Points:$"), _BOTH_LT),
-    _Rule(None, _re(r"^--- .+ ---$"), _BOTH_LT),
-    _Rule(None, _re(r"^(?:Name|Model):(?:\s+\S+)+$"), _BOTH_LT),
-    _Rule(None, _KEYED_NUMBERS, _BOTH_LT),
-    _Rule(None, _re(r"^Fourier components of \S"), _BOTH_LT),
-    _Rule(None, _re(r"^(?:N-Period=\S+|DC component:\S+)$"), _BOTH_LT),
-    _Rule(None, _re(r"^Harmonic\tFrequency\t"), _BOTH_LT),
-    _Rule(None, _re(r"^Number \t"), _BOTH_LT),
-    _Rule(None, _re(r"^(?:Total|Partial) Harmonic Distortion:\s*\S+$"), _BOTH_LT),
+    _Rule(None, _printed_measurement, _ONLY_26),
+    _Rule(None, _re(r"^step\t"), _ONLY_26),
+    _Rule(None, _re(r"^Semiconductor Device Operating Points:$"), _ONLY_26),
+    _Rule(None, _re(r"^--- .+ ---$"), _ONLY_26),
+    _Rule(None, _re(r"^(?:Name|Model):(?:\s+\S+)+$"), _ONLY_26),
+    _Rule(None, _KEYED_NUMBERS, _ONLY_26),
+    _Rule(None, _re(r"^Fourier components of \S"), _ONLY_26),
+    _Rule(None, _re(r"^(?:N-Period=\S+|DC component:\S+)$"), _ONLY_26),
+    _Rule(None, _re(r"^Harmonic\tFrequency\t"), _ONLY_26),
+    _Rule(None, _re(r"^Number \t"), _ONLY_26),
+    _Rule(None, _re(r"^(?:Total|Partial) Harmonic Distortion:\s*\S+$"), _ONLY_26),
     _Rule(None, _re(r"^FRA @\S+ - Simultaneous frequencies "), _ONLY_26),
     _Rule(None, _re(r"^FRA Instance @\S+: "), _ONLY_26),
-    _Rule(None, _ROW, _BOTH_LT | _ONLY_NG),
+    _Rule(None, _ROW, _ONLY_26 | _ONLY_NG),
     # ngspice's preamble, run statistics and printed tables.
     _Rule(
         None,
@@ -677,8 +576,6 @@ def _rules_of(*builds: str) -> tuple[_Rule, ...]:
 #: it wrote itself, so a reply says which of its lines it called errors.
 _CLASSIFIERS: dict[str, _RuleSet] = {
     _LT26: _RuleSet(_rules_of(_LT26)),
-    _LT17: _RuleSet(_rules_of(_LT17)),
-    "ltspice": _RuleSet(_rules_of(_LT26, _LT17)),
     _NG: _RuleSet(_rules_of(_NG)),
     "wording": _RuleSet(_RULES),
     "unverified": _RuleSet(_UNVERIFIED_RULES),
@@ -686,27 +583,10 @@ _CLASSIFIERS: dict[str, _RuleSet] = {
 CLASSIFIERS: tuple[str, ...] = tuple(_CLASSIFIERS)
 
 
-#: LTspice XVII writes the collapse of a time step after its operating point on
-#: the line of its "Heightened Def Con" progress, with no line break between
-#: them: ``Heightened Def Con from 5e-006 ++++...++Fatal Error: Analysis:  Time
-#: step too small; ...`` (recorded: log/timestep_collapse_mid). LTspice 26
-#: writes the same failure on a line of its own.
-_PROGRESS_THEN_ERROR = re.compile(r"^(\s*Heightened Def Con from \S+ \+*)(Fatal Error:.*)$")
-
-
 def log_lines(text: str) -> list[str]:
     """The lines of a simulator's log, as every reader of its conditions reads
-    them: ``text`` split at its line breaks, and a line on which LTspice XVII
-    wrote an error straight after its progress split where the error starts,
-    so the error is read as the line it would have been."""
-    lines: list[str] = []
-    for line in text.splitlines():
-        glued = _PROGRESS_THEN_ERROR.match(line)
-        if glued is None:
-            lines.append(line)
-        else:
-            lines.extend(glued.groups())
-    return lines
+    them: ``text`` split at its line breaks."""
+    return text.splitlines()
 
 
 def _occurrences(text: str, rules: _RuleSet) -> list[tuple[str, list[str]]]:
@@ -822,27 +702,13 @@ def classify_channels(log_text: str, console_text: str) -> dict[str, list[LogCon
     return result
 
 
-_LTSPICE_26 = re.compile(r"^LTspice 26\.")
-
-
 def rules_for(producer: Producer) -> tuple[str, str | None]:
     """The set of rules ``producer``'s log is read with, and the
     :data:`COVERAGE` key that says why it is not the producer's own, if so."""
-    # Here rather than at the top: the parser worker imports this module, and
-    # the build check would bring the raw reader into it.
-    from ltspice_mcp.lib.simulator_build import which_ltspice
-
     if producer.family is None:
         return "wording", "producer_unknown"
     if producer.family == "ltspice":
-        # Of the builds before 24, only XVII is recorded: IV reads with every
-        # recorded build's wording, as a build after 26 does.
-        found = which_ltspice(producer.program, producer.build)
-        if found is not None and found.generation == "xvii":
-            return _LT17, None
-        if producer.build is not None and _LTSPICE_26.match(producer.build):
-            return _LT26, None
-        return "ltspice", "build_unrecorded"
+        return _LT26, None
     if producer.family == "ngspice":
         return _NG, None
     return "unverified", "unverified"
@@ -940,9 +806,7 @@ def said_lines(condition: Mapping[str, Any]) -> list[dict[str, str]]:
 
 def diagnostic_codes() -> frozenset[str]:
     """Every code a diagnostic can carry: each rule's, and :data:`UNCLASSIFIED`."""
-    return frozenset(
-        {rule.code for rule in _RULES if rule.code} | {UNCLASSIFIED}
-    )
+    return frozenset({rule.code for rule in _RULES if rule.code} | {UNCLASSIFIED})
 
 
 def reply_fields(found: Mapping[str, Any]) -> dict[str, Any]:

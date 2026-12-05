@@ -26,7 +26,7 @@ def _cases(kind: SteppedKind) -> list[tuple[str, str]]:
     pairs = []
     for name in kind.recorded:
         build, _, case_id = name.rpartition(":")
-        builds = [build] if build else rec.BUILDS
+        builds = [build] if build in rec.BUILDS else [] if build else rec.BUILDS
         pairs += [(b, case_id) for b in builds if rec.has(b, f"{case_id}.raw")]
     return pairs
 

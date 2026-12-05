@@ -7,26 +7,23 @@ the one rule, for the pin geometry the schematic editor works with and for the
 body the renderer draws, so the two cannot disagree about whether a part is
 there.
 
-The rule is what LTspice 26 and LTspice XVII were recorded doing (the
+The rule is what LTspice 26 was recorded doing (the
 ``symbol-beside-sheet``, ``symbol-named-with-a-folder-it-is-not-in`` and
 ``symbol-in-library-folder`` cases; ``docs/TESTING.md``, "Recorded LTspice
 behaviour"):
 
 - **Beside the sheet** a symbol is found only at the place its name says.
-  Neither build looks into a folder under the sheet's for a bare name. For a
-  name that says a folder the builds differ: LTspice 26 takes it as written
-  and looks in that folder, XVII drops the folder and looks right beside the
-  sheet. Both places are tried here, so a symbol either build would find is
-  found. That is the safe side to err on: a part whose symbol is not found
-  has no pins, and a connection to it goes unseen.
-- **In a library** the folder in a name does not bind. Both builds find a bare
+  LTspice does not look into a folder under the sheet's for a bare name. A
+  name that says a folder it takes as written and looks in that folder only:
+  not under its bare name beside the sheet (``search_flat/named_folder_absent``).
+- **In a library** the folder in a name does not bind. LTspice finds a bare
   name in any folder of the library, and a name that says a folder the library
   does not have.
 - **Nowhere else**: not in the folder the server happens to run in, which is
   no part of the sheet.
 
 A hierarchical block's own sheet is found beside the block's symbol, else
-beside the sheet being exported, and nowhere else, as both builds find it
+beside the sheet being exported, and nowhere else, as LTspice finds it
 (``export-hierarchical-block``, ``block-sheet-search``; ``find_block_sheet``).
 No reader of a sheet here needs the model library a part's symbol names (a
 deck reads its libraries when it runs), so none looks for one.
@@ -60,16 +57,14 @@ def spellings(symbol: str) -> tuple[str, str]:
 
 
 def find_beside(folder: Path, symbol: str, suffix: str = ".asy") -> Path | None:
-    """``symbol``'s file in ``folder``: where its name says, else under its bare name there.
+    """``symbol``'s file in ``folder``, where its name says.
 
-    Never anywhere deeper. This is the whole rule beside a sheet, and the first
+    Never anywhere else. This is the whole rule beside a sheet, and the first
     half of the rule in a library. ``suffix`` is the file's.
     """
-    for name in dict.fromkeys(spellings(symbol)):
-        candidate = folder / f"{name}{suffix}"
-        if name and candidate.is_file():
-            return candidate
-    return None
+    name, _bare = spellings(symbol)
+    candidate = folder / f"{name}{suffix}"
+    return candidate if name and candidate.is_file() else None
 
 
 def find_in_library(root: Path, symbol: str, suffix: str = ".asy") -> Path | None:
@@ -125,7 +120,7 @@ def find_block_sheet(symbol: Path, exported_folder: Path | None) -> Path | None:
     of the sheet being exported: beside the symbol, else in that folder, as a
     file of the symbol's name with ``.asc`` for ``.asy``.
 
-    Both LTspice builds look there and nowhere else (``block-sheet-search``).
+    LTspice looks there and nowhere else (``block-sheet-search``).
     A sheet beside the exported sheet is read for a block whose symbol is in a
     library, and the one beside the symbol wins when both are there. A sheet
     elsewhere in a library, or in a folder of one, is not found, and nor is
@@ -205,7 +200,7 @@ class SymbolResolver:
 
     1. the schematic's own directory (``local_dir``), and for a block's own
        sheet the directory of the sheet being exported (``exported_dir``),
-       where both builds found a symbol that sheet places
+       where LTspice found a symbol that sheet places
        (``block-sheet-search``, ``blocks/nested_sheet_beside_its_symbol``),
     2. configured project symbol paths (``project_paths``),
     3. stock LTspice library paths (``stock_paths``).

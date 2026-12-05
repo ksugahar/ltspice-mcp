@@ -51,7 +51,7 @@ GRID = grid("results-layout")
 #: How many routes answer otherwise than a cell, per build, each declared on
 #: its cell (``differs``, with the route and the reason). A count may only
 #: fall: a fix lowers it here in the same change.
-KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 1, "ltspice17": 1}
+KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 1}
 
 #: The analysis each coordinate names, as ``plot_analysis`` spells it.
 ANALYSES = {
@@ -443,19 +443,7 @@ _LTSPICE_ANALYSES = ("tran", "ac", "dc", "noise", "op", "tf", "fra")
 #: The kinds, by build, that the code claims for an LTspice build with no
 #: recorded cell of the grid on that build to show them. Each is reported. A
 #: set may only shrink: a recording that shows a kind takes it out.
-#:
-#: stepped_run_op: the .op.raw a stepped transient leaves is that kind on
-#: LTspice 26 and a stepped_op on XVII (raw/step_tran_op_raw), and XVII
-#: leaves none beside a stepped AC sweep (raw/step_ac_op_raw). Nothing in
-#: ``stepped_kind`` reads the build, so it claims the kind for XVII too.
-#:
-#: fra: XVII 17.0.37 refuses .fra (raw/fra), so neither the analysis nor a
-#: stepped sweep of it is shown on XVII; ``_layout`` and ``stepped_kind``
-#: take an LTspice frequency response plot whatever its build.
-KINDS_WITHOUT_EVIDENCE: dict[str, frozenset[str]] = {
-    "ltspice26": frozenset(),
-    "ltspice17": frozenset({"stepped_run_op", "analysis:fra"}),
-}
+KINDS_WITHOUT_EVIDENCE: dict[str, frozenset[str]] = {"ltspice26": frozenset()}
 
 
 def _shown(build: str, scratch: Path) -> set[str]:

@@ -8,7 +8,7 @@ that is not finite, such as a stepped FRA's gain margin of `infdB`. A caller
 that read the row's `failed_measurements` for every null reads `unreadable`
 beside it, or the nulls in `measured`. The run summary, `inspect(kind="results", view="measurements")`
 and the Python API's `measurements()` now also name a measurement whose
-stepped table LTspice 24 and later printed `failed` for some step, and its
+stepped table LTspice printed `failed` for some step, and its
 entry lists those steps, from 0, in `failed_steps`; a stepped run's recipe row
 carries `failed_measurements` beside its `stats`. Each row of the `inspect`
 view whose value LTspice printed as failed now carries `failed: true`, so a

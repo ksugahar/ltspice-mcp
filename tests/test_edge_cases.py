@@ -440,7 +440,7 @@ class TestParseSpiceTrailingUnits:
         assert parse_spice_value("4R7") == pytest.approx(4.7)
 
     def test_a_tail_that_is_no_letter_still_raises(self):
-        # LTspice 26 refuses '8%'; XVII reads 0.08. The server takes 26's answer.
+        # LTspice 26 refuses '8%', and so does the server.
         with pytest.raises(ValueError, match="Cannot parse"):
             parse_spice_value("8%")
 

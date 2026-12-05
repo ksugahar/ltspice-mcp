@@ -21,7 +21,6 @@ from tests.test_simulator_families import QSPICE_COMMAND, _qspice_ac_qraw
 #: Command fields, and the writer each names.
 COMMANDS = {
     "Linear Technology Corporation LTspice": "ltspice",
-    "Linear Technology Corporation LTspice XVII": "ltspice",
     "LTspice 24.1.9 for Windows": "ltspice",
     "ngspice-42": "ngspice",
     "ngspice-46 : Circuit level simulation program": "ngspice",

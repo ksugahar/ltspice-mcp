@@ -38,15 +38,13 @@ GRIDS = grids()
 #: below saying why.
 #:
 #: printed-measurement: every coordinate has a cell. The decks of behaviour
-#: log-meas-grid fill all but the .fra margins on XVII (raw/fra_step is
-#: recorded on LTspice 26 only), and wait for a recording run on Windows. A
+#: log-meas-grid fill them, and wait for a recording run on Windows. A
 #: coordinate a build fills only by refusing the deck for another card is not
 #: recorded.
 #:
-#: log-condition: of the rules, simulator_error has no line on LTspice 26,
-#: and simulator_warning and deck_error.xvii.1 none on XVII: no recording
-#: shows a build write a line that only they take, so they claim the build on
-#: no evidence (log/cond_grid_model_value_word guesses at the last). Of the
+#: log-condition: of the rules, simulator_error has no line on LTspice 26: no
+#: recording shows it write a line that only that rule takes, so it claims the
+#: build on no evidence. Of the
 #: forms, an unknown model parameter with no .step, a .dc point past the first
 #: and the first that needs more than Newton iteration, and every fault in a
 #: stepped run but the unknown model parameter, whose decks (behaviour
@@ -64,8 +62,7 @@ GRIDS = grids()
 #: numdgt above 6; Fast Access of every analysis but the transient; and the
 #: .op.raw a transient stepped over the temperature, a source or a model
 #: parameter leaves. Their decks (behaviour results-layout-grid) wait for a
-#: recording run on Windows. XVII also lacks raw/fra_step and raw/fra_numdgt7,
-#: which no XVII run recorded.
+#: recording run on Windows.
 #:
 #: trace-name: the decks of behaviour trace-name-grid fill every coordinate
 #: no recording does: every kind of trace at each depth in an AC sweep and a
@@ -105,16 +102,16 @@ GRIDS = grids()
 #: but a .model card's parameters in parentheses and bare and a subcircuit's
 #: params:: every form of a .param card, and a .model card's level.
 UNRECORDED: dict[str, dict[str, int]] = {
-    "deck-card": {"ltspice26": 51, "ltspice17": 51},
-    "element-node": {"ltspice26": 28, "ltspice17": 28},
-    "declaration": {"ltspice26": 11, "ltspice17": 11},
-    "value-number": {"ltspice26": 162, "ltspice17": 162},
-    "expression-value": {"ltspice26": 76, "ltspice17": 76},
-    "printed-measurement": {"ltspice26": 413, "ltspice17": 415},
-    "log-condition": {"ltspice26": 20, "ltspice17": 21},
-    "step-value": {"ltspice26": 56, "ltspice17": 56},
-    "results-layout": {"ltspice26": 85, "ltspice17": 87},
-    "trace-name": {"ltspice26": 27, "ltspice17": 27},
+    "deck-card": {"ltspice26": 51},
+    "element-node": {"ltspice26": 28},
+    "declaration": {"ltspice26": 11},
+    "value-number": {"ltspice26": 162},
+    "expression-value": {"ltspice26": 76},
+    "printed-measurement": {"ltspice26": 413},
+    "log-condition": {"ltspice26": 19},
+    "step-value": {"ltspice26": 56},
+    "results-layout": {"ltspice26": 85},
+    "trace-name": {"ltspice26": 27},
 }
 
 

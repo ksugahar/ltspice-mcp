@@ -358,18 +358,9 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
         for field, bound in (
             ("failed_measurements", _MEASUREMENT_NAMES),
             ("failed_measurement_steps.*", _STEP_INDICES),
-            ("measurements_not_established.*", _STEP_INDICES),
             ("measurements_not_printed", _MEASUREMENT_NAMES),
         )
     },
-    (
-        "analyze.handle_analyze_results",
-        "results.*.per_run.items[].value.not_established.*.steps",
-    ): _STEP_INDICES,
-    (
-        "analyze.handle_analyze_results",
-        "results.*.values[].value.not_established.*.steps",
-    ): _STEP_INDICES,
     (
         "analyze.handle_analyze_results",
         "results.*.per_run.items[].value.unreadable.*.steps",

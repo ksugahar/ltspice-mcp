@@ -160,8 +160,8 @@ def parse_spice_value(s: str) -> float:
 
     A scale suffix follows the number, in any case: T, G, Meg, k, mil, m, u,
     n, p, f, with 'mil' 25.4e-6 and both 'm' and 'M' milli (mega is 'Meg').
-    What follows is read the way LTspice 26 and XVII were recorded reading
-    it (``tests/test_recorded_ltspice_decks.py``):
+    What follows is read the way LTspice 26 was recorded reading it
+    (``tests/test_recorded_ltspice_decks.py``):
 
     - digits right after a suffix are the fraction it stands in for, and an
       'R' does the same with no scale: '1k5' is 1500, '4R7' is 4.7, '2M2' is

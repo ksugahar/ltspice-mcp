@@ -645,7 +645,7 @@ _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # pointers name the section they mean ("guide section 'tools'") instead of
     # the whole document. Measured 15,433.
     # Raised by about 110 characters so execution.simulator can name one of
-    # several builds of a family ('ltspice:xvii'): the two-member enum became
+    # several builds of a family ('ngspice:44'): the two-member enum became
     # a pattern, and the description says where the names are listed.
     # Measured 15,544.
     # Raised by about 50 characters so the pattern names all four families
@@ -779,8 +779,8 @@ _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # not answer, and a client that cannot read files had no way to the
     # vendor's own account of them. Its name and cursor arguments are most of
     # the cost. Measured 11,246.
-    # Raised by about 85 characters so a hierarchy query can name the LTspice
-    # build its spellings are for ('ltspice:xvii'): XVII's .save takes a name
+    # Raised by about 85 characters so a hierarchy query could name the LTspice
+    # build its spellings are for, when an older build's .save took a name
     # inside a subcircuit only without each instance's X. Measured 11,331.
     # Raised by about 225 characters for the results query's other_raw, which
     # reads a case's FRA results or a transient's operating point by job and

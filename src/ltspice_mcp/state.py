@@ -68,7 +68,7 @@ class SessionState:
         config: Server configuration loaded from TOML/env vars
         available_simulators: Simulators detected at startup, by family
         named_simulators: ``[simulator.executables]`` bound at startup, by
-            selector (``"ltspice:xvii"``); each its own simulator class
+            selector (``"ngspice:44"``); each its own simulator class
             (``simulator.bind_named_executable``)
         default_simulator: Simulator to use when not specified by user
         editors: Cache of parsed SpiceEditor instances

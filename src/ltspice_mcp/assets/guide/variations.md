@@ -193,9 +193,9 @@ When you choose the offsets yourself (worst-case corners, a measured die), use
 multi-FET body needs the qualified form `X1.M0:delvto`. These targets work
 only in `assign`. In `random` rules, mismatch uses the Pelgrom rule above.
 
-On LTspice, `X1:delvto` runs only on a level 54 (BSIM4) model, where both
-builds are recorded to take it. LTspice 26 stops on `delvto` on BSIM3 and on
-`mulu0` on BSIM3 and BSIM4, and XVII ignores them, so those are refused with
+On LTspice, `X1:delvto` runs only on a level 54 (BSIM4) model, where LTspice
+is recorded to take it. LTspice stops on `delvto` on BSIM3 and on `mulu0` on
+BSIM3 and BSIM4, so those are refused with
 `instance_parameter_not_taken`; on any other level whether LTspice applies
 them is not recorded, and they are refused with
 `instance_parameter_unestablished`. A `mismatch` rule with an `instance` list

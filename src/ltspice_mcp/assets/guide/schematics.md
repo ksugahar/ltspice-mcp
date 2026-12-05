@@ -173,7 +173,7 @@ edit the one that edit sent, after a commit the reply's, and otherwise the
 ### Component attributes and bus notation
 
 - Component attributes: Value, Value2, SpiceLine, SpiceLine2. A part's own
-  `Prefix` replaces its symbol's element letter on export, on both builds, so
+  `Prefix` replaces its symbol's element letter on export, so
   `Prefix X` with the subcircuit's name in `Value` makes a resistor or MOSFET
   symbol a subcircuit call (`X§R2 ... mysub`) without a new symbol file.
 - Bus notation: `Data[0:7]` creates 8 nets. The bus is cosmetic, because the

@@ -232,7 +232,7 @@ def test_every_recorded_ltspice_frequency_axis_holds_no_imaginary_part(tmp_path:
             if np.iscomplexobj(axis):
                 complex_axes += 1
                 assert np.all(np.imag(axis) == 0), (build, case_id)
-    assert complex_axes >= 20
+    assert complex_axes >= 13
 
 
 def test_two_reruns_whose_axes_differ_only_in_a_coordinate_are_not_the_same_result(

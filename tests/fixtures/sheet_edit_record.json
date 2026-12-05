@@ -5,7 +5,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/floating_label]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/floating_label]"
   ]
  },
@@ -42,7 +41,6 @@
    "sheet": "509ddb679e8bfe03"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::TestExportEncoding::test_an_edit_adds_no_mark_to_a_utf16_sheet_that_had_none[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::TestExportEncoding::test_an_edit_adds_no_mark_to_a_utf16_sheet_that_had_none[ltspice26]"
   ]
  },
@@ -70,7 +68,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/wire_end_on_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/wire_end_on_wire_interior]"
   ]
  },
@@ -129,13 +126,22 @@
    "tests/test_remove_component_cleanup.py::TestWhatTheCleanupKeeps::test_wires_to_two_labels_of_one_name_off_any_pin_stay"
   ]
  },
+ "09c5039f2fe29a11": {
+  "answer": {
+   "message": "Cannot open .asc schematic: Symbol 'lib\\\\part' not found beside the sheet or in any symbol library\n\nA file the schematic refers to was not found; for a symbol, LTspice symbol libraries (.asy files) are required. Set [schematic] symbol_paths in ltspice-mcp.toml or LTSPICE_MCP_SYMBOL_PATHS environment variable.",
+   "raised": "SymbolResolutionError"
+  },
+  "tests": [
+   "tests/test_recorded_ltspice_schematics.py::TestTheServerFindsASymbolWhereEitherBuildDoes::test_every_tool[empty-search_flat/named_folder_absent]",
+   "tests/test_recorded_ltspice_schematics.py::TestTheServerFindsASymbolWhereEitherBuildDoes::test_every_tool[holding the symbol-search_flat/named_folder_absent]"
+  ]
+ },
  "0a0920044ddbe2a6": {
   "answer": {
    "reply": "09ad7ea1f774182d",
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice17-to_second_pin-labelled]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice26-to_second_pin-labelled]"
   ]
  },
@@ -271,7 +277,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/label_and_ground]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/label_and_ground]"
   ]
  },
@@ -361,7 +366,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/unconnected_pins]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/unconnected_pins]"
   ]
  },
@@ -407,7 +411,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_inline_vertex]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_inline_vertex]"
   ]
  },
@@ -444,7 +447,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_name_labels]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_name_labels]"
   ]
  },
@@ -627,7 +629,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_wire]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_wire]"
   ]
  },
@@ -683,7 +684,6 @@
    "sheet": "dd784a9aa9452591"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::TestExportedNames::test_a_sheet_with_a_block_symbol_of_no_sheet_can_be_edited[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::TestExportedNames::test_a_sheet_with_a_block_symbol_of_no_sheet_can_be_edited[ltspice26]"
   ]
  },
@@ -703,15 +703,6 @@
   },
   "tests": [
    "tests/test_inspect_tools.py::TestASheetReadOncePerCall::test_every_query_of_a_call_on_one_sheet_reads_it_once"
-  ]
- },
- "2343c1e51b000b2b": {
-  "answer": {
-   "reply": "5ba2ee80715604bb",
-   "sheet": "b3a2468022b86f34"
-  },
-  "tests": [
-   "tests/test_set_plot_panes.py::test_a_file_ltspice_26_wrote_keeps_its_other_sections"
   ]
  },
  "23c3e64eb56feb83": {
@@ -822,13 +813,6 @@
    "tests/test_recorded_ltspice_schematics.py::test_an_edit_of_a_sources_value_keeps_its_own_parameters_on_a_sheet"
   ]
  },
- "2918ecc7caf4ca6c": {
-  "tests": [
-   "tests/test_structural_diff_scopes.py::test_edit_schematic_reference_stage[ltspice17_export_top_level_instance_beside_a_block_s_of_one_name]",
-   "tests/test_structural_diff_scopes.py::test_edit_schematic_reference_stage[ltspice17_export_with_its_blocks_moved_first_is_no_change]"
-  ],
-  "varies": true
- },
  "2a34f41928fc501b": {
   "answer": {
    "reply": "3cc34a936e604cac",
@@ -853,7 +837,6 @@
    "sheet": "ffb9eba3962b6fc3"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::TestSheetRecords::test_an_edit_keeps_the_data_labels_where_the_sheet_has_them[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::TestSheetRecords::test_an_edit_keeps_the_data_labels_where_the_sheet_has_them[ltspice26]"
   ]
  },
@@ -882,7 +865,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice17-connectivity/same_instance_overlap_within-same_instance_wire]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice26-connectivity/same_instance_overlap_within-same_instance_wire]"
   ]
  },
@@ -922,15 +904,6 @@
    "tests/test_edit_schematic.py::test_a_dry_run_with_a_failed_op_says_it_compared_nothing"
   ]
  },
- "2f737bebbdc02d99": {
-  "answer": {
-   "reply": "468172e03c6195a5",
-   "sheet": null
-  },
-  "tests": [
-   "tests/test_set_plot_panes.py::test_a_plot_settings_write_that_fails_leaves_both_files"
-  ]
- },
  "309ca094e35e27bb": {
   "answer": {
    "reply": "a5025775ee10c2d7",
@@ -967,15 +940,6 @@
    "tests/test_edit_schematic.py::TestHierarchicalPortPreservation::test_an_ordinary_edit_keeps_ordered_ports"
   ]
  },
- "3383695a088653f5": {
-  "answer": {
-   "reply": "990401542ef1acb4",
-   "sheet": "b274158233309af4"
-  },
-  "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_an_edit_compared_with_its_export_names_its_unlabelled_nets[ltspice17]"
-  ]
- },
  "33b78b1d6069b550": {
   "answer": {
    "reply": "1c4de71c62bd9b3b",
@@ -991,7 +955,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_waypoint_on_wire]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_waypoint_on_wire]"
   ]
  },
@@ -1022,15 +985,6 @@
    "tests/test_edit_schematic.py::test_a_reply_counts_every_op_and_says_what_a_removal_matched"
   ]
  },
- "380a2735f7c78ae6": {
-  "answer": {
-   "reply": "3c0d4427fa6a6c79",
-   "sheet": null
-  },
-  "tests": [
-   "tests/test_set_plot_panes.py::test_a_file_in_two_encodings_is_refused_and_left_alone"
-  ]
- },
  "383396ab54a2cad1": {
   "answer": {
    "reply": "302f9905f0f8f0b1",
@@ -1046,7 +1000,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_ground_inside]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_ground_inside]"
   ]
  },
@@ -1120,7 +1073,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_label_inside]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_label_inside]"
   ]
  },
@@ -1186,7 +1138,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_pin_inside]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_pin_inside]"
   ]
  },
@@ -1232,7 +1183,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/label_case_one_wire]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/label_case_one_wire]"
   ]
  },
@@ -1269,7 +1219,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/gnd_label_lower_case]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/gnd_label_lower_case]"
   ]
  },
@@ -1351,7 +1300,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/pins_of_one_part_on_one_point]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/pins_of_one_part_on_one_point]"
   ]
  },
@@ -1397,7 +1345,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/two_labels_zeta_first]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/two_labels_zeta_first]"
   ]
  },
@@ -1474,7 +1421,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice17-connectivity/same_instance_overlap_from_second_pin-same_instance_bare]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice26-connectivity/same_instance_overlap_from_second_pin-same_instance_bare]"
   ]
  },
@@ -1532,16 +1478,6 @@
    "tests/test_set_plot_panes.py::test_no_panes_removes_the_analysis_and_then_the_file"
   ]
  },
- "5657b124be8d7eb1": {
-  "answer": {
-   "reply": "000be964dbc6c13a",
-   "sheet": "13221f0b5bd03276"
-  },
-  "tests": [
-   "tests/test_recorded_ltspice_schematics.py::TestTheServerFindsASymbolWhereEitherBuildDoes::test_every_tool[empty-search_flat/named_folder_absent]",
-   "tests/test_recorded_ltspice_schematics.py::TestTheServerFindsASymbolWhereEitherBuildDoes::test_every_tool[holding the symbol-search_flat/named_folder_absent]"
-  ]
- },
  "5706312ca4789315": {
   "answer": {
    "reply": "fed1cb9782b9895c",
@@ -1557,7 +1493,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/label_at_crossing]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/label_at_crossing]"
   ]
  },
@@ -1567,7 +1502,6 @@
    "sheet": "b3a2468022b86f34"
   },
   "tests": [
-   "tests/test_set_plot_panes.py::test_the_replaced_panes_put_back_undo_the_op[ltspice17-plot/math_grid.plt]",
    "tests/test_set_plot_panes.py::test_the_replaced_panes_put_back_undo_the_op[ltspice26-plot/math_grid.plt]"
   ]
  },
@@ -1662,23 +1596,12 @@
   ],
   "varies": true
  },
- "5f6fb2a9f3c08420": {
-  "answer": {
-   "reply": "cc07821330ec65a6",
-   "sheet": "4f700298c191ce88"
-  },
-  "platform": "posix",
-  "tests": [
-   "tests/test_edit_schematic.py::test_asc_reference_is_exported_like_the_committed_sheet[structural_diff]"
-  ]
- },
  "5f7747cb71640096": {
   "answer": {
    "reply": "b09eaf8228cad572",
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/gnd_label]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/gnd_label]"
   ]
  },
@@ -1688,7 +1611,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_overlap_within]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_overlap_within]"
   ]
  },
@@ -1716,7 +1638,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/unlabelled_nets]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/unlabelled_nets]"
   ]
  },
@@ -1744,7 +1665,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice17-connectivity/same_instance_overlap_from_second_pin-same_instance_wire]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice26-connectivity/same_instance_overlap_from_second_pin-same_instance_wire]"
   ]
  },
@@ -1828,9 +1748,7 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_every_route_names_a_pins_net_by_every_spelling_of_its_labels[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_every_route_names_a_pins_net_by_every_spelling_of_its_labels[ltspice26]",
-   "tests/test_recorded_ltspice_schematics.py::test_the_python_api_names_a_pins_net_by_every_spelling_of_its_labels[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_the_python_api_names_a_pins_net_by_every_spelling_of_its_labels[ltspice26]"
   ]
  },
@@ -1840,7 +1758,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice17-to_first_pin-bare]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice26-to_first_pin-bare]"
   ]
  },
@@ -1895,7 +1812,6 @@
    "raised": "NetlistError"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_an_edit_refuses_a_sheet_whose_parts_share_a_name_and_keeps_both[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_an_edit_refuses_a_sheet_whose_parts_share_a_name_and_keeps_both[ltspice26]"
   ]
  },
@@ -1914,7 +1830,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/diagonal_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/diagonal_wire_interior]"
   ]
  },
@@ -1987,7 +1902,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_detour]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_detour]"
   ]
  },
@@ -2106,7 +2020,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/pin_at_crossing]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/pin_at_crossing]"
   ]
  },
@@ -2134,7 +2047,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/collinear_overlap]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/collinear_overlap]"
   ]
  },
@@ -2153,7 +2065,6 @@
    "sheet": "3e35e1b8961535f6"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_an_edit_that_changes_a_label_only_pins_net_names_lists_the_pin[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_an_edit_that_changes_a_label_only_pins_net_names_lists_the_pin[ltspice26]"
   ]
  },
@@ -2172,7 +2083,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_label_at_vertex]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_label_at_vertex]"
   ]
  },
@@ -2308,7 +2218,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/two_labels_alpha_first]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/two_labels_alpha_first]"
   ]
  },
@@ -2354,7 +2263,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_run_past_second_pin]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_run_past_second_pin]"
   ]
  },
@@ -2364,7 +2272,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/label_on_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/label_on_wire_interior]"
   ]
  },
@@ -2509,7 +2416,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_t_junction]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_t_junction]"
   ]
  },
@@ -2519,7 +2425,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice17-to_second_pin-bare]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice26-to_second_pin-bare]"
   ]
  },
@@ -2538,7 +2443,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/two_labels_corner]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/two_labels_corner]"
   ]
  },
@@ -2625,6 +2529,15 @@
    "tests/test_edit_open_window.py::test_with_the_users_agreement_ltspice_saves_the_window_and_the_edit_goes_on"
   ]
  },
+ "8e4bee43d4dff36d": {
+  "answer": {
+   "reply": "468172e03c6195a5",
+   "sheet": null
+  },
+  "tests": [
+   "tests/test_set_plot_panes.py::test_a_plot_settings_write_that_fails_leaves_both_files"
+  ]
+ },
  "8e4dd4e73da6db3b": {
   "answer": {
    "reply": "cdfe443b5677eaf8",
@@ -2649,7 +2562,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice17-connectivity/same_instance_overlap_within-same_instance_bare]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice26-connectivity/same_instance_overlap_within-same_instance_bare]"
   ]
  },
@@ -2736,7 +2648,6 @@
    "tests/test_set_plot_panes.py::test_a_dc_sweep_and_a_noise_run_have_panes_of_their_own[dc-DC transfer characteristic-scales0]",
    "tests/test_set_plot_panes.py::test_a_dc_sweep_and_a_noise_run_have_panes_of_their_own[noise-Noise Spectral Density - (V/Hz\\xbd or A/Hz\\xbd)-scales1]",
    "tests/test_set_plot_panes.py::test_a_dry_run_reports_and_writes_nothing",
-   "tests/test_set_plot_panes.py::test_a_file_in_two_encodings_is_refused_and_left_alone",
    "tests/test_set_plot_panes.py::test_a_file_ltspice_26_wrote_keeps_its_other_sections",
    "tests/test_set_plot_panes.py::test_a_pane_with_no_trace_is_refused_by_the_model",
    "tests/test_set_plot_panes.py::test_a_plot_settings_write_that_fails_leaves_both_files",
@@ -2750,7 +2661,6 @@
    "tests/test_set_plot_panes.py::test_one_batch_edits_the_sheet_and_its_panes",
    "tests/test_set_plot_panes.py::test_panes_the_file_already_holds_are_not_written_again",
    "tests/test_set_plot_panes.py::test_the_panes_are_written_beside_the_sheet_bottom_first",
-   "tests/test_set_plot_panes.py::test_the_replaced_panes_put_back_undo_the_op[ltspice17-plot/math_grid.plt]",
    "tests/test_set_plot_panes.py::test_the_replaced_panes_put_back_undo_the_op[ltspice26-plot/math.plt]",
    "tests/test_set_plot_panes.py::test_the_replaced_panes_put_back_undo_the_op[ltspice26-plot/math_grid.plt]"
   ]
@@ -2802,21 +2712,11 @@
  },
  "98dbc0c6c5be7ce1": {
   "answer": {
-   "message": "Cannot open WORK/top.asc: WORK/bus.asc, a sheet it loads, starts with a UTF-8 byte order mark; neither LTspice 26 nor LTspice XVII reads a sheet that does (26 exports nothing from it, XVII stops on \"Unknown schematic syntax\"). Save it without the mark.",
+   "message": "Cannot open WORK/top.asc: WORK/bus.asc, a sheet it loads, starts with a UTF-8 byte order mark; LTspice does not read a sheet that does (it exports nothing from it, and opening it stops on \"Unknown schematic syntax\"). Save it without the mark.",
    "raised": "NetlistError"
   },
   "tests": [
    "tests/test_edit_schematic.py::TestRecordTheEditorCannotRead::test_a_byte_order_mark_on_a_sheet_the_target_loads_names_that_sheet"
-  ]
- },
- "9a5ababd62273080": {
-  "answer": {
-   "reply": "ba38933d9ecd1329",
-   "sheet": "44202d5c22063149"
-  },
-  "platform": "posix",
-  "tests": [
-   "tests/test_edit_schematic.py::test_a_symbol_saved_beside_the_sheet_is_found_by_the_compare_export[in-the-folder-its-name-says]"
   ]
  },
  "9ae1f963be6acdc2": {
@@ -2843,7 +2743,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/two_instance_wire]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/two_instance_wire]"
   ]
  },
@@ -3010,13 +2909,21 @@
    "tests/test_asc_document.py::TestTheEditorHoldsWhatTheSheetHolds::test_a_text_line_the_editor_does_not_read_is_refused_not_dropped[TEXT\\t16 16 Left 2 !.tran 2m]"
   ]
  },
+ "a382d11ce7e5652d": {
+  "answer": {
+   "reply": "5ba2ee80715604bb",
+   "sheet": "b3a2468022b86f34"
+  },
+  "tests": [
+   "tests/test_set_plot_panes.py::test_a_file_ltspice_26_wrote_keeps_its_other_sections"
+  ]
+ },
  "a3cde978d2b9230d": {
   "answer": {
    "reply": "c75b1b1b4ea4585b",
    "sheet": "0f7d0950a33ecae5"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_a_rename_ends_a_reference_two_parts_share_in_another_case[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_a_rename_ends_a_reference_two_parts_share_in_another_case[ltspice26]"
   ]
  },
@@ -3080,7 +2987,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/crossing_wires]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/crossing_wires]"
   ]
  },
@@ -3135,7 +3041,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_overlap_from_second_pin]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_overlap_from_second_pin]"
   ]
  },
@@ -3173,16 +3078,6 @@
   },
   "tests": [
    "tests/test_edit_schematic.py::test_a_value_is_checked_for_the_class_the_parts_own_prefix_gives[source-symbol-as-resistor-set_component_value]"
-  ]
- },
- "a9bd3c737f392b88": {
-  "answer": {
-   "reply": "ba38933d9ecd1329",
-   "sheet": "c064b176635b7503"
-  },
-  "platform": "posix",
-  "tests": [
-   "tests/test_edit_schematic.py::test_a_symbol_saved_beside_the_sheet_is_found_by_the_compare_export[beside]"
   ]
  },
  "aa5d7ab0b02d9f4c": {
@@ -3276,7 +3171,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/diagonal_end_on_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/diagonal_end_on_wire_interior]"
   ]
  },
@@ -3402,7 +3296,7 @@
  },
  "b6b374c0e2139874": {
   "answer": {
-   "reply": "fe262d0f135c4f3c",
+   "reply": "e389a1efd79b765d",
    "sheet": null
   },
   "tests": [
@@ -3418,22 +3312,12 @@
    "tests/test_build_benchmark.py::test_a_build_is_what_the_record_says[r2r_ladder_drawn]"
   ]
  },
- "b80d58eb963818db": {
-  "answer": {
-   "reply": "61c2e02869ae02d9",
-   "sheet": "b3a2468022b86f34"
-  },
-  "tests": [
-   "tests/test_set_plot_panes.py::test_the_replaced_panes_put_back_undo_the_op[ltspice17-plot/math_grid.plt]"
-  ]
- },
  "bc323e68f1775378": {
   "answer": {
    "reply": "62bdcc19ba8a4be9",
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice17-connectivity/same_instance_overlap_from_first_pin-same_instance_wire]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice26-connectivity/same_instance_overlap_from_first_pin-same_instance_wire]"
   ]
  },
@@ -3453,7 +3337,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/label_case_second_name]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/label_case_second_name]"
   ]
  },
@@ -3481,7 +3364,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice17-to_first_pin-labelled]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_extends_a_stub_into_a_run_ltspice_drops[ltspice26-to_first_pin-labelled]"
   ]
  },
@@ -3491,9 +3373,7 @@
    "sheet": "bec10ad5c19d0a32"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_every_route_names_a_pins_net_by_every_spelling_of_its_labels[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_every_route_names_a_pins_net_by_every_spelling_of_its_labels[ltspice26]",
-   "tests/test_recorded_ltspice_schematics.py::test_the_python_api_names_a_pins_net_by_every_spelling_of_its_labels[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_the_python_api_names_a_pins_net_by_every_spelling_of_its_labels[ltspice26]"
   ]
  },
@@ -3528,7 +3408,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_bare]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_bare]"
   ]
  },
@@ -3566,7 +3445,7 @@
  },
  "c12db5ca6c9f4659": {
   "answer": {
-   "reply": "43cb2ab898689c84",
+   "reply": "9d30d6f8886c1bbf",
    "sheet": "d534426f36f7c976"
   },
   "tests": [
@@ -3737,7 +3616,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/label_on_vertical_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/label_on_vertical_wire_interior]"
   ]
  },
@@ -3908,7 +3786,6 @@
    "sheet": "509ddb679e8bfe03"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::TestExportEncoding::test_an_edit_writes_a_utf16_sheet_without_the_mark_neither_build_reads[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::TestExportEncoding::test_an_edit_writes_a_utf16_sheet_without_the_mark_neither_build_reads[ltspice26]"
   ]
  },
@@ -3927,7 +3804,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/pin_on_pin]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/pin_on_pin]"
   ]
  },
@@ -3937,7 +3813,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/wire_ends_meeting_on_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/wire_ends_meeting_on_wire_interior]"
   ]
  },
@@ -4001,7 +3876,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/label_case_separate_wires]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/label_case_separate_wires]"
   ]
  },
@@ -4020,7 +3894,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/wire_end_on_wire_interior_reversed]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/wire_end_on_wire_interior_reversed]"
   ]
  },
@@ -4044,7 +3917,7 @@
  },
  "e2a92b73197a9159": {
   "answer": {
-   "reply": "dfe3ecd4c6ad6cf7",
+   "reply": "2a282dac6e4e85c1",
    "sheet": null
   },
   "tests": [
@@ -4057,7 +3930,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/two_labels_later_on_left]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/two_labels_later_on_left]"
   ]
  },
@@ -4085,7 +3957,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/pin_on_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/pin_on_wire_interior]"
   ]
  },
@@ -4118,7 +3989,7 @@
  },
  "e541aecca677f288": {
   "answer": {
-   "reply": "6bf518947d12071f",
+   "reply": "b71c93bfc83f462d",
    "sheet": null
   },
   "tests": [
@@ -4150,7 +4021,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice17-connectivity/same_instance_overlap_from_first_pin-same_instance_bare]",
    "tests/test_recorded_ltspice_schematics.py::test_wire_pins_refuses_a_route_that_merges_into_a_run_ltspice_drops[ltspice26-connectivity/same_instance_overlap_from_first_pin-same_instance_bare]"
   ]
  },
@@ -4160,7 +4030,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/same_instance_overlap_from_first_pin]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/same_instance_overlap_from_first_pin]"
   ]
  },
@@ -4179,7 +4048,6 @@
    "sheet": "bec10ad5c19d0a32"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_an_edit_that_changes_a_label_only_pins_net_names_lists_the_pin[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::test_an_edit_that_changes_a_label_only_pins_net_names_lists_the_pin[ltspice26]"
   ]
  },
@@ -4190,16 +4058,6 @@
   },
   "tests": [
    "tests/test_recorded_ltspice_schematics.py::test_an_edit_of_a_sources_value_keeps_its_own_parameters_on_a_sheet"
-  ]
- },
- "e94fce57dfda0f01": {
-  "answer": {
-   "reply": "5551ffee5fde1ce6",
-   "sheet": "4f700298c191ce88"
-  },
-  "platform": "posix",
-  "tests": [
-   "tests/test_recursive_subcircuit_compare.py::test_edit_schematic_reference_stage_states_the_failure"
   ]
  },
  "e9f96d301c87cc8c": {
@@ -4244,7 +4102,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/wire_end_on_vertical_wire_interior]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/wire_end_on_vertical_wire_interior]"
   ]
  },
@@ -4299,7 +4156,6 @@
    "sheet": null
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice17-connectivity/diagonal_wire_end]",
    "tests/test_recorded_ltspice_schematics.py::test_the_pin_legend_names_each_net_as_ltspice_exports_it[ltspice26-connectivity/diagonal_wire_end]"
   ]
  },
@@ -4317,16 +4173,6 @@
   },
   "tests": [
    "tests/test_edit_schematic.py::test_an_echoed_cursor_returns_its_view_without_a_return_views_entry"
-  ]
- },
- "ef6a28782447d34c": {
-  "answer": {
-   "reply": "c05a17e1a107d570",
-   "sheet": "4f700298c191ce88"
-  },
-  "platform": "posix",
-  "tests": [
-   "tests/test_edit_schematic.py::test_asc_reference_is_exported_like_the_committed_sheet[equivalence]"
   ]
  },
  "ef9f7d9a29e38f3b": {
@@ -4486,7 +4332,6 @@
    "sheet": "392e3cdd6b5d23fc"
   },
   "tests": [
-   "tests/test_recorded_ltspice_schematics.py::TestExportEncoding::test_an_edit_writes_a_micro_sign_the_way_both_builds_read_a_sheet[ltspice17]",
    "tests/test_recorded_ltspice_schematics.py::TestExportEncoding::test_an_edit_writes_a_micro_sign_the_way_both_builds_read_a_sheet[ltspice26]"
   ]
  },

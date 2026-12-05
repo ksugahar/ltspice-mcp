@@ -492,10 +492,10 @@ class TestSectionContent:
         ):
             assert tool in text, f"the tools section never names {tool}"
 
-    def test_the_core_states_the_micro_sign_rule_by_version(self):
+    def test_the_core_states_the_micro_sign_rule(self):
         core = " ".join(guide.read().split())
-        assert "LTspice 24 writes µ in UTF-8 and reads it back" in core
-        assert "LTspice XVII misreads that µ and drops the scale" in core
+        assert "Write micro as `u`: it is micro in every encoding and to every simulator" in core
+        assert "LTspice writes µ in UTF-8 in saved files and reads it back" in core
 
 
 class TestMismatchExemplarMatchesTheEngineUnit:

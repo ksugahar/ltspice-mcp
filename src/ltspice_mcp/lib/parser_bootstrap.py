@@ -426,7 +426,9 @@ def _darwin_owner_proof(thread: threading.Thread, deadline: float) -> None:
         if status == 0:
             info = _DlInfo()
             found = dladdr(state[pc_index] & mask, ctypes.byref(info))
-            symbol = info.dli_sname.decode("ascii", "replace") if found and info.dli_sname else None
+            symbol = (
+                info.dli_sname.decode("ascii", "replace") if found and info.dli_sname else None
+            )
         else:
             symbol = f"thread_get_state failed ({status})"
         if run_state == 3 and symbol in {"write", "__write_nocancel"}:  # TH_STATE_WAITING
@@ -470,8 +472,12 @@ def _containment_reply(error: ContainmentFailed) -> dict[str, Any]:
     """The reply line for a failed containment, its message cut to fit one reply."""
     message = str(error)
     while True:
-        reply = {"status": "error", "code": "ownership_failed", "message": message,
-                 "pid": os.getpid()}
+        reply = {
+            "status": "error",
+            "code": "ownership_failed",
+            "message": message,
+            "pid": os.getpid(),
+        }
         if len(json.dumps({"version": 1, **reply}, separators=(",", ":"))) < _REPLY_BYTES:
             return reply
         message = message[: len(message) // 2]
@@ -719,9 +725,9 @@ def _relay(data: bytes, target: Any) -> None:
 
 def main() -> int:
     require_containment_platform()
-    mode, directory, memory, size, errors, deadline, grace, module, guardian_pid, *rest = (
-        sys.argv[1:]
-    )
+    mode, directory, memory, size, errors, deadline, grace, module, guardian_pid, *rest = sys.argv[
+        1:
+    ]
     control = Path(directory) if directory else None
     args = (control, int(memory), int(size), int(errors), float(deadline))
     if mode == "guardian" and sys.platform == "linux":

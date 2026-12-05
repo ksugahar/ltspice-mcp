@@ -49,9 +49,6 @@ _SWEEP_LOGS = [FIXTURES_DIR / f"ltspice_sweep_meas_run{index}.log" for index in 
 _SWEEP_DECK = (
     ".tran 1m\n.meas tran vfinal FIND V(out) AT=0.9m\n.meas tran tcross WHEN V(out)=0.5\n.end\n"
 )
-#: LTspice XVII's log of the sweep's FIND with V(out) missing from .save,
-#: which it reports as FAIL'ed.
-_FAILED_VFINAL = recorded_ltspice.recorded("ltspice17", "deck/save_omits_meas.log")
 
 
 async def _analyze(state: SessionState, request: dict[str, Any]) -> dict[str, Any]:
@@ -76,13 +73,24 @@ def _request(job_id: str, **include: Any) -> dict[str, Any]:
     }
 
 
+def _failed_vfinal_log_text() -> str:
+    """A sweep run's log whose vfinal LTspice printed FAIL'ed, as LTspice 26
+    prints a measurement that failed whole (``log/meas_failed``), and whose
+    tcross it never printed."""
+    text = _SWEEP_LOGS[2].read_text(encoding="utf-8")
+    head, _measured = text.split("\nvfinal:", 1)
+    return f'{head}\nMeasurement "vfinal" FAIL\'ed\n'
+
+
 def _meas_job(state: SessionState, count: int, failed_at: int) -> str:
     """A finished sweep of ``count`` cases; the one at ``failed_at`` FAIL'ed vfinal."""
     job = make_experiment_job(state, job_id="exp_meas_many", count=count)
     for index, case in enumerate(job.cases):
         assert case.log_file is not None
-        log = _FAILED_VFINAL if index == failed_at else _SWEEP_LOGS[index % len(_SWEEP_LOGS)]
-        shutil.copy(log, case.log_file)
+        if index == failed_at:
+            case.log_file.write_text(_failed_vfinal_log_text(), encoding="utf-8")
+        else:
+            shutil.copy(_SWEEP_LOGS[index % len(_SWEEP_LOGS)], case.log_file)
     job.sources[0].path.write_text(_SWEEP_DECK, encoding="utf-8")
     return job.job_id
 
@@ -468,7 +476,7 @@ def test_rows_not_shown_holds_its_bound_and_gives_a_kind_every_row_carries_by_it
         "diagnostics": diagnostics,
         "diagnostics_coverage": "log_unread",
         **{key: ["m"] for key in ("failed_measurements", "not_finite")},
-        **{key: {"m": "x"} for key in ("unreadable", "answer_unknown", "not_established")},
+        **{key: {"m": "x"} for key in ("unreadable", "answer_unknown")},
         "printed_once": {"m": {}},
     }
     rows = [

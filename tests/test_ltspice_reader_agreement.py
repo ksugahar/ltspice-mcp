@@ -5,7 +5,7 @@ file: its samples, how a stepped run divides, and each step's parameter
 values. That is LTspice reading its own format, where the server's reader is
 one this project keeps up itself. ``tests/ltspice_bridge_recorder.py`` hands
 LTspice's reader every results file in the main recordings' ``raw`` group,
-those LTspice XVII wrote as well as its own, and keeps what it says
+and keeps what it says
 (``tests/fixtures/ltspice_bridge_recorded/<build>/reader``). These hold the
 decoder the server runs to that, sample for sample, on a machine with no
 LTspice.
@@ -14,8 +14,6 @@ The two agree to the last bit of every sample. Where they do not, it is in how
 a file is presented and not in what it holds, and each such place is pinned
 here with what LTspice's reader says:
 
-- a time point LTspice stored with its sign set comes back negative from
-  LTspice's reader, and as plain time from the server's;
 - a transient saved from a later start comes back starting at zero from
   LTspice's reader, and at its real start from the server's;
 - a file of one point (an operating point, a transfer function, a noise
@@ -91,7 +89,7 @@ ONE_POINT = {
 #: Files of one point on an axis, which the server keeps.
 ONE_POINT_ON_AN_AXIS = {"noise_list_one_freq", "noise_one_freq"}
 #: A stepped run's ``.op.raw`` as LTspice 26 writes it: one point, and no
-#: variable that says which step it is (XVII's opens with the step's ``param``).
+#: variable that says which step it is.
 #: Both readers refuse it.
 STEP_UNSAID = {("ltspice26", "step_tran_op_raw.op"), ("ltspice26", "step_ac_op_raw.op")}
 #: Files of the axis alone: LTspice 26 stored nothing a ``.save`` named.
@@ -231,11 +229,9 @@ def test_the_server_reads_the_samples_ltspices_reader_gives(
 # ---------------------------------------------------------------------------
 
 
-def test_only_xvii_marks_time_points_by_their_sign_and_ltspices_reader_leaves_the_mark():
-    """LTspice XVII stores some time points of a compressed transient negative.
-    LTspice 26's reader hands them back negative, so its time axis for such a
-    file runs backwards in places; the server's is plain time, which the
-    sample-for-sample test holds to the size of each."""
+def test_ltspice_26_marks_no_time_point_by_its_sign():
+    """LTspice 26's reader would hand a time point stored with its sign set
+    back negative; LTspice 26 stores none so, compressed or not."""
     marked = {
         (written_by, name)
         for reader, written_by, name in READ
@@ -246,17 +242,7 @@ def test_only_xvii_marks_time_points_by_their_sign_and_ltspices_reader_leaves_th
             for x in block["data"]["x"]
         )
     }
-    assert marked == {
-        ("ltspice17", "compress_1mv"),
-        ("ltspice17", "compress_1mv_maxstep"),
-        ("ltspice17", "compress_1mv_wide_maxstep"),
-        ("ltspice17", "compress_1v"),
-        ("ltspice17", "tran"),
-        ("ltspice17", "tran_double"),
-        ("ltspice17", "tran_fastaccess"),
-        ("ltspice17", "tran_killed"),
-        ("ltspice17", "tran_window"),
-    }
+    assert marked == set()
 
 
 @pytest.mark.parametrize(
@@ -402,8 +388,7 @@ def test_a_run_stopped_part_way_and_cut_reads_as_ltspices_reader_reads_it(
 ):
     """Cut (``cut_partial_raw``), the stopped run's file holds the points its
     header declared and decodes to the samples LTspice's reader gives for the
-    file as LTspice left it. LTspice XVII's file holds more records than its
-    count, and the records past the count go back in time: they are cut off."""
+    file as LTspice left it."""
     stopped = tmp_path / f"{name}.raw"
     shutil.copyfile(rec.recorded(written_by, f"raw/{name}.raw"), stopped)
     declared = declared_points(written_by, f"raw/{name}")
@@ -424,27 +409,3 @@ def test_a_run_stopped_part_way_and_cut_reads_as_ltspices_reader_reads_it(
             at_the_precision_recorded(theirs(columns), read["precision"]),
             err_msg=signal,
         )
-
-
-def test_xvii_records_past_its_count_go_back_in_time(tmp_path: Path):
-    """Why an LTspice file is cut at its count and not at its last whole record:
-    in the run LTspice XVII left, the records after the count do not run on."""
-    case_id = f"raw/{STOPPED_PART_WAY}"
-    _, payload = ltspice_recorder.split_raw(
-        rec.recorded("ltspice17", f"{case_id}.raw").read_bytes()
-    )
-    fields = header_fields("ltspice17", case_id)
-    assert "double" not in fields["Flags"][0].split()
-    # A double for time, then a single for each other variable.
-    record = 8 + 4 * (int(fields["No. Variables"][0]) - 1)
-    time = np.abs(
-        np.frombuffer(
-            payload,
-            dtype=np.dtype([("time", "<f8"), ("rest", f"V{record - 8}")]),
-            count=len(payload) // record,
-        )["time"]
-    )
-    declared = declared_points("ltspice17", case_id)
-    assert len(time) > declared
-    assert np.all(np.diff(time[:declared]) >= 0)
-    assert np.any(np.diff(time[declared - 1 :]) < 0)
