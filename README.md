@@ -2,6 +2,12 @@
 
 <!-- mcp-name: io.github.cognitohazard/ltspice-mcp -->
 
+> **This is a fork of [cognitohazard/ltspice-mcp](https://github.com/cognitohazard/ltspice-mcp).**
+> What it added now lives in [ltspice-mcp-addon](https://github.com/ksugahar/ltspice-mcp-addon),
+> a second MCP server that runs beside an unmodified ltspice-mcp (LTspice 26 deck
+> checks, batch log review, offline circuit know-how). Fixes to ltspice-mcp itself
+> go upstream as pull requests. Use upstream ltspice-mcp with the add-on.
+
 > **Work in progress.** Expect breaking changes across versions.
 
 ltspice-mcp is an MCP server that lets an AI assistant simulate circuits with
