@@ -22,7 +22,8 @@ from mcp.types import TextResourceContents
 
 from ltspice_mcp.config import ServerConfig
 from ltspice_mcp.lib import hidden_desktop
-from ltspice_mcp.lib.simulator import detect_simulators
+from ltspice_mcp.lib.hidden_desktop import DialogError
+from ltspice_mcp.lib.simulator import SIMULATORS, bind_named_executable, detect_simulators
 from ltspice_mcp.state import SessionState
 from tests.conftest import LIVENESS_S, terminal_experiment
 from tests.test_hidden_desktop import windows_only
@@ -683,6 +684,34 @@ class TestWindowStaysOffTheDesktop:
         assert data is not None
         assert data["export"]["ok"] is True, data["export"]
         self._assert_kept_away(watch)
+
+
+@windows_only
+@pytest.mark.asyncio
+class TestMessageBoxWhereNobodyCanAnswer:
+    """On a desktop nobody sees, a message box would hold LTspice until the
+    timeout and say nothing. The launch ends it and reports the box."""
+
+    async def test_xvii_refusing_a_sheet_ends_the_export_with_what_it_said(self, work_dir: Path):
+        """LTspice XVII answers a sheet that starts with a byte order mark with
+        a box and waits for OK, which is recorded as ``export/micro_utf8_bom``.
+        The export raises what that box said, as it was recorded."""
+        from tests import _ltspice_recorded as recorded
+
+        case_id = "export/micro_utf8_bom"
+        xvii = recorded.installed_counterpart("ltspice17")
+        if isinstance(xvii, str):
+            pytest.skip(xvii)
+        source = recorded.CASES.case(case_id).source
+        sheet = work_dir / Path(source).name
+        shutil.copy2(recorded.INPUTS / source, sheet)
+        simulator = bind_named_executable(SIMULATORS["ltspice"], "ltspice:xvii", xvii.exe)
+
+        with pytest.raises(DialogError) as stopped:
+            await asyncio.to_thread(simulator.create_netlist, sheet, timeout=120)
+
+        assert stopped.value.text == recorded.entry("ltspice17", case_id)["dialog"]
+        assert not sheet.with_suffix(".net").exists()
 
 
 def _open_window_skip_reason() -> str | None:

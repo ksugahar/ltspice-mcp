@@ -554,3 +554,37 @@ def emit_read_event(
         duration_s,
         extra={"ltspice_event": payload},
     )
+
+
+@_never_raises
+def emit_parser_event(event: Literal["parser_memory_unknown"], **extra: Any) -> None:
+    """Emit one event about the shared parser process: ``parser_memory_unknown``
+    when its worker could not report the memory it holds, so no worker is
+    kept between calls and each read starts a new one."""
+    payload: dict[str, Any] = {"ts": datetime.now(UTC).isoformat(), "event": event}
+    payload.update(extra)
+    logger.warning(
+        "%s: the parser process is not kept between calls", event,
+        extra={"ltspice_event": payload},
+    )
+
+
+@_never_raises
+def emit_store_event(
+    event: Literal["stored_answers_over_limit"], *, size_mb: float, limit_mb: float, count: int
+) -> None:
+    """Emit one event about the stored answers: ``stored_answers_over_limit``
+    when, after removing every stored answer old enough to remove, those left
+    still hold more than ``[analysis] max_stored_answers_mb``."""
+    payload: dict[str, Any] = {
+        "ts": datetime.now(UTC).isoformat(),
+        "event": event,
+        "size_mb": round(size_mb, 3),
+        "limit_mb": limit_mb,
+        "count": count,
+    }
+    logger.warning(
+        "%s: %d stored answers hold %.1f MB, over the limit of %s MB",
+        event, count, size_mb, limit_mb,
+        extra={"ltspice_event": payload},
+    )

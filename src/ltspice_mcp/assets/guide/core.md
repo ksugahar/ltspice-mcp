@@ -44,11 +44,11 @@ heading is refused, listing the section's headings.
 
 Both run the same code on the same job records, so either one can read a
 job the other started, by its `job_id`. Among the tools, `run_experiments`
-runs decks, sweeps and corners; `jobs` waits on and cancels them;
-`analyze_results` measures runs; `inspect` reads circuits, symbols,
+runs decks, sweeps and corners; `jobs` follows, waits on and cancels them;
+`analyze_results` measures finished runs; `inspect` reads circuits, symbols,
 libraries and this guide; `edit_schematic` edits `.asc` sheets;
-`verify_circuit` checks and compares circuits; `plot_waveform` charts;
-`knowhow` has offline ops; `run_code` runs code.
+`verify_circuit` checks and compares circuits; `plot_waveform` draws a chart;
+`run_code` runs Python.
 
 | | Python (`run_code`, or `ltspice_mcp.api`) | Tools |
 |-|-|-|
@@ -129,8 +129,8 @@ Guide section 'python' covers the rest of the API.
 
 - `M` is milli, not mega: `1M` is 0.001. Write `MEG` for 1e6. A suffix letter
   SPICE does not know is ignored without an error.
-- Write micro as `u`: it is micro in every encoding and to every simulator.
-  LTspice writes µ in UTF-8 in saved files and reads it back.
+- Write micro as `u`. LTspice 24 writes µ in UTF-8 and reads it back; LTspice
+  XVII misreads that µ and drops the scale, so `23µ` runs as 23.
 - A deck with `.step` writes all its steps to one raw; `analyze_results`
   reads the first step unless you name `step` or `all_steps`. The
   `measurements` recipe gives statistics over every step unless you name them.

@@ -59,6 +59,7 @@ def _declared_types(raw: Path) -> dict[str, str]:
 RECORDED_TYPES = frozenset(
     {
         "voltage",
+        "current",
         "device_current",
         "subckt_current",
         "time",
@@ -68,12 +69,13 @@ RECORDED_TYPES = frozenset(
         "transfer",
         "param",
         "temperature",
+        "d",
     }
 )
 
 #: Recorded types the server does not know, per build, each said to be
 #: unknown in the reply (``decoded_raw.UNKNOWN_DECLARED_TYPE``). None today.
-UNKNOWN: dict[str, frozenset[str]] = {"ltspice26": frozenset()}
+UNKNOWN: dict[str, frozenset[str]] = {"ltspice26": frozenset(), "ltspice17": frozenset()}
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -131,27 +133,28 @@ async def test_a_type_the_server_does_not_know_is_said_to_be_unknown(
     assert row.get("unit_evidence") is None
 
 
-#: Recorded runs that hold a block's port current.
+#: Recorded runs that hold a block's port current, with one on each build.
 _PORT_CURRENTS = [
-    ("raw/subckt_names_tran_saved", "Ix(xa:out)"),
-    ("log/subckt_names_off_saved", "Ix(xa:xin:n)"),
-    ("export/sheet_part_names", "Ix(mb1:d)"),
+    ("raw/subckt_names_tran_saved", "Ix(xa:out)", {"ltspice17": "Ix(a:OUT)"}),
+    ("log/subckt_names_off_saved", "Ix(xa:xin:n)", {"ltspice17": "Ix(a:in:N)"}),
+    ("export/sheet_part_names", "Ix(mb1:d)", {"ltspice17": "Ix(mb1:D)"}),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("build", rec.BUILDS)
-@pytest.mark.parametrize(("case_id", "user"), _PORT_CURRENTS)
+@pytest.mark.parametrize(("case_id", "user", "spelled"), _PORT_CURRENTS)
 async def test_a_port_current_is_a_current_in_amperes_on_every_route(
     build: str,
     case_id: str,
     user: str,
+    spelled: dict[str, str],
     state_no_sim: SessionState,
     work_dir: Path,
 ):
     """LTspice declares a block's port current ``subckt_current``: what it
     holds and its unit, read through every route that answers it."""
-    trace = user
+    trace = spelled.get(build, user)
     staged = rec.stage_run(build, case_id, work_dir / "run")
     decoded = rec.decode_file(staged, work_dir / "decode", log=None).raw
     (described,) = [t for t in decoded.descriptor.traces if t.name == trace]
@@ -205,7 +208,7 @@ def test_an_ngspice_transient_holds_no_port_current_and_only_known_types(tmp_pat
 #: The scopes outside the table that name two or more declared types in one
 #: collection, each with the other question it answers.
 _NOT_A_TABLE = {
-    ("lib/raw_header.py", "leading_parameters"): "which variables hold a step's stepped values",
+    ("lib/raw_header.py", "<module>"): "which declared types are a stepped value",
     ("lib/result_kinds.py", "plot_analysis"): "which analysis a plot's axis says it is",
     ("lib/result_kinds.py", "sampled_axis"): "whether a plot has a sampled axis",
     ("lib/spice_validator.py", "<module>"): "the words a deck's analysis card sweeps",
@@ -261,3 +264,49 @@ def test_only_the_table_of_declared_types_says_what_a_type_holds():
                     tests.add(where)
     assert collections <= set(_NOT_A_TABLE), sorted(collections - set(_NOT_A_TABLE))
     assert tests <= set(_NOT_A_QUANTITY), sorted(tests - set(_NOT_A_QUANTITY))
+
+
+#: Recorded runs stepped over a value whose declared type the server reads:
+#: a diode's model parameter (declared ``d``, the model's kind) and a current
+#: source's own value (declared ``current``), with the unit each holds. A
+#: ``.tf`` sets no unit but an impedance's (``decoded_raw._trace_descriptor``),
+#: so the current is read off a ``.dc`` sweep of the source.
+_STEPPED_AXES = [
+    ("raw/layout_grid_op_model", "is", "d", None),
+    ("raw/layout_grid_tf_model", "is", "d", None),
+    ("raw/trace_grid_section_dc", "i1", "current", "A"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("build", rec.BUILDS)
+@pytest.mark.parametrize(("case_id", "trace", "declared", "unit"), _STEPPED_AXES)
+async def test_a_stepped_axis_of_a_recorded_type_is_known_on_every_route(
+    build: str,
+    case_id: str,
+    trace: str,
+    declared: str,
+    unit: str | None,
+    state_no_sim: SessionState,
+    work_dir: Path,
+):
+    """A trace LTspice declares ``d`` or ``current`` is a known type: its
+    unit is the one the type sets, and no reply calls the type unknown."""
+    staged = rec.stage_run(build, case_id, work_dir / "run")
+    decoded = rec.decode_file(staged, work_dir / "decode", log=None).raw
+    (described,) = [t for t in decoded.descriptor.traces if t.name.lower() == trace]
+    assert described.declared_type == declared
+    assert described.unit == unit
+    assert described.unit_evidence != UNKNOWN_DECLARED_TYPE
+    listed = await inspect_one(
+        state_no_sim, {"kind": "results", "view": "signals", "path": str(staged)}
+    )
+    rows = [row for row in listed["signals"] if row["name"].lower() == trace]
+    for row in rows:
+        assert row.get("unit") == unit
+        assert row.get("unit_evidence") != UNKNOWN_DECLARED_TYPE
+    loaded = await asyncio.to_thread(SyncApi(state_no_sim).load_raw, staged)
+    for entry in loaded.descriptor["traces"]:
+        if entry["name"].lower() == trace:
+            assert entry.get("unit") == unit
+            assert entry.get("unit_evidence") != UNKNOWN_DECLARED_TYPE

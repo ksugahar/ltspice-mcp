@@ -3,7 +3,8 @@
 This document covers the checks to run before a push or a release, the LTspice
 recordings and other committed records the suite checks against, and test
 conventions. The standard `pytest`, `ruff` and `pyright` commands are in
-`CLAUDE.md`; the architecture is in `docs/DESIGN.md`.
+`CLAUDE.md`; the design principles and the architecture are in
+`docs/DESIGN.md`.
 
 ## Privacy checks before pushing
 
@@ -48,7 +49,7 @@ below describes; the script does not do that.
 
 | configuration | reason |
 |-|-|
-| Linux, serially | CI runs one xdist worker per core; a serial run puts every test in one process, so state a test leaves behind reaches every later test |
+| Linux, serially | CI runs one xdist worker per logical core; a serial run puts every test in one process, so state a test leaves behind reaches every later test |
 | Linux with WSL detection forced off (`scripts/nonwsl_plugin.py`) | Linux CI is not WSL; on a WSL2 machine the non-WSL branches otherwise never run |
 | Ubuntu container, non-root, `--init` | a fresh machine with ngspice and libcairo2. `--init` is needed because a container whose PID 1 is `bash` never reaps a killed child, and `os.kill(pid, 0)` succeeds on a zombie |
 | Windows native, Python 3.12 and 3.13, checkout with line-ending conversion on | the primary platform; both supported interpreters (3.13 changed how `Path.resolve` handles a NUL byte); and the files as a checkout with `core.autocrlf=true` writes them |
@@ -71,9 +72,9 @@ The native Windows integration tier also needs:
 - LTspice installed, `LTSPICE_MCP_RUN_LTSPICE_INTEGRATION=1`, and
   `LTSPICE_MCP_SYMBOL_PATHS` pointing to its symbol directory.
 - For the comparison with the recordings (*Recorded LTspice behaviour*): the
-  current LTspice, in its standard install location or named in
-  `LTSPICE_MCP_RECORDER_EXES`, and started once so that it has a settings
-  file. A missing build is skipped, and the skip reason names it.
+  current build and LTspice XVII, each in its standard install location or
+  named in `LTSPICE_MCP_RECORDER_EXES`, and each started once so that it has a
+  settings file. A missing build is skipped, and the skip reason names it.
 - The console build of ngspice on PATH as `ngspice.exe`, with its DLLs. The GUI
   executable does not write the console output these tests read.
 - Native Cairo DLLs with their dependencies, for the tests of the `cairosvg`
@@ -118,8 +119,8 @@ only on macOS and skip elsewhere.
 Every CI tier but docs (*CI tiers* below), so every landing that changes code
 and every release, runs the suite on a native Windows runner
 (`check-windows` in `.github/workflows/checks.yml`): Python 3.12, one xdist
-worker per core, no coverage gate, and the official Windows build of ngspice,
-the one users install, pinned by version and SHA-256, unpacked to
+worker per logical core, no coverage gate, and the official Windows build of
+ngspice, the one users install, pinned by version and SHA-256, unpacked to
 `C:\Spice64` as its install notes say. Its console program,
 `ngspice_con.exe`, is put on PATH as `ngspice.exe`, as above. That build's
 `spinit` loads the code models and sets `filetype=ascii`, so on Windows ngspice
@@ -132,8 +133,8 @@ The release gate in `publish.yml`, and a pull request that changes the
 parser's containment (*CI tiers* below), also run the suite on native macOS
 runners, on Apple silicon and on Intel (`check-macos (arm64)` and
 `check-macos (intel)`, in `.github/workflows/checks.yml`): Python 3.12, ngspice
-and Cairo from Homebrew, one xdist worker per core, and no coverage gate. On a
-host whose parser refuses (another platform, or macOS as root),
+and Cairo from Homebrew, one xdist worker per logical core, and no coverage
+gate. On a host whose parser refuses (another platform, or macOS as root),
 `tests/parser_refusal.py` reports a test that fails because of that refusal as
 skipped, with the refusal as its reason. It records each refusal the
 supervisor's check raises while a test runs, and reports a test that fails
@@ -214,6 +215,11 @@ push to it runs full again while the label stays. Adding any other label
 starts a run that skips every check and cancels nothing. A pull request retitled to `Rollup…` after it was opened runs
 full from its next push, or at once if it is labelled `full-ci`.
 
+The `static` job runs ruff, then pyright three times, once for each platform
+(`--pythonplatform` Linux, `Windows` and `Darwin`), since names such as
+`os.fork` or `signal.SIGKILL` exist on some platforms only. Each run fails the
+job on any error.
+
 A landing is held to Linux and Windows; macOS is checked at release. The
 exception is a pull request that changes `lib/parser_bootstrap.py`,
 `parser_process.py`, `parser_worker.py`, `parser_service.py` or `proc_kill.py`:
@@ -270,13 +276,31 @@ function, or a replaced function keeps callers for a while, ban its name as
 `CLAUDE.md` describes; Ruff then flags each allowed use whose marker is no
 longer needed.
 
+## Tests of the design principles
+
+These design principles in `docs/DESIGN.md`, "Principles", are each held by a
+test that fails when a tool breaks it, except run speed, which a benchmark
+script measures. Separately, the output-schema conformance
+hook in `tests/conftest.py` checks every reply the suite produces against its
+schema, and `tests/test_conformance_hook_armed.py` checks that the hook is live.
+
+|principle|test|
+|-|-|
+|Refusals say how to fix the request|`tests/test_validation_errors.py` pins what each argument refusal names; `tests/test_refusals_name_the_fix.py` generates a misspelled, missing and misplaced argument for every tool|
+|A finding gives its place|`tests/conftest.py` (`unplaced_findings`) refuses any reply in the suite whose finding gives no line, coordinates or part reference|
+|Every check reports what's not covered|`tests/test_check_scope_is_stated.py`; `tests/test_capped_lists_say_how_to_continue.py` and `tests/conftest.py` hold a list cut short to saying how to read the rest; `tests/test_analyze_results_signal_listing.py`|
+|One call for one intent|`tests/test_one_call_per_task.py` counts the calls each task takes|
+|Jobs and results are stored on disk and requests are repeatable|`tests/test_short_reply_data_behind_an_id.py`, and the presenter tests (`tests/test_presenter.py`, `tests/test_reply_cuts.py`); `tests/test_argument_names_are_kept.py` holds renamed arguments to one release and to a refusal that names the new name|
+|Simulator and file-format quirks are recorded from real LTspice builds and covered by tests|`tests/test_files_ltspice_reads_are_recorded.py` ties each file the server writes for LTspice to a recording of LTspice reading it|
+|A recording comes before the code that uses it|`tests/test_ltspice_readers_are_recorded.py` requires every module that reads an LTspice format to name its recording|
+|A small run is fast enough to try|`scripts/benchmark_small_runs.py` compares small runs with a local baseline; tests do not time anything (`CLAUDE.md`, "Working practice")|
+
 ## Behaviours users rely on
 
 Users have reported these behaviours as working well. Each has a test that
 goes through the tool surface or the Python API, so it holds whatever code
 answers underneath; a change that makes one fail has broken something users
-rely on. They are grouped by the design principle each confirms
-(`docs/DESIGN.md`). A test not named with its module is in
+rely on. They are grouped by the outcome each confirms. A test not named with its module is in
 `tests/test_reported_behaviours.py`.
 
 |behaviour|guarded by|
@@ -289,7 +313,7 @@ rely on. They are grouped by the design principle each confirms
 |**Results are durable and addressed by id**||
 |A job recorded on disk reloads by id without simulating again|`test_short_reply_data_behind_an_id.py::test_a_job_reloads_by_id_in_a_new_session_without_simulating_again`|
 |A receipt gives the exact raw and log paths|the same test (`jobs(action="runs")` rows read back as the recorded files)|
-|`api.load_raw(path)` reads a raw file from a standalone LTspice run|`test_recorded_ltspice_results.py::TestSteppedRuns::test_the_api_reads_an_operating_point_as_one_number_a_step`, on the recordings|
+|`api.load_raw(path)` reads a raw file from a standalone LTspice run|`test_recorded_ltspice_results.py::TestSteppedRuns::test_the_api_reads_an_operating_point_as_one_number_a_step`, on both builds' recordings|
 |A run's summary comes back in the reply, and the data stays behind a job id that Python reduces|`test_short_reply_data_behind_an_id.py::test_a_sweeps_receipt_and_its_analysis_stay_short`, `test_one_call_per_task.py::test_a_jobs_results_are_reduced_in_python_in_one_call`|
 |**A refusal or finding says exactly what to do and where**||
 |A refused `move` region names the fields it takes (`x1, y1, x2, y2`)|`test_a_refused_move_region_names_its_fields_x1_y1_x2_y2`|
@@ -298,7 +322,7 @@ rely on. They are grouped by the design principle each confirms
 |Failures, warnings and observations are structured data|`test_failures_warnings_and_observations_come_back_as_structured_records`, `test_a_failed_edit_names_the_op_by_index_and_writes_nothing`; every finding in the suite is held to a place by `tests/conftest.py`|
 |**Checks run where the work happens**||
 |The equivalence check runs on the commit, and a mismatch is reported without undoing the edit|`test_one_call_per_task.py::test_an_edit_is_compared_with_its_reference_in_the_same_call`, `test_one_call_per_task.py::test_a_mismatch_is_reported_in_the_same_call_without_undoing_the_edit`|
-|After a rewire, the export diff shows no component change|`test_a_rewired_sheets_export_diff_shows_no_component_change`, on LTspice's exports of each benchmark circuit drawn with wires and with labels|
+|After a rewire, the export diff shows no component change|`test_a_rewired_sheets_export_diff_shows_no_component_change`, on both builds' exports of each benchmark circuit drawn with wires and with labels|
 |**Works with LTspice's own tools**||
 |`set_plot_panes` writes the `.plt` in the sheet's own transaction|`test_set_plot_panes.py::test_one_batch_edits_the_sheet_and_its_panes`, `::test_a_sheet_rename_that_fails_puts_the_old_panes_back`, `::test_a_plot_settings_write_that_fails_leaves_both_files`|
 |`verify_circuit(in_ltspice=true)` starts LTspice with the sheet in front|`test_verify_in_ltspice.py::test_the_sheet_is_opened_in_the_window_and_put_in_front`, `::test_with_no_window_open_ltspice_is_started_and_shows_it`, against the stand-in bridge replayed from a recording of LTspice 26.1.1|
@@ -309,7 +333,7 @@ Development and CI run on Linux, where there is no LTspice, so the suite checks
 the server against files LTspice wrote.
 
 **Every LTspice behaviour the server models has a recording from the current
-LTspice, or a written reason it cannot have one.** When
+build and from LTspice XVII, or a written reason it cannot have one.** When
 code newly encodes "LTspice does X", add an input that makes LTspice do X,
 record it, and test against the recording. An expected value derived by hand
 from the assumption under test is not evidence for it.
@@ -336,15 +360,15 @@ All files are under `tests/fixtures/ltspice_recorded/`.
   (`tests/ltspice_bridge_recorder.py`) and what it has yet to ask. The tree checks excuse it from having a
   recording and fail once it has one, so the key comes out with the
   recording, and a test that reads the recording skips while it is pending.
-- `ltspice26/` holds the build's output, one file per output, and a
-  `manifest.json` with the executable's digest, size and version; the
+- `ltspice26/` and `ltspice17/` hold each build's output, one file per output,
+  and a `manifest.json` with the executable's digest, size and version; the
   build name its own output reports; the build's defaults for the settings the
   recorder removes; facts about its library (its location, the encoding of each
   `standard.*` file, the pins of the stock symbols); and, per case, the command
   line, the digest of every input, the exit code, the files written, and the
   text of any message box the build stopped on.
 
-The directory is named for the build's major version.
+The directory is named for the build's major version; XVII is 17.
 
 ### Tests that read the recordings
 
@@ -356,13 +380,13 @@ These tests run on any machine, without LTspice:
 |`test_recorded_ltspice_decks.py`|value suffixes, deck encodings, the title line and comments, the card forms that lint and arity checks accept or refuse, how a deck is interpreted where simulators differ, how a three-node transistor card is read, which words of a source that plays a .wav file and of a Z, O, U, T, W or `@` card are its nodes, that a recoverable run refuses a source that plays a file, and a `.step` with nothing to step|
 |`test_recorded_ltspice_unread_cards.py`|that every reader of a deck's cards (the components listing, variation targets and rules, the mismatch plan, staging and the recovery of a staged closure, the `.op` option a run adds, the measurement kinds and noise unit read off a run's deck, an export's pin nodes) reads neither the title line nor a card after `.end`, and reads an included file up to its own `.end`|
 |`test_recorded_ltspice_results.py`|every raw layout, stepped runs, measurements and the angle unit of trigonometric functions in them, Fourier and device operating-point blocks, a frequency response analysis's results file, and how a failed run is classified|
-|`test_recorded_ltspice_sheet_save.py`|the sheet LTspice writes on save (line endings, encoding, record order), and that `asc_document` reads it, writes it back byte-identical, and formats a record as LTspice does|
-|`test_recorded_ltspice_drawing.py`|what LTspice draws for a sheet: the ground triangle at each orientation and text size, where part text lands and how high it is, a text holding a backslash, a WINDOW line short of its justification or size, a hidden or moved window, a flag named GND, where a net label's text goes, on a wire and on a part's pin, a port's outline, the text the scene leaves out, and the suite's own sheets drawn with its stand-in symbols|
-|`test_recorded_ltspice_plot_settings.py`|the plot settings file LTspice saves (encoding and line endings, pane order, the Log line) and what LTspice displays for a file the server wrote|
+|`test_recorded_ltspice_sheet_save.py`|the sheet each build writes on save (line endings, encoding, record order), and that `asc_document` reads it, writes it back byte-identical, and formats a record as the build does|
+|`test_recorded_ltspice_drawing.py`|what each build draws for a sheet: the ground triangle at each orientation and text size, where part text lands and how high it is, a text holding a backslash, a WINDOW line short of its justification or size, a hidden or moved window, a flag named GND, where a net label's text goes, on a wire and on a part's pin, a port's outline, the text the scene leaves out, and the suite's own sheets drawn with its stand-in symbols|
+|`test_recorded_ltspice_plot_settings.py`|the plot settings file each build saves (encoding and line endings, pane order, the Log line) and what each build displays for a file the server wrote|
 |`test_build_benchmark.py`|the benchmark's net reading of every sheet it builds, pin by pin; the fourth node of a transistor drawn with three pins; and that each export matches the benchmark's reference circuit|
 |`test_log_condition_grid.py`|which condition each recorded log line states, through the rules of its build, the reader, the decoded log, the summary by path and by job, the run rows and the Python API, the rules a producer with no recording reads with, and `classify_line`; every rule a recording matches is a cell's; and the same routes live on ngspice|
 |`test_step_value_grid.py`|which step each recorded `.step` value names, through the log's step rows, the decoded raw, `steps_with`, the step selector of `analyze_results`, `plot_waveform` and `run_experiments`, and the Python API|
-|`test_results_layout_grid.py`|how each recorded results file is laid out and what its plot is (writer, analysis, storage, order, value widths, precision, stepped kind, steps, axis), through the header reader, the run row's reader, the decoder, `inspect`, `analyze_results`, `plot_waveform` and the Python API; every stepped kind and LTspice analysis the code declares is shown or counted; and the layout of ngspice raws live|
+|`test_results_layout_grid.py`|how each recorded results file is laid out and what its plot is (writer, analysis, storage, order, value widths, precision, stepped kind, steps, axis), through the header reader, the run row's reader, the decoder, `inspect`, `analyze_results`, `plot_waveform` and the Python API; every stepped kind and LTspice analysis the code declares is shown on each build or counted; and the layout of ngspice raws live|
 |`test_trace_name_grid.py`|which trace each name a user writes reads, and what it holds, through `naming_for`, `find_trace`, `trace_keys`, `read_in_plot`, `trace_quantity`, `node_voltages`, the unit, `inspect`, `analyze_results`, `plot_waveform` and the Python API; every recorded trace of the grid's cases is found under the name a user writes; and ngspice's dotted names live|
 |`test_value_number_grid.py`|what number each recorded value is, through `parse_spice_value`, `is_scaled_number`, `plain_number`, `parse_plain_value`, the Monte Carlo nominal, the netlist comparison, a `.step` value, an `analyze_results` time and frequency, a window bound of the Python API, a directive's leading numbers, the evaluator and `inspect(kind="hierarchy")`; the lint's reading of a capital M; every suffix the reader knows is an axis value; and the server's reading for ngspice against ngspice live, in each mode|
 |`test_expression_value_grid.py`|what each recorded parameter expression evaluates to, through `Environment`, `load_hierarchy` and `inspect(kind="hierarchy")`; a cell of one plain operator declares what arithmetic gives; every operator the evaluator takes is an axis value; and the server's reading for ngspice against ngspice live, in each mode|
@@ -392,7 +416,7 @@ side in the test, under a name that states the difference
 
 A recording settles the case it was written for; a grid makes sure the cases
 cover a question. **A grid is the full cross of the input forms that the
-functions deciding one question depend on, recorded on LTspice, and each of
+functions deciding one question depend on, recorded on both builds, and each of
 those functions is tested on every cell.** It is declared in `cases.toml`
 beside the behaviours, as `[grid.<key>]`, and is an index over their cases: it
 names no file of its own. `tests/_recorded_grids.py` reads it.
@@ -412,7 +436,8 @@ measurement of a deck, a trace of a raw, a line of a log. Its table names its
 may give other coordinates for one build (`on`) and the builds that do not take
 the item at all (`refused`, with the reason), which the test checks as such.
 
-An `exclude` entry with `builds` holds on those builds only. A grid that
+An `exclude` entry with `builds` holds on those builds only: a rule of the
+code that claims one LTspice build has no coordinate on the other. A grid that
 names the `behaviours` it covers indexes every case of them as a cell, or lists
 the case under `outside` with the reason. A cell's own keys (`item_keys`) may
 say what it is expected to give where `expect` cannot (the log-condition grid's
@@ -498,7 +523,10 @@ The recorder keeps a recording reproducible and free of personal data:
   dates, elapsed times and the thread count are replaced with fixed values in
   the file's own encoding; a raw file's samples are not changed. The recorder
   fails if a user name, host name or local path remains. It searches for a path
-  in UTF-8 and in the machine's own code page.
+  in UTF-8 for LTspice 26, and for LTspice XVII in cp1252 on a machine of any
+  code page, with a question mark for each character cp1252 lacks (a home
+  folder named in Chinese appears in an XVII export as `C:\Users\??`). It also
+  searches in the machine's own code page.
 - **No interaction.** LTspice opens a window even for a batch run, takes the
   keyboard focus while it runs, and on some inputs shows a message box that
   waits for OK. The recorder starts LTspice on a separate desktop with the
@@ -508,13 +536,20 @@ The recorder keeps a recording reproducible and free of personal data:
   integration tier uses the same launch code, and
   `test_ltspice_integration.py::TestWindowStaysOffTheDesktop` checks that no
   LTspice window appears on the desktop the tests run on.
+- **No update.** A build whose last update check is old asks in a box titled
+  "Web Sync" whether to update now. Both builds asked it in every window case
+  with a check 48 days old. The committed recordings were made with one about
+  40 days old and stopped on no such box, and no batch run has shown it. A
+  window case answers the box No, never Yes, so that a build does not update
+  itself or its library under the recordings, and the recorder prints each
+  case it answered one in. The manifest does not record it.
 
 Command-line details:
 
-- `-ini <file>` goes after the input. Given before it, LTspice exits 0
-  without running anything.
+- `-ini <file>` goes after the input. Given before it, LTspice 26 exits 0
+  without running anything and XVII opens its window.
 - The settings copy is never empty. A build started on an empty one behaves as
-  on first launch.
+  on first launch, and XVII then runs its updater.
 - `-ini` is ignored, with no error, when the deck's path holds the letters
   `ini` in either case, in its name or in any folder above it. The build then
   runs on the recording user's own settings, so the recorder refuses such a
@@ -553,19 +588,20 @@ defaults of the rest of the recording, reports when this machine's differ, and
 adds any default a run writes back that the manifest lacks.
 
 The waveform window's grid (the `grid` key of the settings file) is the one
-user setting that affects a plot settings file. With the grid on, LTspice
+user setting that affects a plot settings file. With the grid on, each build
 writes a `GridStyle` line in every pane it creates and extends the Y axis with
 fewer divisions to match the other (`plot/ac_grid_on`, `plot/math_grid`). A
 pane read from a file keeps the file's line (`plot/read_grid`,
-`plot/read_two_panes_grid`). The recorder removes the key, so LTspice uses
+`plot/read_two_panes_grid`). The recorder removes the key, so each build uses
 its default, which is off.
 
 Under Wine, the windows on the recorder's separate desktop cannot be listed, so
 the recorder launches on Wine's display and searches the started process's
-windows for a message box or the waveform window. When LTspice is
-re-recorded under Wine with `--check`, its files match the committed ones
-except for the two `-ascii` cases, which run on the recording user's own
-settings and are expected to differ.
+windows for a message box or the waveform window. When both builds are
+re-recorded under Wine with `--check`, LTspice 26's files match the committed
+ones except for the two `-ascii` cases, which run on the recording user's own
+settings and are expected to differ, and XVII's logs lack the blank line after
+the matrix compiler report.
 
 ### Saved sheets
 
@@ -576,8 +612,9 @@ case when the file has been written and stops changing. The sheet is not
 edited first. If the build stops on a message box, the box is recorded and no
 sheet is kept.
 
-These are the only sheets in the suite written by LTspice. A saved sheet has
-these properties:
+These are the only sheets in the suite written by LTspice. Both builds save a
+sheet the same way except for its first line. A saved sheet has these
+properties:
 
 - Line endings are LF, whatever the sheet had.
 - The text is 8-bit. A UTF-16 sheet is saved as 8-bit text, and UTF-8 bytes
@@ -585,8 +622,8 @@ these properties:
 - Records are grouped by kind in a fixed order (wires, flags each with its
   port line, symbols, text, drawn lines, other shapes). The build reorders
   wires by its own rule; other records keep their order.
-- LTspice writes `Version 4.1` for a sheet that had `Version 4`.
-- LTspice does not open a sheet that starts with a byte order mark.
+- LTspice 26 writes `Version 4.1` for a sheet that had `Version 4`.
+- Neither build opens a sheet that starts with a byte order mark.
 
 They were recorded on Windows, so their manifest entries have no `host`.
 
@@ -613,7 +650,7 @@ small sheet, which zooms further, gives finer numbers. A text's box is its cell,
 so the recordings give where a text lies and how long it is, but not how far
 its glyphs reach inside the cell.
 
-At the default text size a ground flag is
+Both builds draw these sheets alike. At the default text size a ground flag is
 a triangle with its base through the flag's point, 18 units either side, and
 its apex 18 units away. `SchFontSize` scales both the text and the triangle, so
 it and the other two font settings are in `BEHAVIOUR_KEYS`.
@@ -639,7 +676,8 @@ tests a bridge reaching a window on a different desktop. It opens each sheet in
 `tests/fixtures/ltspice_bridge_recorded/inputs/` and writes under `ltspice26/`
 the window's copy of each sheet (`sheets/`), every call and its reply
 (`conversation.json`), and a manifest of digests. `cases.toml` lists these
-behaviours with that tree as their `evidence`.
+behaviours with that tree as their `evidence`. LTspice XVII has no bridge, so
+only LTspice 26 is recorded here.
 
 `edit_schematic` decides whether a window's copy differs from the file by
 passing both through `sheet_content` (`lib/ltspice_window.py`), which ignores
@@ -730,8 +768,8 @@ to send such text (`replace_design_text`), and the test checks that it is
 never sent.
 
 The bridge recording also contains LTspice's own reading of results files. The
-recorder passes every results file in the main recordings' `raw` group to
-LTspice's reader and keeps each reply under `reader/`.
+recorder passes every results file in the main recordings' `raw` group, from
+both builds, to LTspice's reader and keeps each reply under `reader/`.
 `tests/test_ltspice_reader_agreement.py` checks that the server's decoder
 agrees with these replies on every sample to the last bit, splits a stepped run
 at the same points, and finds the same parameter values per step. It runs on
@@ -739,16 +777,21 @@ any machine, without LTspice. When a results file in the main recordings is
 added or re-recorded, run the bridge recorder again on Windows with LTspice
 26.1 or later; until then one test fails and names the script.
 
-The replies for `raw/fra` and its `fra_1` results file, `raw/step_ac_one_freq`,
-`raw/compress_*`, `raw/subckt_names_*` and `raw/save_subckt_names*` were made
-under Wine 11, by the recorder's own reading code with the same pinned
-executable, and no field in the bridge manifest records this. When the replies
-for files already recorded on Windows (`ac`, `step_tran` and the refused `op`)
-were made the same way, they were byte-identical to the committed ones.
+The replies for `raw/fra` and its `fra_1` results file, for both builds'
+`raw/step_ac_one_freq`, `raw/compress_*`, `raw/subckt_names_*` and
+`raw/save_subckt_names*`, and for XVII's `raw/op_save_device`, were made under
+Wine 11, by the recorder's own reading code with the same pinned executables,
+and no field in the bridge manifest records this. When the replies for four
+files already recorded on Windows (`ac`, `step_tran`, XVII's `tran`, and the
+refused `op`) were made the same way, they were byte-identical to the
+committed ones.
 
-The two readers agree on every file's content. They present five kinds of file
+The two readers agree on every file's content. They present six kinds of file
 differently, and the tests pin LTspice's reading of each:
 
+- XVII stores some time points of a compressed transient with the sign set.
+  LTspice 26's reader returns them negative; the server returns the time with
+  the sign cleared.
 - A transient saved from a later start time (`.tran 0 2m 1m`) starts at zero in
   LTspice's reader; the server adds the header's `Offset`.
 - LTspice's reader refuses a file of one point (an operating point, a transfer
@@ -767,8 +810,9 @@ differently, and the tests pin LTspice's reading of each:
   counting the complete points in the file (`PartialRawProgress` in
   `lib/raw_parser.py`).
 
-Both readers refuse the `.op.raw` of a stepped run as LTspice writes it: one
-point, with nothing that says which step's it is.
+Both readers refuse the `.op.raw` of a stepped run as LTspice 26 writes it: one
+point, with nothing that says which step's it is. XVII's opens with the step's
+parameter and reads as that one step.
 
 Other bridges may be running on the machine, each with its own hidden LTspice
 that starts and exits as windows open and close (an assistant session with
@@ -788,7 +832,9 @@ With `LTSPICE_MCP_RUN_LTSPICE_INTEGRATION=1`,
 `test_ltspice_recorder.py::test_an_installed_build_still_behaves_as_recorded`
 re-records each installed build, one group of cases at a time, and compares the
 result with the committed files. A build with a newer major version than any
-recorded one is compared with the newest recording, so a release that changes behaviour fails this test, which names the
+recorded one is compared with the newest recording of its generation (LTspice
+XVII, or LTspice 24 and later, which keep their settings and library in other
+places), so a release that changes behaviour fails this test, which names the
 build. A build that is not installed is skipped with that reason instead of
 failing. Text files are compared as bytes; raw files by header and by samples
 to one part in a million (a solver's last bits depend on the processor); a run
@@ -832,7 +878,8 @@ evidence is its own drawing. `tests/fixtures/ltspice_screenshots/` holds
 sheets that place text every way LTspice justifies it (each token at each of
 the eight placements, a symbol's own text positions (its `WINDOW` lines),
 comments and directives of one and several lines, net labels, and every text
-size), and LTspice's drawing of each (`ltspice26/`). Each sheet marks the point every text is placed by with a small
+size), and LTspice 26's and XVII's drawing of each (`ltspice26/`,
+`ltspice17/`). Each sheet marks the point every text is placed by with a small
 cross, and draws two larger crosses beyond its content. `res.asy` beside them
 stands in for LTspice's resistor, with its pins and `WINDOW` lines; the sheets
 are left out of the records below, since they are not circuits.
@@ -842,15 +889,15 @@ give the scale from sheet units to pixels, and any colour other than those of
 the sheet, the wires and the symbols is text. It checks that the layout the
 server's schematic renderer draws from (`lib/schematic_scene.py`) puts each
 text on the same sides of its point as LTspice drew it, and as long and as
-thick to a pixel or two. LTspice draws every case in Tahoma Bold
+thick to a pixel or two. Both builds draw every case alike, in Tahoma Bold
 requested by its line height, which scales with the size index by LTspice's
 multiples (0.625x to 7x); the renderer uses Tahoma Bold's widths.
 
-To capture again, open each sheet in LTspice with the window at
+To capture again, open each sheet in each build with the window at
 1600x1200, fit the drawing to the window (View > Zoom to Fit), and save only
 the drawing area as PNG without scaling, because the reader needs the exact
 colours. The fit leaves the outer crosses inside the picture. A sheet added
-here needs LTspice's picture, and a case whose texts are closer than an
+here needs both builds' pictures, and a case whose texts are closer than an
 em apart cannot be read back. The `draw/part_text` recording (*Drawn sheets*
 above) holds a symbol's own text at the eight placements to within 2 units,
 with no capture by hand.
@@ -874,6 +921,7 @@ LTSPICE_MCP_RECORD_SHEET_FINDINGS=1 uv run pytest tests/test_sheet_findings_snap
 |`LTSPICE_MCP_RECORD_ROUTE_PLANNER`|`tests/test_route_planner_record.py`|`tests/fixtures/route_planner_record.json`: the `wire_pins` route planner's results for a fixed set of proposals on every sheet|
 |`LTSPICE_MCP_RECORD_LABELS_AND_MOVES`|`tests/test_label_and_move_record.py`|`tests/fixtures/label_and_move_record.json`: the `add_net_label` and `move_component` results for a fixed set of proposals on every sheet|
 |`LTSPICE_MCP_RECORD_INSPECT_SHEETS`|`tests/test_inspect_sheet_record.py`|`tests/fixtures/inspect_sheet_record.json`: the `inspect(kind="net")` and `inspect(kind="components")` replies for every sheet|
+|`LTSPICE_MCP_RECORD_PAGE_READERS`|`tests/test_page_readers_unchanged.py`|`tests/fixtures/page_readers_record.json`: the first reply and every page read from it of `verify_circuit` (`findings_cursor`), `analyze_results` (`continue` and `include.per_run.cursor`), `jobs(action="list")` and `jobs(action="runs")`, and a `run_experiments` receipt cut over its run rows|
 |`LTSPICE_MCP_RECORD_BUILD_BENCHMARK`|`tests/test_build_benchmark.py`|`tests/fixtures/build_benchmark_record.json` and the built sheets (below)|
 |`LTSPICE_MCP_RECORD_TOOL_ARGUMENTS`|`tests/test_argument_names_are_kept.py`|`tests/fixtures/tool_arguments.json`: every place a caller writes an argument name in each tool (`circuits[].path`, `ops[].dx`), and each place a tool retired a name with the one that replaced it. A place that stops taking its name, even one the tool still takes elsewhere, must be in the tool's `RENAMED_ARGUMENTS` entry, which refers a call sending the old name there, and named in the changelog; recording refuses one that is not|
 
@@ -885,18 +933,24 @@ gets a different answer; its docstring describes how a call is keyed. A call
 is keyed on the arguments it gives, so an input field added with a default
 changes no key. A run of the whole suite fails, naming the entry and its
 tests, when no call matches an entry although a test that made it passed, or
-although none of its tests exists any more. A run of part of the suite (`-k`,
-a file, a stop after a failure) only reports such entries. To re-record it,
+although none of its tests exists any more. It fails too, naming the test,
+when a call of an unmarked test has no entry. A run of part of the suite
+(`-k`, a file, a stop after a failure) only reports such entries and calls.
+A file a test writes beside its sheet is keyed by its text, read as the
+server reads a deck, so a file written in the platform's codec and line
+breaks keys the same on every platform. To re-record it,
 run the whole suite with
 `LTSPICE_MCP_RECORD_SHEET_EDITS=1` with no LTspice library installed or
 visible. A recording of part of the suite writes nothing, and so does a run
 that finds a symbol in an LTspice library, because CI has no library and
 would make different keys. Mark a test whose `edit_schematic` replies differ
 on Windows and Linux with `@pytest.mark.edit_reply_per_platform(reason)`. Its
-calls are then compared only with a recording made on the same platform. A
-recording keeps only its own platform's entries for them, so one made on
-Windows replaces the Linux entries, and the Linux CI jobs then compare none
-of those calls.
+calls are then compared only with a recording made on the same platform
+(`windows`, `wsl` or `posix`). A recording rewrites the entries of its own
+platform and those of no platform, and keeps another platform's entries byte
+for byte, removing one only when none of the tests it names is collected any
+more. A marked call with no entry for this platform fails nothing; the run's
+summary names its test, so a recording on that platform can add it.
 
 ### The schematic build benchmark
 

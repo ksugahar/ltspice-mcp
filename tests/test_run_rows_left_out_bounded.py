@@ -1,7 +1,7 @@
 """``runs_not_shown`` has one bound in tokens, and the size search keeps as
 many run rows as fit beside it.
 
-Design principle "A short reply, the data behind an id": a reply that leaves
+Design principle "Jobs and results are stored on disk and requests are repeatable": a reply that leaves
 rows out names the facts on them in a part that is never cut, so that part is
 bounded by itself, whatever the number of kinds and runs. The rows are then
 sized against what that part leaves of the target.
@@ -67,7 +67,9 @@ def _job(state: SessionState, job_id: str, count: int) -> Any:
 
 
 def test_the_bound_is_a_few_hundred_tokens():
-    assert 0 < receipts.NOT_SHOWN_BOUND_TOKENS <= 700
+    """The bound counts every kind a run row can carry, so each new kind
+    raises it a little; it stays a few hundred tokens."""
+    assert 0 < receipts.NOT_SHOWN_BOUND_TOKENS <= 750
 
 
 @pytest.mark.asyncio

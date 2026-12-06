@@ -1,7 +1,7 @@
 """The server's reading of a schematic, held against the netlist LTspice exported from it.
 
 Every expectation here comes from ``tests/fixtures/ltspice_recorded``: sheets
-that LTspice 26 turned into a netlist with ``-netlist``.
+that LTspice 26 and LTspice XVII each turned into a netlist with ``-netlist``.
 The server reads the same sheet with its own editor, with the symbols LTspice
 resolved, and has to agree with the export on where the pins are, what is
 connected, and how a card is spelled.
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -26,7 +26,7 @@ from ltspice_mcp.lib.deck_prep import stage_sheet
 from ltspice_mcp.lib.deck_staging import scan_include_references
 from ltspice_mcp.lib.encoding import read_spice_text_with_encoding
 from ltspice_mcp.lib.export_nets import exported_pin_nodes
-from ltspice_mcp.lib.lint_rules import deck_generator
+from ltspice_mcp.lib.lint_rules import UNNAMED_EXPORT_WRITER, deck_generator, export_writer
 from ltspice_mcp.lib.netlist_diff import parse_directive, read_deck, structural_delta
 from ltspice_mcp.lib.netlist_graph import canon_ref, compare_graphs, parse_netlist_graph
 from ltspice_mcp.lib.schematic_ops import (
@@ -40,6 +40,8 @@ from ltspice_mcp.lib.schematic_ops import (
 )
 from ltspice_mcp.lib.schematic_scene import build_scene, decode_text_lines, sheet_view
 from ltspice_mcp.lib.sheet_findings import findings
+from ltspice_mcp.lib.simulator import _in_generation
+from ltspice_mcp.lib.simulator_build import is_cp1252_ltspice_build
 from ltspice_mcp.lib.spice_lex_ops import value_suffix_sites
 from ltspice_mcp.lib.symbol_file import read_symbol
 from ltspice_mcp.lib.symbol_geometry import parse_asy_file
@@ -56,7 +58,11 @@ from tests.ltspice_recorder import INPUTS
 from tests.test_verify_circuit import _run as run_verify_circuit
 
 ORIENTATION = rec.cases_of("symbol-orientation") + rec.cases_of("stock-symbol-orientation")
-CONNECTIVITY = rec.cases_of("wire-connectivity") + rec.cases_of("net-naming")
+CONNECTIVITY = (
+    rec.cases_of("wire-connectivity")
+    + rec.cases_of("net-naming")
+    + rec.cases_of("export-label-on-nothing")
+)
 SAME_INSTANCE = rec.cases_of("same-instance-wire")
 SHARED_POINT = rec.cases_of("pins-of-one-part-on-one-point")
 SHARED_REFERENCE = rec.cases_of("shared-reference")
@@ -208,12 +214,20 @@ def editor_nets(editor: AscEditor) -> tuple[NamedNets, dict[tuple[str, int], dic
 
 
 def modelled_groups(sheet: Path) -> set[frozenset[str]]:
-    """The pins the editor's sheet's nets put on each node."""
+    """The pins the editor's sheet's nets put on each node: a pin with nothing
+    on it on the node LTspice writes for it (``Nets.open_node``), which for a
+    name is the net carrying that name, or that name alone."""
     nets, rows = editor_nets(_editor(sheet))
-    nodes: dict[int, set[str]] = {}
+    nodes: dict[Hashable, set[str]] = {}
     for pin in nets.pins:
         order = rows[pin.reference, pin.order]["order"]
-        nodes.setdefault(nets.of_pin(pin), set()).add(f"{canon_ref(pin.reference)}.{order}")
+        node = nets.nets.open_node(pin)
+        assert node is None or node.unknown is None, (pin.reference, order, node)
+        net: Hashable = nets.of_pin(pin)
+        if node is not None and node.fixed is not None:
+            named = nets.net_named(node.fixed)
+            net = named if named is not None else ("name", nets.nets.name_key(node.fixed))
+        nodes.setdefault(net, set()).add(f"{canon_ref(pin.reference)}.{order}")
     return {frozenset(pins) for pins in nodes.values()}
 
 
@@ -716,16 +730,16 @@ def netlisted_groups(sheet: Path) -> set[frozenset[str]]:
     """The pins on each net of the sheet's signature, as ``REF.order`` sets."""
     editor = _editor(sheet)
     pins = [
-        ((pin["x"], pin["y"]), (canon_ref(row["ref"]), str(pin["order"])))
+        ((pin["x"], pin["y"]), (canon_ref(row["ref"]), str(pin["order"])), element)
         for row in collect_component_geometry(editor)
+        for element in [element_class(editor, row["ref"])]
         for pin in row["pins"]
     ]
     labels = [((int(lbl.coord.X), int(lbl.coord.Y)), lbl.text) for lbl in editor.labels]
     wires = [((x1, y1), (x2, y2)) for x1, y1, x2, y2 in wire_segments_of(editor)]
-    return {
-        frozenset(f"{ref}.{order}" for ref, order in on_net)
-        for on_net, _names in signature(pins, labels, wires)
-    }
+    drawn = signature(pins, labels, wires)
+    assert drawn.uncompared == frozenset(), drawn.uncompared
+    return {frozenset(f"{ref}.{order}" for ref, order in on_net) for on_net, _names in drawn.groups}
 
 
 @pytest.mark.parametrize(
@@ -740,14 +754,25 @@ def test_the_signature_is_the_circuit_ltspice_netlists(build: str, case_id: str,
 
 
 @pytest.mark.parametrize(("build", "case_id"), list(rec.per_build(SHARED_REFERENCE)))
-def test_ltspice_netlists_no_sheet_on_which_two_parts_share_a_reference(build: str, case_id: str):
+def test_neither_build_netlists_a_sheet_on_which_two_parts_share_a_reference(
+    build: str, case_id: str
+):
     """Spelled the same (``R1``, ``R1``) or in another case (``R1``, ``r1``):
-    references are compared without case. LTspice 26 exits as if it had
-    succeeded, having written nothing."""
+    references are compared without case. XVII puts up a message box naming
+    the second part's spelling and leaves the netlist empty; LTspice 26 exits
+    as if it had succeeded, having written nothing."""
     entry = rec.entry(build, case_id)
-    assert (entry["exit_code"], entry["stopped"]) == (0, False)
-    assert (entry["outputs"], entry["written"]) == ({}, [])
-    assert "dialog" not in entry
+    if rec.generation(build) == "xvii":
+        second = "r1" if case_id.endswith("_case") else "R1"
+        assert entry["stopped"]
+        assert entry["dialog"].startswith(
+            f'LTspice XVII\nNetlist error: Duplicated Instance Name, "{second}" in '
+        )
+        assert entry["outputs"][f"{case_id}.net"]["bytes"] == 0
+    else:
+        assert (entry["exit_code"], entry["stopped"]) == (0, False)
+        assert (entry["outputs"], entry["written"]) == ({}, [])
+        assert "dialog" not in entry
 
 
 @pytest.mark.parametrize(("build", "case_id"), list(rec.per_build(SHARED_REFERENCE)))
@@ -1039,20 +1064,21 @@ def test_a_net_is_said_to_carry_two_names_only_where_ltspice_exports_one_node(
             assert len(keys) < 2 or any(keys <= named for named in said), (keys, said)
 
 
-#: Each recorded search, and whether LTspice 26 found the symbol.
+#: Each recorded search, and whether LTspice 26 and LTspice XVII found the
+#: symbol. Beside the sheet the two differ, in opposite ways.
 BESIDE_THE_SHEET = {
     # the sheet says ``part``; the symbol is in ``lib`` beside the sheet
-    "search/in_subfolder": False,
+    "search/in_subfolder": {"current": False, "xvii": False},
     # the sheet says ``lib\\part``; the symbol is in ``lib`` beside the sheet
-    "search/named_subfolder": True,
+    "search/named_subfolder": {"current": True, "xvii": False},
     # the sheet says ``lib\\part``; the symbol is right beside the sheet
-    "search_flat/named_folder_absent": False,
+    "search_flat/named_folder_absent": {"current": False, "xvii": True},
 }
-#: The stock ``battery``, which LTspice keeps in ``Misc``.
+#: The stock ``battery``, which both builds keep in ``Misc``.
 IN_THE_LIBRARY = {
-    "search/library_folder_bare": True,  # ``battery``
-    "search/library_folder_named": True,  # ``Misc\\battery``
-    "search/library_folder_wrong": True,  # ``Wrong\\battery``
+    "search/library_folder_bare": {"current": True, "xvii": True},  # ``battery``
+    "search/library_folder_named": {"current": True, "xvii": True},  # ``Misc\\battery``
+    "search/library_folder_wrong": {"current": True, "xvii": True},  # ``Wrong\\battery``
 }
 SEARCHES = BESIDE_THE_SHEET | IN_THE_LIBRARY
 
@@ -1067,7 +1093,7 @@ def _staged_search(
 ) -> tuple[Path, str, list[Path]]:
     """The case's sheet with its symbol where the recording had it; the name the
     sheet uses; and, for a library case, a library that keeps ``battery`` in
-    ``Misc`` as LTspice's does, at ``library`` (``directory/library`` unless
+    ``Misc`` as both builds' do, at ``library`` (``directory/library`` unless
     given)."""
     sheet = rec.stage_sheet(rec.BUILDS[0], case_id, directory / "sheet")
     name = parse_asc(sheet.read_bytes()).symbols[0].symbol
@@ -1099,14 +1125,17 @@ def test_every_recorded_search_is_listed():
 
 @pytest.mark.parametrize(("build", "case_id"), list(rec.per_build(list(SEARCHES))))
 def test_each_build_finds_a_symbol_where_the_table_says(build: str, case_id: str):
-    assert _found_by(build, case_id) == SEARCHES[case_id]
+    assert _found_by(build, case_id) == SEARCHES[case_id][rec.generation(build)]
+    if not _found_by(build, case_id) and rec.generation(build) == "xvii":
+        # XVII says which; LTspice 26 only ends with an error.
+        assert "Couldn't find symbol(s)" in rec.entry(build, case_id)["dialog"]
 
 
 @pytest.mark.parametrize("case_id", list(SEARCHES))
 class TestTheServerFindsASymbolWhereEitherBuildDoes:
     """A part whose symbol is not found has no pins, so a connection to it goes
-    unseen. The search therefore finds what LTspice would, and nothing
-    that it would not."""
+    unseen. The search therefore finds what either build would, and nothing
+    that neither would."""
 
     def test_the_rule(self, case_id: str, tmp_path: Path):
         sheet, name, libraries = _staged_search(case_id, tmp_path)
@@ -1188,7 +1217,7 @@ class TestTheServerFindsASymbolWhereEitherBuildDoes:
         monkeypatch: pytest.MonkeyPatch,
     ):
         """``edit_schematic`` opens the sheet, ``inspect(kind="symbol")`` reads
-        the symbol, and ``verify_circuit`` finds it, exactly where LTspice
+        the symbol, and ``verify_circuit`` finds it, exactly where either build
         finds it, wherever the server runs. spicelib's own search also walked the
         server's working directory. The library is kept below the sheet's folder,
         where a lookup beside the sheet does not look, so that the edit's record
@@ -1226,7 +1255,7 @@ class TestTheServerFindsASymbolWhereEitherBuildDoes:
         assert checked["rules_run"]["unresolved_symbol"] == (0 if either else 1), checked
 
 
-#: ``connectivity/bus_label``: the pins LTspice puts on one node, because a
+#: ``connectivity/bus_label``: the pins both builds put on one node, because a
 #: wire labelled as a bus (``D[0:3]``) is on the node of the bus's first member
 #: and so is a wire labelled ``D[0]``. The server reads no bus: a label is a
 #: name like any other, so it has the two pins on two nets.
@@ -1238,7 +1267,7 @@ def test_a_bus_label_is_its_first_member_to_ltspice_and_a_name_to_the_server(
     build: str, tmp_path: Path
 ):
     """R1 is on the wire labelled ``D[0:3]``, R2 on one labelled ``D[0]`` and
-    R3 on one labelled ``D[1]``. LTspice exports R1 and R2 on ``D[0]``; the
+    R3 on one labelled ``D[1]``. Both builds export R1 and R2 on ``D[0]``; the
     editor's sheet's nets keep them apart and know R1's net by the label as it
     is written."""
     case_id = "connectivity/bus_label"
@@ -1266,7 +1295,7 @@ def test_a_bus_label_is_its_first_member_to_ltspice_and_a_name_to_the_server(
 # What a sheet holds besides its circuit
 # --------------------------------------------------------------------------
 
-#: Sheets LTspice exports and the schematic editor refuses to open, each
+#: Sheets both builds export and the schematic editor refuses to open, each
 #: with the line the refusal is for, its number, and what the refusal says of
 #: it. spicelib's reader has no branch for either line
 #: (``docs/spicelib_bugs.md``, Bug 26), so the editing tools and ``inspect``
@@ -1289,16 +1318,23 @@ def exported_bodies(build: str, case_id: str) -> list[str]:
 @pytest.mark.parametrize("build", rec.BUILDS)
 class TestSheetRecords:
     """A data label (``DATAFLAG``), a bus tap (``BUSTAP``), an empty line and a
-    keyword no build knows: what the export makes of a sheet holding
+    keyword no build knows: what each build's export makes of a sheet holding
     one, and what the editor and the drawing make of the same sheet."""
 
-    def test_ltspice_exports_no_sheet_holding_a_keyword_it_does_not_know(self, build: str):
+    def test_neither_build_exports_a_sheet_holding_a_keyword_it_does_not_know(self, build: str):
         """What makes an export a statement that the build reads a record.
-        LTspice 26 exits as if it had succeeded, having written nothing."""
+        LTspice 26 exits as if it had succeeded, having written nothing; XVII
+        puts up a message box that quotes the line."""
         entry = rec.entry(build, "export/unknown_record")
         assert (entry["outputs"], entry["written"]) == ({}, [])
-        assert (entry["exit_code"], entry["stopped"]) == (0, False)
-        assert "dialog" not in entry
+        if rec.generation(build) == "xvii":
+            assert entry["stopped"]
+            assert entry["dialog"] == (
+                "LTspice XVII\nAborting:\n\n  Unknown schematic syntax:\n\n  NOSUCHRECORD 96 96"
+            )
+        else:
+            assert (entry["exit_code"], entry["stopped"]) == (0, False)
+            assert "dialog" not in entry
 
     @pytest.mark.parametrize("sheet", ["data_flags", "bus_tap", "blank_line"])
     def test_both_builds_export_a_data_label_a_bus_tap_and_an_empty_line(
@@ -1336,7 +1372,7 @@ class TestSheetRecords:
     async def test_an_edit_keeps_the_data_labels_where_the_sheet_has_them(
         self, build: str, state_no_sim, work_dir: Path
     ):
-        """LTspice reads the sheet's data labels (it exports, where a sheet
+        """Both builds read the sheet's data labels (it exports, where a sheet
         with an unknown keyword does not), so an edit must hand them back. The
         sheet lists them after its net labels and ahead of its first symbol;
         the committed sheet is the same one but for the value that was set."""
@@ -1372,7 +1408,7 @@ class TestSheetRecords:
         assert f"{sheet}.asc: line {number} {what}, which the schematic editor does not" in message
 
     def test_the_editor_refuses_the_keyword_neither_build_knows(self, build: str, work_dir: Path):
-        """Here the editor and LTspice agree: the sheet is not read."""
+        """Here the editor and both builds agree: the sheet is not read."""
         from ltspice_mcp.errors import NetlistError
 
         assert not rec.has(build, "export/unknown_record.net")
@@ -1395,7 +1431,7 @@ class TestSheetRecords:
     def test_a_tapped_wire_ends_on_nothing_in_the_drawing_as_it_does_in_the_netlist(
         self, build: str, work_dir: Path
     ):
-        """LTspice leaves a tapped wire off the bus's node (R3 is on
+        """Both builds leave a tapped wire off the bus's node (R3 is on
         ``N001``), so the drawing, which reads past a tap, misses no
         connection: each tapped wire's end at its tap is a wire end on nothing
         there too, and those two are the only loose ends on the sheet."""
@@ -1422,7 +1458,7 @@ class TestSheetRecords:
     async def test_verify_only_observes_a_keyword_that_stops_both_builds(
         self, build: str, state_no_sim, work_dir: Path
     ):
-        """LTspice does not export this sheet. The drawing reads past the line
+        """Neither build exports this sheet. The drawing reads past the line
         as it reads past a bus tap and reports it the same way, as an
         observation: it does not know which keywords a build knows."""
         assert not rec.has(build, "export/unknown_record.net")
@@ -1467,8 +1503,11 @@ class TestExportBoilerplate:
         )
         assert not any(delta.values()), delta
 
-    def test_the_library_lines_point_into_ltspices_library(self, build: str):
-        """LTspice 26 keeps its library under its own folder in AppData."""
+    def test_the_library_lines_point_into_this_generations_library(self, build: str):
+        """XVII keeps its library under Documents\\LTspiceXVII, every later
+        build under AppData\\Local\\LTspice: the split the server makes when it
+        decides which library directories belong to a run."""
+        generation = rec.generation(build)
         libraries = [
             card.body.split(None, 1)[1]
             for card in rec.export_cards(build, "export/boilerplate")
@@ -1481,20 +1520,38 @@ class TestExportBoilerplate:
             "standard.mos",
         ]
         for path in libraries:
-            parts = [part.casefold() for part in PureWindowsPath(path).parts]
-            assert "ltspicexvii" not in parts, path
-        assert rec.manifest(build)["library"]["root"] == "~/AppData/Local/LTspice/lib"
+            assert _in_generation(Path(path), generation)
+            assert not _in_generation(Path(path), "current" if generation == "xvii" else "xvii")
+        root = rec.manifest(build)["library"]["root"]
+        expected = (
+            "~/Documents/LTspiceXVII/lib"
+            if generation == "xvii"
+            else "~/AppData/Local/LTspice/lib"
+        )
+        assert root == expected
 
-    def test_the_header_names_the_build(self, build: str):
+    def test_the_header_names_the_build_only_from_ltspice_24_on(self, build: str):
         generator = deck_generator(rec.export_text(build, "export/boilerplate"))
-        assert generator == rec.manifest(build)["reported_build"]
+        if rec.generation(build) == "xvii":
+            # XVII writes the sheet's path and nothing else above the cards.
+            assert generator is None
+        else:
+            assert generator == rec.manifest(build)["reported_build"]
 
-    def test_every_export_names_the_build_that_wrote_it(self, build: str):
+    def test_every_export_shows_which_generation_wrote_it(self, build: str):
+        """XVII names no generator, so its exports are told by their first line,
+        the sheet's path, standing alone."""
         exports = sorted(rec.recorded(build, "export/boilerplate.net").parent.glob("*.net"))
         assert len(exports) > 10
-        expected = rec.manifest(build)["reported_build"]
+        expected = (
+            UNNAMED_EXPORT_WRITER
+            if rec.generation(build) == "xvii"
+            else rec.manifest(build)["reported_build"]
+        )
         for path in exports:
-            assert deck_generator(read_spice_text_with_encoding(path)[0]) == expected, path.name
+            assert export_writer(read_spice_text_with_encoding(path)[0]) == expected, path.name
+        # verify_circuit takes the export's writer for the reader of its micro signs.
+        assert is_cp1252_ltspice_build(expected) == (rec.generation(build) == "xvii")
 
     def test_a_bipolar_transistor_is_exported_with_a_grounded_substrate(self, build: str):
         cards = rec.export_instances(build, "export/boilerplate")
@@ -1514,13 +1571,18 @@ class TestExportEncoding:
     def value(self, build: str, sheet: str) -> str:
         return rec.export_instances(build, f"export/{sheet}")["r1"].value or ""
 
-    def test_the_export_is_utf8(self, build: str):
+    def test_the_export_is_utf8_from_ltspice_24_on_and_cp1252_before(self, build: str):
         path = rec.recorded(build, "export/micro_cp1252.net")
         text, encoding = read_spice_text_with_encoding(path)
         data = path.read_bytes()
-        assert encoding == "utf-8"
-        assert b"1\xc2\xb5\n" in data
-        assert b"\r" not in data
+        if rec.generation(build) == "xvii":
+            assert encoding == "cp1252"
+            assert b"1\xb5\r\n" in data
+            assert b"\n" not in data.replace(b"\r\n", b"")
+        else:
+            assert encoding == "utf-8"
+            assert b"1\xc2\xb5\n" in data
+            assert b"\r" not in data
         assert f"R1 a 0 1{MICRO}" in text
 
     @pytest.mark.parametrize("sheet", ["micro_cp1252", "micro_cp1252_v41", "micro_utf16le"])
@@ -1529,11 +1591,19 @@ class TestExportEncoding:
 
     @pytest.mark.parametrize("sheet", ["micro_utf8_bom", "micro_utf16le_bom"])
     def test_a_sheet_with_a_byte_order_mark_is_not_exported(self, build: str, sheet: str):
-        """LTspice does not take a byte order mark for part of the file. LTspice
-        26 exits as if it had succeeded, with no netlist."""
+        """Neither build takes a byte order mark for part of the file. LTspice
+        26 exits as if it had succeeded, with no netlist; XVII puts up a
+        message box and waits, which is why an export is run under a bound."""
         entry = rec.entry(build, f"export/{sheet}")
         assert entry["outputs"] == {}
-        assert (entry["exit_code"], entry["stopped"]) == (0, False)
+        if rec.generation(build) == "xvii":
+            assert entry["stopped"]
+            assert entry["dialog"].startswith(
+                "LTspice XVII\nAborting:\n\n  Unknown schematic syntax:"
+            )
+            assert entry["dialog"].endswith("Version 4")
+        else:
+            assert (entry["exit_code"], entry["stopped"]) == (0, False)
 
     @pytest.mark.parametrize(
         "sheet",
@@ -1571,13 +1641,13 @@ class TestExportEncoding:
         staged = rec.stage_sheet(build, "export/micro_utf8_bom", work_dir)
         with pytest.raises(NetlistError, match="UTF-8 byte order mark") as caught:
             make_editor(staged)
-        assert "LTspice does not read a sheet" in str(caught.value)
+        assert "neither LTspice 26 nor LTspice XVII" in str(caught.value)
 
     async def test_an_edit_writes_a_utf16_sheet_without_the_mark_neither_build_reads(
         self, build: str, state_no_sim, work_dir: Path
     ):
-        """LTspice exports a UTF-16 LE sheet with no byte order mark and
-        does not export one with a mark, so an edit writes UTF-16 LE without it."""
+        """Both builds export a UTF-16 LE sheet with no byte order mark and
+        neither exports one with a mark, so an edit writes UTF-16 LE without it."""
         import codecs
 
         from ltspice_mcp.tools.schematic_edit import EditSchematicInput, handle_edit_schematic
@@ -1611,8 +1681,8 @@ class TestExportEncoding:
     async def test_an_edit_adds_no_mark_to_a_utf16_sheet_that_had_none(
         self, build: str, state_no_sim, work_dir: Path
     ):
-        """LTspice exports a UTF-16 LE sheet with no byte order mark and
-        does not export one with a mark, so an edit of a sheet stored without
+        """Both builds export a UTF-16 LE sheet with no byte order mark and
+        neither exports one with a mark, so an edit of a sheet stored without
         one must not add it."""
         import codecs
 
@@ -1645,21 +1715,30 @@ class TestExportEncoding:
         assert data["sha256"] == sha_of(sheet)
 
     def test_ltspice_26_reads_a_utf8_sheet_as_cp1252(self, build: str):
-        """LTspice does not read a sheet as UTF-8. LTspice 26 decodes it as cp1252
+        """Neither build reads a sheet as UTF-8. LTspice 26 decodes it as cp1252
         and writes what it saw in UTF-8, so a UTF-8 micro sign comes out as the
         two characters the value-suffix scan calls a mis-decoded micro sign."""
+        if rec.generation(build) == "xvii":
+            pytest.skip("XVII copies the sheet's bytes into the export unread")
         for sheet in ("micro_utf8", "micro_utf8_v41", "greek_mu_utf8"):
             sites = value_suffix_sites(rec.export_cards(build, f"export/{sheet}"))
             assert [site.misdecoded_micro for site in sites] == [True], sheet
         assert self.value(build, "micro_utf8") == "1Âµ"
 
+    def test_ltspice_xvii_passes_a_utf8_sheets_bytes_through(self, build: str):
+        if rec.generation(build) != "xvii":
+            pytest.skip("LTspice 26 re-encodes what it read")
+        data = rec.recorded(build, "export/micro_utf8.net").read_bytes()
+        assert b"R1 a 0 1\xc2\xb5\r\n" in data
+
     @pytest.mark.parametrize("sheet", ["micro_cp1252", "micro_utf8"])
-    async def test_verify_observes_a_micro_sign_the_export_holds(
+    async def test_verify_warns_of_a_micro_sign_the_exporting_build_misreads(
         self, build: str, sheet: str, state_no_sim, work_dir: Path
     ):
-        """LTspice 26 re-encodes what it read as cp1252: one micro sign stays
-        one, an observation, and a UTF-8 one becomes the two mis-decoded
-        characters, of which verify_circuit says nothing here."""
+        """XVII copies a UTF-8 sheet's bytes into its export and decodes the
+        export as cp1252, so the micro sign there runs as 1. verify_circuit
+        warns of it from the export alone, with no XVII in the session; the
+        cp1252 export, and anything LTspice 26 wrote, stay an observation."""
         from ltspice_mcp.tools.verify import VerifyCircuitInput, handle_verify_circuit
 
         deck = work_dir / f"{sheet}.net"
@@ -1673,14 +1752,25 @@ class TestExportEncoding:
         findings = [
             f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"
         ]
-        assert [f["severity"] for f in findings] == (
-            ["observation"] if sheet == "micro_cp1252" else []
-        )
+        if rec.generation(build) != "xvii":
+            # LTspice 26 re-encodes what it read as cp1252: one micro sign
+            # stays one, and a UTF-8 one becomes the two mis-decoded characters.
+            assert [f["severity"] for f in findings] == (
+                ["observation"] if sheet == "micro_cp1252" else []
+            )
+        elif sheet == "micro_utf8":
+            (finding,) = findings
+            assert finding["severity"] == "warning"
+            assert finding["evidence"]["reader"] == UNNAMED_EXPORT_WRITER
+        else:
+            assert [f["severity"] for f in findings] == ["observation"]
 
     def test_an_export_spells_a_values_u_as_a_micro_sign(self, build: str):
-        """LTspice writes a part's value 100u as 100µ in the netlist it exports,
-        whatever the sheet spells, and reads it back as micro, so
-        verify_circuit's export check reports nothing of it."""
+        """Both builds write a part's value 100u as 100µ in the netlist they
+        export, whatever the sheet spells, so verify_circuit's export check
+        reports those micro signs only to a reader that misreads them: an
+        LTspice XVII reading LTspice 26's UTF-8 export, and not XVII's own
+        cp1252 one."""
         from ltspice_mcp.tools.verify import _exported_value_suffix_findings
 
         sheet = (INPUTS / "benchmark/nmos_mirror_drawn.asc").read_text(encoding="utf-8")
@@ -1688,7 +1778,16 @@ class TestExportEncoding:
         sites = value_suffix_sites(rec.export_cards(build, "benchmark/nmos_mirror_drawn"))
         assert [(site.token, site.micro) for site in sites] == [(f"100{MICRO}", True)]
         net = rec.recorded(build, "benchmark/nmos_mirror_drawn.net")
-        assert _exported_value_suffix_findings(net) == []
+        assert _exported_value_suffix_findings(net, cp1252_reader=None) == []
+
+        xvii = "C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe"
+        misread = _exported_value_suffix_findings(net, cp1252_reader=xvii)
+        if rec.generation(build) == "xvii":
+            assert misread == []
+        else:
+            assert [(f["severity"], f["evidence"]["reader"]) for f in misread] == [
+                ("warning", xvii)
+            ]
 
     def test_a_comment_keeps_its_line_breaks_as_text_and_a_directive_splits(self, build: str):
         """A sheet holds a line break in a TEXT as the two characters ``\\n``.
@@ -1708,7 +1807,7 @@ class TestExportEncoding:
         self, build: str, state_no_sim, work_dir: Path
     ):
         """A micro sign stored as the one cp1252 byte is exported as a micro
-        sign by LTspice; stored as UTF-8 it is not. So an edit
+        sign by both builds; stored as UTF-8 it is not, by either. So an edit
         that puts the first non-ASCII character into a sheet writes cp1252."""
         import hashlib
         import shutil
@@ -1717,7 +1816,7 @@ class TestExportEncoding:
 
         assert self.value(build, "micro_cp1252") == f"1{MICRO}"
         assert b"1\xc2\xb5" in (INPUTS / "export/micro_utf8.asc").read_bytes()
-        assert self.value(build, "micro_utf8") != f"1{MICRO}"
+        assert self.value(build, "micro_utf8") != f"1{MICRO}" or rec.generation(build) == "xvii"
 
         sheet = work_dir / "directives.asc"
         shutil.copyfile(INPUTS / "export/directives.asc", sheet)
@@ -1763,8 +1862,8 @@ class TestExportedNames:
     def test_every_spelling_of_a_name_is_one_reference_to_the_comparison(
         self, build: str, sheet: str
     ):
-        """LTspice 26 writes ``X§U1`` and ``R§Load``. The netlist comparison
-        reads each as one name."""
+        """LTspice 26 writes ``X§U1`` where XVII writes ``XU1``; both builds
+        write ``R§Load``. The netlist comparison reads each as one name."""
         cards = rec.export_instances(build, f"export/{sheet}")
         resistors = ["r1", "r3", "rload"] if sheet == "instance_names" else []
         assert sorted(cards) == [*resistors, "xu1", "xx2", "xx3"]
@@ -1776,7 +1875,8 @@ class TestExportedNames:
         """A resistor named ``Load`` becomes ``R§Load`` and one named ``r3``
         stays ``r3``. A subcircuit symbol gets an ``X`` in front whatever it is
         called, ``X2`` included, on a library-style symbol and on a block
-        symbol alike. LTspice 26 puts the marker after that ``X``."""
+        symbol alike. LTspice 26 puts the marker after that ``X``; XVII does
+        not."""
         references = [
             card.name
             for card in rec.export_cards(build, f"export/{sheet}")
@@ -1785,10 +1885,13 @@ class TestExportedNames:
         if sheet == "instance_names":
             assert references[:3] == ["R1", "R§Load", "r3"]
             references = references[3:]
-        assert references == ["X§U1", "X§X2", "X§x3"]
+        if rec.generation(build) == "xvii":
+            assert references == ["XU1", "XX2", "Xx3"]
+        else:
+            assert references == ["X§U1", "X§X2", "X§x3"]
 
     def test_a_run_reads_a_current_by_the_name_on_the_sheet(self, build: str, tmp_path: Path):
-        """The card is ``R§Load`` on LTspice 26, but the run's raw names its
+        """The card is ``R§Load`` on both builds, but the run's raw names its
         current ``I(Load)``, as the sheet names the part. ``Load`` is 2k, so its
         current is half of R1's and the two cannot be mistaken."""
         references = [
@@ -1812,10 +1915,11 @@ class TestExportedNames:
         export = rec.export_text(build, "export/instance_names")
         result = compare_graphs(self.WRITTEN, export, reader=LTSPICE_READER)
         assert (result.added, result.removed) == ([], [])
-        # References are compared without the marker, as LTspice 26 names them.
+        # Each is reported as its deck writes it, LTspice 26's marker included.
+        marker = "X" if rec.generation(build) == "xvii" else "X§"
         assert [(r.reference_ref, r.candidate_ref) for r in result.renamed] == [
-            ("X2", "XX2"),
-            ("x3", "Xx3"),
+            ("X2", f"{marker}X2"),
+            ("x3", f"{marker}x3"),
         ]
         assert result.equivalent
 
@@ -1830,7 +1934,7 @@ class TestExportedNames:
         assert (failure, warnings) == (None, [])
         assert comparison is not None
         assert (comparison["components_added"], comparison["components_removed"]) == ([], [])
-        marker = "X§"
+        marker = "X" if rec.generation(build) == "xvii" else "X§"
         assert comparison["components_renamed"] == [
             {"before": "X2", "after": f"{marker}X2"},
             {"before": "x3", "after": f"{marker}x3"},
@@ -1848,9 +1952,6 @@ class TestExportedNames:
         assert rec.entry(build, "export/block_symbol")["exit_code"] == 0
         sheet = rec.stage_sheet(build, "export/block_symbol", tmp_path)
         # spicelib's own editor still refuses it: drop the workaround once it opens.
-        # It searches the working folder and everything under it for the
-        # block's sheet, so the search runs in the test's own folder.
-        monkeypatch.chdir(tmp_path)
         with pytest.raises(FileNotFoundError, match=r"probe4\.asc not found"):
             AscEditor(str(sheet))
         searched: list[Path] = []
@@ -1904,7 +2005,7 @@ class TestExportedNames:
             for card in rec.export_cards(build, "export/instance_prefix")
             if card.kind == "instance"
         ]
-        x = "X§"
+        x = "X" if rec.generation(build) == "xvii" else "X§"
         assert references == [
             "R1",
             f"{x}R2",
@@ -2034,8 +2135,8 @@ def test_sheet_directives_reach_the_netlist_as_the_cards_staging_reads(build: st
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_block_symbol_is_a_hierarchy_only_without_a_prefix(build: str):
-    """LTspice exports the block whose symbol carries no attribute from the
-    sheet of its name beside it, as a .subckt, and runs it. The same block with
+    """Both builds export the block whose symbol carries no attribute from the
+    sheet of its name beside it, as a .subckt, and run it. The same block with
     SYMATTR Prefix X is a call to the subcircuit its Value names, here none:
     no .subckt is exported and the run stops on the undefined call."""
     plain = rec.export_text(build, "export/hier_plain_top")
@@ -2077,7 +2178,7 @@ def test_the_editor_opens_a_blocks_sheet_where_ltspice_reads_it(
 ):
     """The block whose symbol gives no Prefix is read from its own sheet, and
     the one whose symbol gives Prefix X is not, though its sheet is beside it,
-    as LTspice exports them."""
+    as both builds export them."""
     editor = _editor(rec.stage_sheet("ltspice26", case_id, tmp_path))
     block = editor.get_subcircuit("X1")
     assert (None if block is None else sorted(block.get_components())) == inside
@@ -2099,8 +2200,8 @@ async def test_a_blocks_sheet_is_found_alike_whatever_the_working_directory(
     work_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """The block is read from its own sheet beside its symbol, as LTspice
-    exports it, and with none there it is left unresolved (Bug 22), whatever
+    """The block is read from its own sheet beside its symbol, as both builds
+    export it, and with none there it is left unresolved (Bug 22), whatever
     folder the server runs in. spicelib's own search walked the server's
     working directory for a missing sheet, so there a sheet of the block's
     name was read as the block's, and one that could not be opened refused
@@ -2136,8 +2237,8 @@ async def test_a_blocks_sheet_is_found_alike_whatever_the_working_directory(
 # Where a block's own sheet is found when it is not beside its symbol
 # ---------------------------------------------------------------------------
 
-#: The sheet LTspice took as blk's in each case, by its place beside the
-#: sheet exported, or None where the export failed for want of one.
+#: The sheet each build took as blk's in each case, by its place beside the
+#: sheet exported, or None where both builds' exports failed for want of one.
 #: The symbol search path is the case's lib folder. In the nested cases blk is
 #: placed by outer's own sheet, which is in lib.
 BLOCK_SHEETS = {
@@ -2153,7 +2254,7 @@ BLOCK_SHEETS = {
 }
 #: R1's value in each copy of the block's sheet, which says which one a build read.
 BLOCK_SHEET_R1 = {"blk.asc": "3k", "lib/blk.asc": "1k", "lib/sub/blk.asc": "2k"}
-#: A symbol in a folder under the symbol search path: LTspice does not find it,
+#: A symbol in a folder under the symbol search path: neither build finds it,
 #: and the server, which also reads a configured folder as a copy of a build's
 #: library, searched through every folder of one, does.
 FOUND_UNDER_A_CONFIGURED_FOLDER_BY_THE_SERVER_ONLY = "blocks/symbol_under_search_path"
@@ -2177,7 +2278,8 @@ def _blk(editor: AscEditor, case_id: str) -> AscEditor | None:
 def test_each_build_takes_the_block_sheet_the_table_says(build: str, case_id: str):
     """Beside the block's symbol, else beside the sheet exported; a sheet
     anywhere else in the search path, under it, or beside a block's sheet
-    that places the block, is not found. LTspice 26 then writes no netlist."""
+    that places the block, is not found. LTspice 26 then writes no netlist,
+    and XVII one that says so."""
     taken = BLOCK_SHEETS[case_id]
     entry = rec.entry(build, case_id)
     if taken is None:
@@ -2192,10 +2294,10 @@ def test_each_build_takes_the_block_sheet_the_table_says(build: str, case_id: st
 @pytest.mark.parametrize("case_id", sorted(BLOCK_SHEETS))
 def test_the_server_reads_the_block_sheet_ltspice_takes(case_id: str, tmp_path: Path):
     """The session's library with the case's lib folder configured, as the
-    recording had it in its symbol search path, finds the sheet LTspice
-    took, and the editor reads blk from it; where it found none, blk is
+    builds had it in their symbol search path, finds the sheet both builds
+    took, and the editor reads blk from it; where neither found one, blk is
     left unresolved. A block's sheet in lib finds the resistor and blk's
-    symbol beside the sheet exported, as LTspice found blk's."""
+    symbol beside the sheet exported, as both builds found blk's."""
     sheet = rec.stage_sheet(rec.BUILDS[0], case_id, tmp_path)
     resolver = SymbolLibrary([sheet.parent / "lib"]).for_sheet(sheet)
     taken = BLOCK_SHEETS[case_id]
@@ -2220,15 +2322,18 @@ def test_the_server_reads_the_block_sheet_ltspice_takes(case_id: str, tmp_path: 
 def test_a_symbol_under_a_configured_folder_is_found_by_the_server_only(
     build: str, tmp_path: Path
 ):
-    """LTspice does not find a symbol in a folder under its symbol search
-    path: LTspice 26 exports nothing. The
+    """Neither build finds a symbol in a folder under its symbol search path:
+    LTspice 26 exports nothing and XVII stops on a box naming the symbol. The
     server reads a configured folder as it reads a build's own library, where
-    LTspice finds a bare name in any folder (``symbol-in-library-folder``),
+    both builds find a bare name in any folder (``symbol-in-library-folder``),
     because a configured folder may hold a copy of one."""
     case_id = FOUND_UNDER_A_CONFIGURED_FOLDER_BY_THE_SERVER_ONLY
     entry = rec.entry(build, case_id)
     assert not entry["outputs"]
-    assert entry["exit_code"] != 0
+    if rec.generation(build) == "xvii":
+        assert "Couldn't find symbol(s):\n   blk" in entry["dialog"]
+    else:
+        assert entry["exit_code"] != 0
     sheet = rec.stage_sheet(build, case_id, tmp_path)
     resolver = SymbolLibrary([sheet.parent / "lib"]).for_sheet(sheet)
     assert resolver.resolve("blk") == sheet.parent / "lib" / "sub" / "blk.asy"
@@ -2269,7 +2374,7 @@ def test_staging_copies_a_sheet_named_for_any_part_where_the_editor_reads_one_on
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_text_is_exported_as_the_server_reads_and_writes_it(build: str):
-    """LTspice exports a directive in the lines ``decode_text_lines``
+    """Both builds export a directive in the lines ``decode_text_lines``
     reads from its record, ``\\\\`` one backslash and ``\\n`` a line break even
     inside ``C:\\new``, and a comment on one line, escaped again as the server
     writes a record: its line breaks as ``\\n`` and its backslashes doubled."""
@@ -2289,7 +2394,7 @@ async def test_an_edit_writes_a_text_that_reads_as_it_was_given(
     state_no_sim: SessionState, work_dir: Path
 ):
     """A Windows path in a directive and in a comment, written by
-    ``edit_schematic``, holds its backslashes doubled, so LTspice reads it
+    ``edit_schematic``, holds its backslashes doubled, so both builds read it
     as one line with the path whole. Named as it reads, it is replaced, and
     its reply's ``was`` and ``now`` are the texts as they read."""
     sheet = rec.stage_sheet(rec.BUILDS[0], "export/text_backslash", work_dir / "sheet")
@@ -2326,7 +2431,7 @@ async def test_an_edit_writes_a_text_that_reads_as_it_was_given(
 async def test_an_edit_refuses_a_step_with_nothing_to_step(
     state_no_sim: SessionState, work_dir: Path
 ):
-    """LTspice stops on ``.step param r`` with no values
+    """Both builds stop on ``.step param r`` with no values
     (``deck/step_param_bare``), so the editor does not write one, as it does
     not write any directive the checks before a run refuse."""
     sheet = rec.stage_sheet(rec.BUILDS[0], "export/text_backslash", work_dir / "sheet")
@@ -2348,7 +2453,7 @@ async def test_an_edit_refuses_a_step_with_nothing_to_step(
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_value_is_exported_with_its_words_one_space_apart(build: str, tmp_path: Path):
-    """LTspice writes a Value's words onto the card one space apart: two
+    """Both builds write a Value's words onto the card one space apart: two
     spaces become one, and a space before the value goes. The server reads
     the value's words as they are, and the stand-in exporter the suite uses
     writes the same card tail as LTspice did."""
@@ -2380,7 +2485,7 @@ async def test_an_edit_of_a_sources_value_keeps_its_own_parameters_on_a_sheet(
     state_no_sim: SessionState, work_dir: Path
 ):
     """A source's Value is exported word for word, so V2's ``1 Rser=1`` is
-    its value and its series resistance, which LTspice reads after any form
+    its value and its series resistance, which both builds read after any form
     of value (``deck/source_parameters``). An edit of the value keeps Rser
     where it is, one that gives Rser sets it there, and a PWL's scale keyword
     stays in the value it belongs to."""
@@ -2451,9 +2556,9 @@ SHORT_WINDOWS = {
 
 
 class TestShortWindowLines:
-    """LTspice exports each sheet: a WINDOW line short of its justification
+    """Both builds export each sheet: a WINDOW line short of its justification
     or size is read past, on a sheet and in a symbol (``draw/window_short``
-    shows where LTspice then draws the text)."""
+    shows where each build then draws the text)."""
 
     def test_every_case_is_listed(self):
         assert sorted(SHORT_WINDOWS) == sorted(rec.cases_of("window-short", kind="netlist"))
@@ -2524,7 +2629,7 @@ ELEMENT_PARTS = [
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_each_element_is_exported_with_a_node_for_each_pin_and_read_so(build: str):
-    """LTspice writes each part's pins as its nodes and then its Value: a
+    """Both builds write each part's pins as its nodes and then its Value: a
     T line's parameters and a W switch's controlling source and model. The
     server reads every node back, and each part's pins onto them."""
     cards = {
@@ -2551,11 +2656,11 @@ def test_each_element_is_exported_with_a_node_for_each_pin_and_read_so(build: st
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_text_line_spaced_irregularly_is_read(build: str):
-    """``TEXT  32 176<tab>Left  2 !.tran 1m``: LTspice exports the
+    """``TEXT  32 176<tab>Left  2 !.tran 1m``: both builds export the
     ``.tran``, and the server's sheet reader reads the line's directive as
     they do. The schematic editor refuses the sheet, since spicelib's editor
     skips the line and a save would delete it (docs/spicelib_bugs.md, Bug 36),
-    so a sheet LTspice runs cannot be edited here."""
+    so a sheet both builds run cannot be edited here."""
     assert exported_bodies(build, "export/text_irregular_spacing")[1:3] == [
         ".tran 1m",
         ".param p=1",
@@ -2586,7 +2691,7 @@ def test_a_value_with_an_inner_space_and_a_spiceline_are_exported_as_written(
         assert faked.split(f"{reference} ", 1)[1].split("\n")[0].endswith(tail), reference
 
 
-#: A block's own sheet holds a .param, a .model and a .options. LTspice puts
+#: A block's own sheet holds a .param, a .model and a .options. Both builds put
 #: the .param and the .model inside the block's .subckt and leave the .options
 #: out of the export altogether.
 OPTIONS_ON_A_BLOCK_SHEET_DROPPED_BY_LTSPICE = ".options gmin=1e-13"
@@ -2612,10 +2717,9 @@ def test_a_block_sheets_directives_go_inside_its_subcircuit(build: str):
     assert set(scoped.values()) == {("hier_directives",)}, scoped
 
 
-#: An A-device's pins that touch nothing: LTspice exports each as node 0,
-#: with the pin on the ground flag. The server's nets leave each on a net of
-#: its own.
-OPEN_A_DEVICE_PINS_GROUNDED_BY_LTSPICE_ONLY = frozenset({"a1.3", "a1.4", "a1.5", "a1.6", "a1.8"})
+#: The A-device pins LTspice writes as node 0: pins 3, 4, 6, 8 have nothing
+#: on them; pin 5 is on a ground flag.
+A_DEVICE_PINS_LTSPICE_WRITES_AS_NODE_0 = frozenset({"a1.3", "a1.4", "a1.5", "a1.6", "a1.8"})
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -2623,9 +2727,172 @@ def test_an_a_device_pin_on_nothing_is_exported_as_ground(build: str, tmp_path: 
     case_id = "export/adevice_open_pin"
     assert exported_bodies(build, case_id)[0] == "A1 a b 0 0 0 0 y 0 AND"
     exported = exported_groups(build, case_id)
-    assert OPEN_A_DEVICE_PINS_GROUNDED_BY_LTSPICE_ONLY in exported
-    modelled = modelled_groups(rec.stage_sheet(build, case_id, tmp_path))
-    assert OPEN_A_DEVICE_PINS_GROUNDED_BY_LTSPICE_ONLY not in modelled
-    assert {pin for group in modelled if len(group) == 1 for pin in group} >= (
-        OPEN_A_DEVICE_PINS_GROUNDED_BY_LTSPICE_ONLY
-    )
+    assert A_DEVICE_PINS_LTSPICE_WRITES_AS_NODE_0 in exported
+    assert modelled_groups(rec.stage_sheet(build, case_id, tmp_path)) == exported
+
+
+#: The recorded sheets with an A-device pin that nothing is on whose symbols
+#: are all beside the sheet. ``tests/test_a_device_open_pins.py`` covers the
+#: rest: the stock AND gate
+#: (``test_the_stock_and_gate_groups_as_ltspice_exported_it``), the other
+#: letters (``test_every_other_letter_groups_its_open_pins_as_ltspice_exported_them``
+#: below, over the parts whose symbols were recorded) and the
+#: block, whose pins are compared with its subcircuit body
+#: (``test_the_open_pins_of_an_a_device_inside_a_block_are_the_subcircuits``).
+A_DEVICE_OPEN = [
+    case_id
+    for case_id in rec.cases_of("a-device-open-pin") + rec.cases_of("a-device-open-pin-forms")
+    if case_id
+    not in {
+        "export/adevice_open_pin_stock_and",
+        "export/adevice_block_top",
+        "export/open_pin_letters",
+        "export/open_pin_controlled",
+    }
+]
+
+
+@pytest.mark.parametrize(("build", "case_id"), list(rec.per_build(A_DEVICE_OPEN)))
+def test_a_pin_with_nothing_on_it_is_on_the_node_ltspice_writes_for_it(
+    build: str, case_id: str, tmp_path: Path
+):
+    """The partition and the signature both put each open pin on the node the
+    export writes for it: node 0 for an A-device, a node of its own for any
+    other part."""
+    sheet = rec.stage_sheet(build, case_id, tmp_path)
+    exported = exported_groups(build, case_id)
+    assert netlisted_groups(sheet) == exported
+    assert modelled_groups(sheet) == exported
+
+
+@pytest.mark.parametrize("case_id", ["export/open_pin_letters", "export/open_pin_controlled"])
+@pytest.mark.parametrize("build", rec.BUILDS)
+def test_every_other_letter_groups_its_open_pins_as_ltspice_exported_them(
+    build: str, case_id: str, tmp_path: Path
+):
+    """Each open pin of a D, Q, M, J, V, I, L, B, S, E, F, G or H is a node of
+    its own in the export and in the signature. Q1's card and M1's each have a
+    fourth node that their symbols draw no pin for, Q1's substrate on node 0
+    and M1's body on a node of its own, so the comparison reads the three pins
+    each draws and those two nodes alone are left out.
+
+    The recordings hold no pins for the stock ``sw``, ``f`` and ``h``, so the
+    staged copy leaves those parts out and the comparison reads the rest."""
+    sheet = rec.stage_sheet(build, case_id, tmp_path)
+    blocks = re.split(r"(?m)^(?=SYMBOL )", sheet.read_text(encoding="utf-8"))
+    kept = [
+        block
+        for block in blocks
+        if not block.startswith("SYMBOL ") or (tmp_path / f"{block.split()[1]}.asy").exists()
+    ]
+    sheet.write_text("".join(kept), encoding="utf-8", newline="\n")
+    unresolved = {"s1"} if case_id.endswith("letters") else {"f1", "h1"}
+    assert len(blocks) - len(kept) == len(unresolved)
+    drawn = netlisted_groups(sheet)
+    exported = {
+        group
+        for group in exported_groups(build, case_id)
+        if not {pin.split(".")[0] for pin in group} & unresolved
+    }
+    pins = set().union(*drawn)
+    resolved = set(rec.export_instances(build, case_id)) - unresolved
+    assert {pin.split(".")[0] for pin in pins} == resolved
+    assert drawn == {group & pins for group in exported} - {frozenset()}
+    left_out = {pin for group in exported for pin in group} - pins
+    assert left_out == ({"q1.4", "m1.4"} if case_id.endswith("letters") else set())
+    assert modelled_groups(sheet) == drawn
+
+
+@pytest.mark.parametrize(
+    ("case_id", "open_pins"),
+    [
+        ("export/adevice_open_pin", {"A1": ("3", "4", "6", "8")}),
+        ("export/adevice_open_pin_three", {"A1": ("2", "3")}),
+        ("export/adevice_open_pin_loose_wire", {"A1": ("2", "4", "5", "6", "8")}),
+        ("export/adevice_two_open", {"A1": ("3", "4", "5", "6", "8"), "A2": ("3", "4", "5", "6", "8")}),
+        ("export/adevice_prefix_by_attribute", {"A1": ("A", "B"), "A2": ("a", "b", "c", "d")}),
+        ("export/adevice_prefix_lower_case", {"a1": ("a", "b", "c", "d")}),
+        (
+            "export/adevice_stacked_pins",
+            {"A1": tuple("12345678"), "A2": tuple("12345678")},
+        ),
+    ],
+)
+@pytest.mark.parametrize("build", rec.BUILDS)
+def test_both_tools_name_the_a_device_pins_ltspice_writes_as_node_0(
+    build: str, case_id: str, open_pins: dict[str, tuple[str, ...]], tmp_path: Path
+):
+    """Each A-device with open pins gets one finding that names them in
+    SpiceOrder, and none of them is called floating: the export writes each
+    as node 0, the node of a pin on ground."""
+    exported = rec.export_instances(build, case_id)
+    for reference, names in open_pins.items():
+        card = exported_card(build, case_id, reference)
+        assert card.nodes.count("0") >= len(names), (reference, card.nodes)
+    assert set(exported) == {canon_ref(reference) for reference in open_pins}
+
+    sheet = rec.stage_sheet(build, case_id, tmp_path)
+    from_the_editor = sheet_findings(_editor(sheet))
+    scene = build_scene(sheet, SymbolResolver(local_dir=sheet.parent))
+    from_the_checker = findings(sheet_view(scene), ["floating_pin", "a_device_open_pins"])
+    for found in (from_the_editor, from_the_checker):
+        assert [one for one in found if one.rule == "floating_pin"] == []
+        assert {
+            one.refs[0]: one.facts["pins"] for one in found if one.rule == "a_device_open_pins"
+        } == open_pins
+        assert {
+            one.facts["node"] for one in found if one.rule == "a_device_open_pins"
+        } == {"0"}
+
+
+@pytest.mark.parametrize("build", rec.BUILDS)
+def test_a_label_on_nothing_is_left_out_of_the_netlist_and_the_finding_says_so(
+    build: str, tmp_path: Path
+):
+    """``export/label_on_nothing``: a label named loose on no wire and no pin.
+    Both builds export the sheet as they export it without the label
+    (``export/label_on_nothing_absent``), with no node loose; both readers of
+    the sheet's findings say so."""
+    case_id = "export/label_on_nothing"
+    with_label = [card.body for card in rec.export_cards(build, case_id)]
+    without = [card.body for card in rec.export_cards(build, f"{case_id}_absent")]
+    assert with_label == without
+    assert not any("loose" in body.lower() for body in with_label)
+
+    sheet = rec.stage_sheet(build, case_id, tmp_path)
+    scene = build_scene(sheet, SymbolResolver(local_dir=sheet.parent))
+    said = {
+        "edit": [f.detail for f in sheet_findings(_editor(sheet)) if f.rule == "dangling_label"],
+        "verify": [f.detail for f in findings(sheet_view(scene), ["dangling_label"])],
+    }
+    for sentences in said.values():
+        (sentence,) = sentences
+        assert "'loose'" in sentence
+        assert sentence.endswith("which LTspice leaves out of the netlist")
+
+
+@pytest.mark.parametrize("build", rec.BUILDS)
+@pytest.mark.parametrize("case_id", ["export/load_name_op", "export/instance_prefix"])
+async def test_a_prefix_lists_the_parts_whose_exported_card_has_that_letter(
+    build: str, case_id: str, state_no_sim: SessionState, work_dir: Path
+):
+    """``inspect``'s ``prefix`` on a sheet lists the same parts per element
+    letter as the export LTspice wrote of it: ``Load`` on a resistor is an R
+    (``R§Load``), a resistor with its own Prefix X is an X (``X§R2``) and a
+    block with its own Prefix R is an R (``R§U1``)."""
+    sheet = rec.stage_sheet(build, case_id, work_dir)
+    exported = list(rec.export_instances(build, case_id))
+    for letter in sorted({name[0] for name in exported}):
+        data = await inspect_one(
+            state_no_sim, {"kind": "components", "path": str(sheet), "prefix": letter}
+        )
+        listed = [row["reference"].casefold() for row in data.get("components", [])]
+        assert "letter_unknown" not in data
+        cards = sorted(
+            name
+            for reference in listed
+            for name in exported
+            if name[0] == letter and name in (reference, letter + reference)
+        )
+        assert cards == sorted(name for name in exported if name[0] == letter), letter
+        assert len(listed) == len(cards), letter

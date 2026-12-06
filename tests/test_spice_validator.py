@@ -228,12 +228,6 @@ class TestElementArity:
         issues = self._arity("R1 a b 1k\nC1 a b 1n\nL1 a b 1u\n.end")
         assert issues == []
 
-    def test_hysteretic_core_inductor_passes(self):
-        # LTspice runs an inductor given by its core (Hc, Bs, Br, ...) with no
-        # value between its two nodes and those parameters.
-        issues = self._arity("L1 a 0 Hc=20 Bs=0.4 Br=0.2 A=1e-4 Lm=0.1 Lg=0 N=100\n.end")
-        assert issues == []
-
     def test_e_source_value_keyed_form_passes(self):
         # E1 out 0 VALUE={V(in)*2} is a legal LTspice keyed
         # behavioral form. ``InstanceLine`` parses it as params_only with

@@ -430,7 +430,7 @@ class TestErrors:
         assert str(refused.value).startswith(
             "This plot has no sampled axis to chart: its op results are one table of values."
         )
-        assert "inspect(kind='results', view='table')" in str(refused.value)
+        assert "inspect(queries=[{\"kind\": \"results\", \"job_id\": <job_id>, \"view\": \"table\"}])" in str(refused.value)
         assert "in_ltspice=true" in str(refused.value)
         assert refused.value.show_hint is False
 
@@ -518,7 +518,7 @@ class TestRender:
             (
                 "Title: * three pole\nDate: x\nPlotname: AC Analysis\nFlags: complex forward log\n"
                 f"No. Variables: 2\nNo. Points: {len(freqs)}\nOffset: 0.0\n"
-                "Command: LTspice 26.1.1 for Windows\nVariables:\n"
+                "Command: Linear Technology Corporation LTspice XVII\nVariables:\n"
                 "\t0\tfrequency\tfrequency\n\t1\tV(out)\tvoltage\nValues:\n" + rows
             ).encode("ascii")
         )

@@ -51,6 +51,27 @@ def test_compare_reads_a_signal_as_trace_does(
     assert row["value"] == row["other"] == wave[0]
 
 
+def test_compare_measures_a_node_pair_across_the_two_builds(
+    state_no_sim: SessionState, work_dir: Path
+):
+    """XVII stores fewer points of the transient than LTspice 26; the pair's
+    difference at each of 26's points is the pair read from each run."""
+    api = SyncApi(state_no_sim)
+    current, xvii = (
+        api.load_raw(rec.stage_run(build, "raw/tran", work_dir / build))
+        for build in ("ltspice26", "ltspice17")
+    )
+
+    row = current.compare(xvii, signals=["V(in,out)"])["signals"]["V(in,out)"]
+
+    axis = current.axis()
+    (at,) = np.flatnonzero(axis == row["at"])
+    assert row["value"] == pytest.approx(current.trace("V(in,out)")[at])
+    theirs = np.interp(axis[at], xvii.axis(), xvii.trace("V(in,out)"))
+    assert row["other"] == pytest.approx(theirs)
+    assert row["max_abs"] == pytest.approx(abs(row["value"] - row["other"]))
+
+
 def test_a_name_neither_result_has_is_refused_with_why(state_no_sim: SessionState, work_dir: Path):
     api = SyncApi(state_no_sim)
     raw = api.load_raw(rec.stage_run(rec.BUILDS[0], "raw/tran", work_dir))

@@ -1,7 +1,7 @@
 """The server's reading of a run's output, held against what LTspice wrote.
 
 Every expectation here comes from ``tests/fixtures/ltspice_recorded``: the raw
-and log files LTspice 26 left for each deck. They
+and log files LTspice 26 and LTspice XVII each left for the same decks. They
 go through the decoder the server runs on a live result, so a header field, a
 flag, a table or a message one build writes and the server cannot read fails
 here, on a machine with no LTspice.
@@ -10,8 +10,10 @@ here, on a machine with no LTspice.
 from __future__ import annotations
 
 import cmath
+import json
 import math
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -37,10 +39,12 @@ from ltspice_mcp.lib.encoding import (
 from ltspice_mcp.lib.experiment_types import PARTIAL_RAW_KEY
 from ltspice_mcp.lib.hierarchy import SemanticProfile, load_hierarchy
 from ltspice_mcp.lib.lint_rules import lint_deck
+from ltspice_mcp.lib.log_decode import decode_logs
 from ltspice_mcp.lib.log_parser import (
     answered_measurements,
     classify_failure_code,
     count_op_iterations,
+    extract_error_context,
     extract_log_diagnostics,
     measurement_cards,
     parse_measurements,
@@ -82,13 +86,35 @@ from ltspice_mcp.tools.experiments import AttachedAnalysis, attached_analysis_ca
 from tests import _ltspice_recorded as rec
 from tests._asc_ops import inspect_one
 from tests._ltspice_recorded import declared_points, header_fields
+from tests._recorded_grids import grid
 from tests.conftest import SyncApi, make_experiment_job
 from tests.ltspice_recorder import INPUTS, raw_header_text, split_raw
 from tests.test_decoded_raw import assert_every_plot_classified
+from tests.test_log_decode import LIMITS as DECODE_LIMITS
+from tests.test_log_decode import capture as capture_log
+
+
+def _header_reader_refuses(build: str, case_id: str) -> bool:
+    """Whether the results-layout grid declares the run's own raw unread on
+    ``build``: the build refused the cell, or the header reader refuses its
+    file. The cell gives the reason, and its test pins each route."""
+    for cell in grid("results-layout").cells_of(case_id):
+        if cell.item != "raw":
+            continue
+        if build in cell.refused:
+            return True
+        if any(
+            entry["build"] == build and entry["route"] == "header dialect"
+            for entry in cell.extra.get("differs", ())
+        ):
+            return True
+    return False
 
 
 def complete_raws(build: str) -> list[str]:
-    """Every recorded run that ended by itself and left a raw with samples in it."""
+    """Every recorded run that ended by itself and left a raw with samples in
+    it, less those the results-layout grid declares unread. A raw that declares
+    no variable holds no sample (``test_a_result_with_no_signal``)."""
     cases = rec.manifest(build)["cases"]
     return sorted(
         case_id
@@ -97,6 +123,8 @@ def complete_raws(build: str) -> list[str]:
         and entry["outputs"][f"{case_id}.raw"]["bytes"] > 0
         and not entry["stopped"]
         and declared_points(build, case_id) > 0
+        and declared_names(build, case_id)
+        and not _header_reader_refuses(build, case_id)
     )
 
 
@@ -155,7 +183,8 @@ class TestRawLayouts:
     def test_a_transient_axis_is_time_in_seconds_and_never_negative(
         self, build: str, tmp_path: Path
     ):
-        """The decoded axis is plain time."""
+        """LTspice marks some stored time points by their sign; XVII's raw for
+        this deck holds two such. The decoded axis is plain time."""
         parsed = rec.decode(build, "raw/tran", tmp_path)
         time = np.asarray(parsed.raw.get_axis(0))
         assert time[0] == 0.0
@@ -167,11 +196,11 @@ class TestRawLayouts:
         measured = parsed.logs.value("measurements")["measurements"]["vfinal"]["values"][0]
         assert float(np.interp(0.9e-3, time, out)) == pytest.approx(measured, abs=2e-5)
 
-    def test_no_time_point_is_stored_negative(self, build: str):
+    def test_xvii_stores_some_time_points_negative(self, build: str):
         _, payload = split_raw(rec.recorded(build, "raw/tran.raw").read_bytes())
         record = np.dtype([("t", "<f8"), ("v", "<f4", 5)])
         stored = np.frombuffer(payload, dtype=record)["t"]
-        assert not (stored < 0).any()
+        assert bool((stored < 0).any()) == (rec.generation(build) == "xvii")
 
     def test_a_windowed_transient_is_offset_to_its_real_start(self, build: str, tmp_path: Path):
         """``.tran 0 2m 1m`` stores time from zero and the start in ``Offset``."""
@@ -215,7 +244,7 @@ class TestRawLayouts:
     def test_an_ac_raw_marked_double_reads_as_the_same_run_without_it(
         self, build: str, case_id: str, plain: str, steps: int, tmp_path: Path
     ):
-        """Under ``.options numdgt`` above 6 LTspice marks an AC plot
+        """Under ``.options numdgt`` above 6 both builds mark an AC plot
         ``double``, and store it as they store any complex plot, 16 bytes a
         value: the samples are those of the run without the option."""
         assert "double" in header_fields(build, case_id)["Flags"][0].split()
@@ -293,7 +322,7 @@ class TestRawLayouts:
         subcircuit instance, so a deck with two has the field twice."""
         instances = 1 if case_id == "raw/op_one_subckt" else 2
         written = header_fields(build, case_id).get("Backannotation", [])
-        assert len(written) == instances
+        assert len(written) == (0 if rec.generation(build) == "xvii" else instances)
         values = rec.operating_point(build, case_id, tmp_path)
         assert values["v(in)"] == pytest.approx(4.0)
         assert values["v(a)"] == pytest.approx(2.0 if instances == 1 else 1.6)
@@ -310,8 +339,10 @@ class TestRawLayouts:
     def test_the_text_raw_of_the_setting_holds_the_samples_of_the_binary_one(
         self, build: str, tmp_path: Path
     ):
-        """LTspice 26 has a setting that asks for a text raw. Run on the same
-        settings, the text holds the binary's samples."""
+        """LTspice 26 has a setting that asks for a text raw; XVII has only the
+        switch. Run on the same settings, the text holds the binary's samples."""
+        if rec.generation(build) == "xvii":
+            pytest.skip("LTspice XVII writes a text raw only for the -ascii switch")
         text = rec.decode(build, "raw/tran_as_text_setting", tmp_path / "text")
         binary = rec.decode(build, "raw/tran", tmp_path / "binary")
         for name in binary.raw.get_trace_names():
@@ -321,8 +352,8 @@ class TestRawLayouts:
 
     @pytest.mark.parametrize("case_id", ["raw/tran_as_text", "raw/ac_as_text"])
     def test_a_text_raw_is_eight_bit_with_crlf_line_ends(self, build: str, case_id: str):
-        """Every other raw has a UTF-16 header. A text raw is 8-bit text
-        throughout, header included."""
+        """Every other raw has a UTF-16 header. A text raw, from either build,
+        is 8-bit text throughout, header included."""
         path = rec.recorded(build, f"{case_id}.raw")
         data = path.read_bytes()
         assert b"\x00" not in data
@@ -357,9 +388,10 @@ class TestSteppedRuns:
     def test_a_stepped_temperature_is_read_with_or_without_its_unit(
         self, build: str, tmp_path: Path
     ):
-        """LTspice 26 logs ``.step temp=-40°``."""
+        """LTspice 26 logs ``.step temp=-40°``; XVII logs ``.step temp=-40°C``."""
         text = read_spice_text(rec.recorded(build, "raw/step_temp.log"))
-        assert ".step temp=-40°" in text.replace("\r", "").split("\n")
+        suffix = "°C" if rec.generation(build) == "xvii" else "°"
+        assert f".step temp=-40{suffix}" in text.replace("\r", "").split("\n")
         expected = [{"temp": -40.0}, {"temp": 27.0}, {"temp": 125.0}]
         assert parse_step_iterations(text=text) == expected
         parsed = rec.decode(build, "raw/step_temp", tmp_path)
@@ -515,9 +547,10 @@ class TestSteppedRuns:
         self, build: str, case_id: str, state_no_sim: SessionState, work_dir: Path
     ):
         """The log's header names one step's temperature: LTspice 26 prints
-        the first step's before the run. Each step's summary reports its own."""
+        the first step's before the run, XVII the last step's after it. Each
+        step's summary reports its own."""
         header = parse_temperatures(rec.recorded(build, f"{case_id}.log"))[0]
-        assert header == -40.0
+        assert header == (-40.0 if rec.generation(build) == "current" else 125.0)
         raw = rec.stage_run(build, case_id, work_dir)
         reply = SyncApi(state_no_sim).analyze_results(
             sources=[{"path": str(raw), "label": "dut"}],
@@ -538,20 +571,27 @@ class TestSteppedRuns:
         ]
 
 
-#: What LTspice stored of ``raw/compress_*``, an RC charge over 5 ms: the
+#: What each build stored of ``raw/compress_*``, an RC charge over 5 ms: the
 #: points, and for a run reported as coarse, its widest gap (from, to) in s.
 COMPRESSION: dict[tuple[str, str], tuple[int, tuple[float, float] | None]] = {
     ("ltspice26", "raw/compress_1mv"): (1046, None),
     ("ltspice26", "raw/compress_1mv_off"): (1046, None),
     ("ltspice26", "raw/compress_1mv_maxstep"): (122, None),
     ("ltspice26", "raw/compress_1v"): (1046, None),
+    ("ltspice17", "raw/compress_1mv"): (13, (2.7415e-3, 3.5569e-3)),
+    ("ltspice17", "raw/compress_1mv_off"): (1078, None),
+    ("ltspice17", "raw/compress_1mv_maxstep"): (13, (3.8243e-3, 4.6993e-3)),
+    ("ltspice17", "raw/compress_1v"): (24, (3.3177e-3, 3.6400e-3)),
 }
 
 
 @pytest.mark.parametrize(("build", "case_id"), list(COMPRESSION))
-def test_ltspice_stores_a_compressed_transient_in_all_its_points(build: str, case_id: str):
-    """With compression on, at 1 mV and 1 V, LTspice 26 kept every point.
-    Off, it keeps every point and says so in the flags."""
+def test_xvii_stores_a_compressed_transient_in_a_few_points_and_26_in_all(
+    build: str, case_id: str
+):
+    """With compression on, XVII kept a few points of the charge, at 1 mV and
+    1 V and even under a 50 us maximum step; LTspice 26 kept every point. Off,
+    both keep every point and say so in the flags."""
     points, _ = COMPRESSION[build, case_id]
     assert declared_points(build, case_id) == points
     flags = header_fields(build, case_id)["Flags"][0].split()
@@ -572,18 +612,25 @@ def test_a_header_says_whether_a_raw_may_hold_a_compressed_transient(
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
-def test_ltspice_measures_a_compressed_run_as_an_uncompressed_one(build: str):
-    """LTspice 26's own .meas results do not move with compression."""
+def test_xvii_measures_a_compressed_run_apart_from_an_uncompressed_one(build: str):
+    """XVII's own .meas results move with compression, though less than a
+    straight line between the stored points would; 26's do not move."""
     compressed = first_values(build, "raw/compress_1mv")
     uncompressed = first_values(build, "raw/compress_1mv_off")
     # A 1 mV charge with a 1 ms time constant from a 1 us ramp, read at 1 ms.
     assert uncompressed["vat"] == pytest.approx(1e-3 * (1 - math.exp(-0.9995)), rel=1e-5)
-    assert compressed == uncompressed
+    if rec.generation(build) == "xvii":
+        assert compressed["vat"] != pytest.approx(uncompressed["vat"], rel=1e-3)
+        assert compressed["vavg"] != pytest.approx(uncompressed["vavg"], rel=1e-5)
+    else:
+        assert compressed == uncompressed
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_gap_no_wider_than_the_decks_maximum_step_is_not_coarse(build: str, tmp_path: Path):
-    """Under a 50 us maximum step LTspice 26 leaves no gap that is reported."""
+    """XVII's 50 us maximum step still left a gap of most of a millisecond,
+    which is reported; the same gap under a deck that asked for steps up to
+    1 ms is what the deck asked for."""
     deck = deck_tran_max_step(INPUTS / "raw/compress_1mv_maxstep.cir")
     assert deck == pytest.approx(50e-6)
     raw = rec.decode(build, "raw/compress_1mv_maxstep", tmp_path).raw
@@ -629,8 +676,8 @@ async def test_analyze_results_reports_a_transient_compression_left_coarse(
 
 
 #: The same charge under a maximum step of a fifth of the run, 1 ms: the
-#: points LTspice stored, the widest gap between them being that step.
-WIDE_MAX_STEP_POINTS = {"ltspice26": 32}
+#: points each build stored, the widest gap between them being that step.
+WIDE_MAX_STEP_POINTS = {"ltspice26": 32, "ltspice17": 12}
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -638,7 +685,7 @@ async def test_a_job_whose_deck_asked_for_wide_steps_is_not_reported_coarse(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
     """Read through the job that ran it, the run is judged against its own
-    deck: a 1 ms gap is the step the deck allowed."""
+    deck: a 1 ms gap is the step the deck allowed, on both builds."""
     case_id = "raw/compress_1mv_wide_maxstep"
     assert declared_points(build, case_id) == WIDE_MAX_STEP_POINTS[build]
     raw = rec.decode(build, case_id, work_dir / "decoded").raw
@@ -733,9 +780,8 @@ async def test_a_one_frequency_noise_is_read_a_step_at_a_time(
 async def test_a_measurements_only_call_reports_a_transient_compression_left_coarse(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
-    """No recipe here reads the samples; where compression left the run
-    coarse, its .meas results came from the few points kept, so the call
-    still says so."""
+    """No recipe here reads the samples, but XVII computed its .meas results
+    from the few points it kept, so the call still says so."""
     _, gap = COMPRESSION[build, "raw/compress_1mv"]
     raw = rec.stage_run(build, "raw/compress_1mv", work_dir)
     request = AnalyzeResultsInput.model_validate(
@@ -847,8 +893,9 @@ async def test_plot_waveform_says_a_subcircuit_pin_is_its_parents_net(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
     """plot_waveform charts no operating point, so its case is the transient
-    ``raw/subckt_names_tran``: TOP is a pin of ``xa``, and the reply lists
-    the pins."""
+    ``raw/subckt_names_tran``: TOP is a pin of ``xa``, whose current XVII
+    writes as ``Ix(a:TOP)`` and with no ``Backannotation`` line, so only
+    LTspice 26's reply lists the pins."""
     raw = rec.stage_run(build, "raw/subckt_names_tran", work_dir)
     with pytest.raises(ResultError) as refused:
         await analysis.handle_plot_waveform(
@@ -857,8 +904,9 @@ async def test_plot_waveform_says_a_subcircuit_pin_is_its_parents_net(
         )
     text = str(refused.value).lower()
     assert "'top' is a pin of subcircuit instance xa" in text, text
-    assert "ix(xa:top) is the current into the pin" in text, text
-    assert "pins are top, out" in text, text
+    current = "ix(a:top)" if build == "ltspice17" else "ix(xa:top)"
+    assert f"{current} is the current into the pin" in text, text
+    assert ("pins are top, out" in text) == (build != "ltspice17"), text
 
 
 def refusals_of(state: SessionState, raw: Path, asked: str, *, at: str | None = None) -> list[str]:
@@ -888,14 +936,15 @@ def test_every_reader_says_a_deck_instances_pin_is_its_parents_net(
     """``raw/op_one_subckt`` calls ``X1 in a div``, so pin OUT of x1 is net
     ``a``, and the raw holds ``V(a)`` and the current into the pin but no
     ``V(x1:out)``. Every reader says OUT is a pin and names the current, as
-    for a sheet's block above; LTspice 26 writes a ``Backannotation`` line
-    for a deck's instance, so the refusals list the pins."""
+    for a sheet's block above; only LTspice 26 writes a ``Backannotation``
+    line for a deck's instance, so only its refusals list the pins."""
     raw = rec.stage_run(build, "raw/op_one_subckt", work_dir)
+    current = "ix(1:out)" if rec.generation(build) == "xvii" else "ix(x1:out)"
     for text in refusals_of(state_no_sim, raw, "V(x1:out)"):
         lowered = text.lower()
         assert "'out' is a pin of subcircuit instance x1" in lowered, text
-        assert "ix(x1:out) is the current into the pin" in lowered, text
-        assert "pins are top, out" in lowered, text
+        assert f"{current} is the current into the pin" in lowered, text
+        assert ("pins are top, out" in lowered) == (rec.generation(build) != "xvii"), text
 
 
 SCHEMATIC_REFERENCE = (
@@ -903,6 +952,10 @@ SCHEMATIC_REFERENCE = (
     "its netlist line adds in front."
 )
 DECK_INSTANCE_X = "An instance a deck calls with X keeps that X in the names a result gives it."
+XVII_DROPS_X = (
+    "The LTspice build that wrote this result names each subcircuit instance "
+    "without the X that starts its name in the netlist."
+)
 SCHEMATIC_KEEPS_X = (
     "LTspice keeps the X of a schematic part whose reference starts with one, "
     "and of an instance a deck line calls with X."
@@ -914,9 +967,10 @@ def test_every_reader_names_a_schematic_part_by_its_reference(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
     """``export/hier_plain_top_run`` places block X1 on a sheet. Its netlist
-    line calls it ``X§X1``, and the raw names it by its reference,
-    ``Ix(x1:in)``. The netlist's spelling ``Ix(xx1:in)`` names nothing as the
-    result writes it, so it reads the part's trace (``device_names.instance_readings``)."""
+    line calls it ``X§X1`` on LTspice 26 and ``XX1`` on XVII, and each build's
+    raw names it by its reference, ``Ix(x1:in)``. The netlist's spelling
+    ``Ix(xx1:in)`` names nothing as the result writes it, so on either build
+    it reads the part's trace (``device_names.instance_readings``)."""
     raw = rec.stage_run(build, "export/hier_plain_top_run", work_dir)
     api = SyncApi(state_no_sim)
     loaded = api.load_raw(path=raw)
@@ -926,11 +980,19 @@ def test_every_reader_names_a_schematic_part_by_its_reference(
 
 
 #: Names that miss a trace of ``raw/subckt_names_tran_saved`` only by the X of
-#: an instance on their path, and the trace the refusal names, what the
-#: result names otherwise, and why.
-DECK_X_SPELLINGS: dict[str, tuple[str, str, str]] = {
-    "Id(a:Mdrv)": ("Id(xa:Mdrv)", "'a' as 'xa'", DECK_INSTANCE_X),
-    "I(a:xin:Rin)": ("I(xa:xin:Rin)", "'a' as 'xa'", DECK_INSTANCE_X),
+#: an instance on their path, and per build generation the trace the refusal
+#: names, what the result names otherwise, and why. None where the build
+#: reads the name: XVII writes ``Id(a:Mdrv)`` itself, and reads ``xin`` with
+#: its X dropped as the ``in`` it writes (``device_names._select``).
+DECK_X_SPELLINGS: dict[str, dict[str, tuple[str, str, str] | None]] = {
+    "Id(a:Mdrv)": {
+        "current": ("Id(xa:Mdrv)", "'a' as 'xa'", DECK_INSTANCE_X),
+        "xvii": None,
+    },
+    "I(a:xin:Rin)": {
+        "current": ("I(xa:xin:Rin)", "'a' as 'xa'", DECK_INSTANCE_X),
+        "xvii": None,
+    },
 }
 
 
@@ -941,12 +1003,16 @@ def test_every_reader_names_a_deck_instances_trace_by_its_x(
 ):
     """``raw/subckt_names_tran_saved`` holds the devices inside ``Xa`` and
     ``Xa``'s ``Xin``: LTspice 26 names them with each instance's X
-    (``Id(xa:Mdrv)``). A name that differs
+    (``Id(xa:Mdrv)``) and XVII without (``Id(a:Mdrv)``). A name that differs
     from one of them only by an instance's X reads no trace, and every reader
     names the one it reads instead and says why. plot_waveform's is the next
     test."""
     raw = rec.stage_run(build, "raw/subckt_names_tran_saved", work_dir)
-    trace, named, why = DECK_X_SPELLINGS[asked]
+    expected = DECK_X_SPELLINGS[asked][rec.generation(build)]
+    if expected is None:
+        assert SyncApi(state_no_sim).load_raw(path=raw).trace(asked).size > 0
+        return
+    trace, named, why = expected
     for text in refusals_of(state_no_sim, raw, asked, at="0.5u"):
         assert f"{trace} is in this result, which names {named}." in text, text
         assert why in text, text
@@ -957,7 +1023,16 @@ async def test_plot_waveform_names_a_deck_instances_trace_by_its_x(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
     raw = rec.stage_run(build, "raw/subckt_names_tran_saved", work_dir)
-    trace, named, why = DECK_X_SPELLINGS["I(a:xin:Rin)"]
+    expected = DECK_X_SPELLINGS["I(a:xin:Rin)"][rec.generation(build)]
+    if expected is None:
+        plotted = await analysis.handle_plot_waveform(
+            analysis.PlotWaveformInput(path=str(raw), signals=["I(a:xin:Rin)"], open=False),
+            state_no_sim,
+        )
+        assert plotted.structured_content is not None
+        assert plotted.structured_content["traces"], plotted.structured_content
+        return
+    trace, named, why = cast("tuple[str, str, str]", expected)
     with pytest.raises(ResultError) as refused:
         await analysis.handle_plot_waveform(
             analysis.PlotWaveformInput(path=str(raw), signals=["I(a:xin:Rin)"], open=False),
@@ -973,33 +1048,43 @@ def test_the_reason_for_an_instances_x_is_the_rule_of_the_results_source(
     """The reason given for an instance's X is the rule of where the result
     came from. A sheet's block X1 is ``x1`` on LTspice 26 because its
     reference starts with X, so ``Ix(1:in)`` gets the schematic's rule and
-    not a deck's. A deck's ``Xa`` is ``xa`` on LTspice 26, so
-    ``Id(xxa:Mdrv)`` adds an X no rule puts there: the trace is named with no
-    reason."""
+    not a deck's; on XVII it is netlist ``XX1`` without its X. A deck's
+    ``Xa`` is ``xa`` on LTspice 26, so ``Id(xxa:Mdrv)`` adds an X no rule
+    puts there: the trace is named with no reason. On XVII, where ``Xa`` is
+    ``a``, that name is two X from any trace and is named nothing."""
     sheet = rec.stage_run(build, "export/hier_plain_top_run", work_dir / "sheet")
     deck = rec.stage_run(build, "raw/subckt_names_tran_saved", work_dir / "deck")
-    reasons = (SCHEMATIC_REFERENCE, SCHEMATIC_KEEPS_X, DECK_INSTANCE_X)
-    expected = f"Ix(x1:in) is in this result, which names '1' as 'x1'. {SCHEMATIC_KEEPS_X}"
+    reasons = (SCHEMATIC_REFERENCE, SCHEMATIC_KEEPS_X, DECK_INSTANCE_X, XVII_DROPS_X)
+    xvii = rec.generation(build) == "xvii"
+    expected = (
+        f"Ix(x1:IN) is in this result, which names '1' as 'x1'. {XVII_DROPS_X}"
+        if xvii
+        else f"Ix(x1:in) is in this result, which names '1' as 'x1'. {SCHEMATIC_KEEPS_X}"
+    )
     for text in refusals_of(state_no_sim, sheet, "Ix(1:in)"):
         assert expected in text, text
         assert DECK_INSTANCE_X not in text, text
     for text in refusals_of(state_no_sim, deck, "Id(xxa:Mdrv)", at="0.5u"):
-        assert "Id(xa:Mdrv) is in this result, which names 'xxa' as 'xa'." in text, text
+        assert ("is in this result" in text) == (not xvii), text
+        if not xvii:
+            assert "Id(xa:Mdrv) is in this result, which names 'xxa' as 'xa'." in text, text
         assert not any(reason in text for reason in reasons), text
 
 
 #: A pin asked for under its instance's other X: the instance as the refusal
 #: names it, the current into the pin, the pins the raw lists for it (None
-#: where it lists none), how the result names the instance and why.
-X_SPELLED_PINS: dict[tuple[str, str], tuple[str, str, str | None, str, str]] = {
-    ("export/hier_plain_top_run", "V(xx1:in)"): ("xx1", "Ix(x1:in)", "in, out", "", ""),
-    ("raw/subckt_names_tran_saved", "V(a:out)"): (
-        "xa",
-        "Ix(xa:out)",
-        "top, out",
-        "'a' as 'xa'",
-        DECK_INSTANCE_X,
-    ),
+#: where it lists none), how the result names the instance and why, per
+#: build generation. XVII reads either spelling of these instances, so its
+#: refusal is the plain pin note under the name as asked.
+X_SPELLED_PINS: dict[tuple[str, str], dict[str, tuple[str, str, str | None, str, str]]] = {
+    ("export/hier_plain_top_run", "V(xx1:in)"): {
+        "current": ("xx1", "Ix(x1:in)", "in, out", "", ""),
+        "xvii": ("xx1", "Ix(x1:IN)", "in, out", "", ""),
+    },
+    ("raw/subckt_names_tran_saved", "V(a:out)"): {
+        "current": ("xa", "Ix(xa:out)", "top, out", "'a' as 'xa'", DECK_INSTANCE_X),
+        "xvii": ("a", "Ix(a:OUT)", None, "", ""),
+    },
 }
 
 
@@ -1014,7 +1099,7 @@ def test_every_reader_says_a_pin_is_its_parents_net_under_either_x(
     name in the result, says how the result names it and why, lists its pins
     where the raw does, and names the current into it."""
     raw = rec.stage_run(build, case_id, work_dir)
-    instance, current, pins, named, why = X_SPELLED_PINS[case_id, asked]
+    instance, current, pins, named, why = X_SPELLED_PINS[case_id, asked][rec.generation(build)]
     pin = asked[asked.index(":") + 1 : -1]
     at = None if case_id.startswith("export/") else "0.5u"
     for text in refusals_of(state_no_sim, raw, asked, at=at):
@@ -1037,7 +1122,7 @@ def test_every_reader_says_a_schematics_unlabelled_nets_are_named_n001(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
     """``export/hier_plain_top_run`` drives block X1 from V1 over a wire with
-    no label, which the raw holds as ``V(n001)``. A name the sheet
+    no label, which each build's raw holds as ``V(n001)``. A name the sheet
     gives no net, ``V(inp)``, reads nothing, and every reader says how LTspice
     named the sheet's unlabelled nets, lists them, and says a label names one:
     a single node, and a pair's node."""
@@ -1054,8 +1139,9 @@ def test_every_reader_says_a_schematics_unlabelled_nets_are_named_n001(
 @pytest.mark.parametrize(("build", "case_id"), ALL_COMPLETE)
 def test_a_result_is_known_as_a_schematics_by_its_title(build: str, case_id: str, tmp_path: Path):
     """Whether a run was of a sheet, which is when its unlabelled nets are
-    N001, …, is read off the raw's title: LTspice 26 writes the path of the
-    deck it ran, a sheet's exported ``.net``. Every recorded run
+    N001, …, is read off the raw's title: XVII writes a deck's first line,
+    which a sheet's export writes as ``* <sheet>.asc``, and LTspice 26 the
+    path of the deck it ran, a sheet's exported ``.net``. Every recorded run
     of a sheet reads as one, and every run of a deck as none."""
     header = rec.decode(build, case_id, tmp_path).raw.header
     assert trace_names.from_schematic(header) == rec.CASES.case(case_id).source.endswith(".asc")
@@ -1069,15 +1155,16 @@ def test_a_device_inside_a_schematic_part_is_named_under_its_reference(
     as MB1, running a subcircuit that wraps an NMOS card M1, and calls the
     same subcircuit from a directive as XMB2. LTspice 26 names the device
     inside the part by the part's reference and the one inside the deck's
-    instance with its X. The netlist's spelling of the part's device names
-    nothing as written, and
+    instance with its X; XVII names both without the X. On either build the
+    netlist's spelling of the part's device names nothing as written, and
     reads it (``device_names.instance_readings``)."""
     if not rec.has(build, "export/sheet_part_names.raw"):
         pytest.skip(rec.CASES.behaviours["sheet-part-trace-names"].pending)
     raw = rec.stage_run(build, "export/sheet_part_names", work_dir)
     loaded = SyncApi(state_no_sim).load_raw(path=raw)
     names = loaded.signals
-    assert {"Id(mb1:M1)", "Id(xmb2:M1)"} <= set(names), names
+    deck = "Id(mb2:M1)" if rec.generation(build) == "xvii" else "Id(xmb2:M1)"
+    assert {"Id(mb1:M1)", deck} <= set(names), names
     assert loaded.trace("Id(xmb1:M1)") == pytest.approx(loaded.trace("Id(mb1:M1)"))
 
 
@@ -1183,6 +1270,21 @@ def test_no_reader_counts_steps_in_a_stepped_sweep_read_without_its_log(
     assert "Step boundaries are unresolved" in _steps_refused(state_no_sim, raw, decoded)
 
 
+def test_every_reader_counts_the_step_of_xviis_op_raw_of_a_stepped_run(
+    state_no_sim: SessionState, work_dir: Path, tmp_path: Path
+):
+    """XVII writes the same file's one point after the stepped ``r`` it was
+    solved at, so it is one step that says which it is, and every reader
+    counts that one."""
+    raw = rec.stage_run("ltspice17", "raw/step_tran_op_raw.op", work_dir)
+    decoded = rec.decode("ltspice17", "raw/step_tran_op_raw.op", tmp_path).raw
+    loaded = SyncApi(state_no_sim).load_raw(raw)
+    assert loaded.step_count == len(loaded.steps) == get_step_count(decoded) == 1
+    assert loaded.steps == [dict(step.parameters) for step in decoded.descriptor.steps]
+    assert list(loaded.steps[0]) == ["r"]
+    assert _step_count_reply(state_no_sim, raw)["step_count"] == 1
+
+
 def test_the_apis_log_readers_say_a_stopped_cases_results_end_early(
     state_no_sim: SessionState, work_dir: Path
 ):
@@ -1248,8 +1350,15 @@ def log_cases(build: str) -> list[tuple[str, dict]]:
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
-def test_a_log_is_utf_8(build: str):
-    """LTspice 26 writes every log as UTF-8, with no byte order mark."""
+def test_a_log_is_eight_bit_unless_xvii_did_not_finish_the_run(build: str):
+    """LTspice 26 writes every log as UTF-8. XVII writes UTF-16 while it runs
+    and rewrites the log as 8-bit text when the run completes, except where the
+    log holds the Arabic-Indic digit of the ``number_grid_*nonascii_digit*``
+    decks, which cp1252 has no byte for. So the log of a run that failed or
+    was stopped stays UTF-16, and so does the finished log of each of those
+    decks; no other finished log does."""
+    seen: dict[str, int] = {}
+    kept_for_a_character: set[str] = set()
     for case_id, entry in log_cases(build):
         data = rec.recorded(build, f"{case_id}.log").read_bytes()
         finished = entry["exit_code"] == 0 and not entry["stopped"]
@@ -1257,21 +1366,79 @@ def test_a_log_is_utf_8(build: str):
             # A build that crashed before its first line has no encoding to read.
             assert not finished, case_id
             continue
-        _, encoding = decode_spice_bytes_with_encoding(data)
-        assert encoding == "utf-8", case_id
+        text, encoding = decode_spice_bytes_with_encoding(data)
+        seen[encoding] = seen.get(encoding, 0) + 1
+        if rec.generation(build) == "xvii":
+            if finished and encoding == "utf-16-le":
+                assert "\u0663" in text, case_id
+                kept_for_a_character.add(case_id)
+            else:
+                assert (encoding == "utf-16-le") == (not finished), case_id
+        else:
+            assert encoding == "utf-8", case_id
         assert not data.startswith((b"\xff\xfe", b"\xef\xbb\xbf")), case_id
+    if rec.generation(build) == "xvii":
+        # A degree sign is the one byte B0, which is not UTF-8.
+        assert seen.get("cp1252", 0) >= 1
+        assert seen["utf-16-le"] >= 10
+        assert kept_for_a_character == set(NONASCII_DIGIT_LOGS)
+
+
+#: The decks whose finished XVII log stays UTF-16, each for the digit ``٣``
+#: (U+0663) in it, which cp1252 has no byte for.
+NONASCII_DIGIT_LOGS = (
+    "deck/number_grid_braces_nonascii_digit",
+    "deck/number_grid_nonascii_digit_letter_digits",
+    "deck/number_grid_nonascii_digit_nothing",
+    "deck/number_grid_nonascii_digit_r_digits",
+    "deck/number_grid_nonascii_digit_suffix",
+    "deck/number_grid_nonascii_digit_suffix_digits",
+)
+
+
+@pytest.mark.parametrize("case_id", NONASCII_DIGIT_LOGS)
+def test_a_finished_xvii_log_kept_as_utf16_reads_alike_on_every_route(
+    case_id: str, tmp_path: Path
+):
+    """Each route that decodes a log reads a finished XVII log that stayed
+    UTF-16 as the text XVII wrote: the error line that names the digit, with
+    no NUL or replacement character."""
+    build = next(b for b in rec.BUILDS if rec.generation(b) == "xvii")
+    log = rec.recorded(build, f"{case_id}.log")
+    text = read_spice_text(log)
+    (error,) = [line for line in text.splitlines() if line.startswith("Error on line 2 :")]
+    assert "\u0663" in error
+
+    captured, directory = capture_log(tmp_path, source=log)
+    decoded = decode_logs(captured, directory, limits=DECODE_LIMITS)
+    reads = {
+        "read_spice_text": text,
+        "read_log_text": read_log_text(log),
+        "error_context": extract_error_context(log),
+        "diagnostics": "\n".join(extract_log_diagnostics(log)["errors"]),
+        "measurements": "\n".join(parse_measurements(log)["errors"] or ()),
+        "parser_worker": json.dumps(
+            [decoded["error_context"], decoded["diagnostics"], decoded["measurements"]],
+            ensure_ascii=False,
+        ),
+    }
+    for route, read in reads.items():
+        assert error in read, route
+        assert "\x00" not in read and "\ufffd" not in read, route
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_run_whose_title_holds_a_byte_cp1252_lacks_is_read(build: str, tmp_path: Path):
-    """A title saved in a double-byte code page holds bytes cp1252 gives no
-    character (81, 8D, 8F, 90, 9D). LTspice 26 names the deck's path in its
-    log, not the title, and the run's result is read."""
+    """XVII copies a deck's title line into its log as the bytes it was given.
+    A title saved in a double-byte code page holds bytes cp1252 gives no
+    character (81, 8D, 8F, 90, 9D), and a log holding one was refused as
+    undecodable, the run's result with it. LTspice 26 names the deck's path
+    there instead."""
     case_id = "deck/bytes_outside_cp1252"
     title = (INPUTS / rec.CASES.case(case_id).source).read_bytes().split(b"\n")[0]
     assert {0x81, 0x8D, 0x8F, 0x90, 0x9D} <= set(title)
     log = rec.recorded(build, f"{case_id}.log")
-    assert title not in log.read_bytes()
+    assert (title in log.read_bytes()) == (rec.generation(build) == "xvii")
     assert rec.operating_point(build, case_id, tmp_path)["v(b)"] == pytest.approx(0.5)
     assert extract_log_diagnostics(log)["errors"] == []
     assert parse_measurements(log)["measurements"] == {}
@@ -1350,11 +1517,12 @@ class TestMeasurements:
 
     def test_a_when_threshold_is_printed_as_written_with_the_crossing_at(self, build: str):
         """After ``=`` LTspice prints a WHEN's threshold as the deck writes it: a
-        parameter, an expression or another measurement. LTspice 26 prints
-        the braces of a braced threshold. The crossing follows
+        parameter, an expression or another measurement. XVII evaluates a
+        braced threshold; LTspice 26 prints the braces. The crossing follows
         ``AT``, and the server reads it from there."""
         case_id = "log/meas_when_threshold_tran"
         printed = self.printed(build, case_id)
+        xvii = rec.generation(build) == "xvii"
         written = {
             name: line.rsplit(" at ", 1)[0] for name, line in printed.items() if name != "vmax"
         }
@@ -1362,7 +1530,7 @@ class TestMeasurements:
             "t_number": "v(out)=0.5",
             "t_param": "v(out)=vth",
             "t_expr": "v(out)=1/sqrt(4)",
-            "t_braced": "v(out)={vth}",
+            "t_braced": "v(out)=0.5" if xvii else "v(out)={vth}",
             "t_meas": "v(out)=vmax/2",
         }
         data = parse_measurements(rec.recorded(build, f"{case_id}.log"))
@@ -1383,7 +1551,8 @@ class TestMeasurements:
     def test_a_when_against_a_non_number_fails_only_its_own_entry(
         self, build: str, case_id: str, tmp_path: Path
     ):
-        """LTspice prints a crossing for each WHEN of these runs. Where the threshold it prints after ``=``
+        """LTspice prints a crossing for each WHEN of these runs (all but XVII's
+        ``f_param``, which it fails). Where the threshold it prints after ``=``
         is a parameter, an expression, a braced expression or another
         measurement, the server's log decoder fails that entry alone: its value
         is null and it carries the line LTspice printed and the reason, with the
@@ -1426,15 +1595,20 @@ class TestMeasurements:
         spicelib's reader does not match. The server's parser still gives the
         measurement an entry: unreadable, with the line and the reason, and the
         crossing as its ``at``, as for the same threshold printed as ``vth``.
-        The crossing is the measurement's result."""
+        XVII prints ``v(out)=0.5``, which it reads. Either way the crossing is
+        the measurement's result."""
         case_id = "log/meas_when_threshold_tran"
         data = parse_measurements(rec.recorded(build, f"{case_id}.log"))
         entries = cast(dict[str, Any], data["measurements"])
         braced, param = entries["t_braced"], entries["t_param"]
         assert braced["at"] == param["at"]
-        assert braced["values"] == [None]
-        assert braced["unreadable"]["line"] == "t_braced: V(out)={vth} AT 6.98157501917e-05"
-        assert "'{vth}'" in braced["unreadable"]["reason"]
+        if rec.generation(build) == "xvii":
+            assert braced["values"] == [0.5]
+            assert "unreadable" not in braced
+        else:
+            assert braced["values"] == [None]
+            assert braced["unreadable"]["line"] == "t_braced: V(out)={vth} AT 6.98157501917e-05"
+            assert "'{vth}'" in braced["unreadable"]["reason"]
         assert list(data["measurements"]) == [
             "t_number", "t_param", "t_expr", "t_braced", "vmax", "t_meas",
         ]  # fmt: skip
@@ -1443,12 +1617,15 @@ class TestMeasurements:
         )
         assert flat["t_braced"] == flat["t_param"] == flat["t_number"]
 
-    def test_an_ac_when_against_a_parameter_finds_the_corner(self, build: str):
-        """``WHEN mag(V(out))=k`` with ``.param k=0.70710678``: LTspice 26
-        finds the 1 kHz corner, alone and stepped, as for the same number
-        written out."""
+    def test_only_xvii_fails_an_ac_when_against_a_parameter(self, build: str):
+        """``WHEN mag(V(out))=k`` with ``.param k=0.70710678``: XVII prints it
+        FAIL'ed, alone and stepped. LTspice 26 finds the 1 kHz corner, as for
+        the same number written out."""
+        xvii = rec.generation(build) == "xvii"
         for case_id in ("log/meas_when_threshold_ac", "log/meas_when_threshold_ac_step"):
-            assert self.measured(build, case_id)["failed_measurements"] == []
+            assert self.measured(build, case_id)["failed_measurements"] == (
+                ["f_param"] if xvii else []
+            )
         case_id = "log/meas_when_threshold_ac"
         flat, _, _, _ = aggregate_log_measurements(
             answered(
@@ -1458,14 +1635,14 @@ class TestMeasurements:
             )
         )
         assert flat["f_number"][0] == pytest.approx(1000.0, rel=1e-3)
-        assert flat["f_param"] == flat["f_number"]
+        assert flat["f_param"] == ([None] if xvii else flat["f_number"])
 
     @pytest.mark.parametrize("analysis", ["tran", "ac"])
     def test_a_stepped_when_table_is_headed_by_the_threshold_as_written(
         self, build: str, analysis: str
     ):
         """A stepped run prints a table per measurement. A WHEN's column is
-        headed by its threshold as written, and
+        headed by its threshold as written (XVII evaluates a braced one), and
         its rows are each step's crossing, which the server reads."""
         case_id = f"log/meas_when_threshold_{analysis}_step"
         text = read_log_text(rec.recorded(build, f"{case_id}.log"))
@@ -1475,26 +1652,28 @@ class TestMeasurements:
                 r"^Measurement: (\S+)\r?\n\s*step\t([^\r\n]*)", text, re.M
             )
         }
+        xvii = rec.generation(build) == "xvii"
         if analysis == "tran":
             assert heads == {
                 "t_number": "v(out)=0.5",
                 "t_param": "v(out)=vth",
                 "t_expr": "v(out)=1/sqrt(4)",
-                "t_braced": "v(out)={vth}",
+                "t_braced": "v(out)=0.5" if xvii else "v(out)={vth}",
                 "vmax": "max(v(out))\tfrom\tto",
                 "t_meas": "v(out)=vmax/2",
             }
             same = ("t_number", "t_param", "t_expr", "t_braced")
             expected = pytest.approx([100e-6 * math.log(2), 200e-6 * math.log(2)], abs=3e-6)
         else:
+            parameter = {} if xvii else {"f_param": "mag(v(out))=k"}
             assert heads == {
                 "f_number": "mag(v(out))=0.70710678",
-                "f_param": "mag(v(out))=k",
+                **parameter,
                 "f_expr": "mag(v(out))=1/sqrt(2)",
                 "g0": "mag(v(out))\tat",
                 "f_meas": "mag(v(out))=g0/sqrt(2)",
             }
-            same = ("f_number", "f_param", "f_expr")
+            same = ("f_number", *parameter, "f_expr")
             expected = pytest.approx([1000.0, 500.0], rel=1e-3)
         entries = self.measured(build, case_id)["measurements"]
         for name in same:
@@ -1559,25 +1738,29 @@ class TestMeasurements:
         assert entries["s_param"]["values"] == pytest.approx(
             [2 * v for v in entries["s_max"]["values"]], rel=1e-5
         )
+        # XVII takes few points on the first edge and interpolates between them.
         assert entries["s_rise"]["values"] == pytest.approx(
             [r * 100e-9 * math.log(0.9 / 0.7) for r in (1e3, 2e3, 2e4)], rel=6e-2
         )
 
     def test_a_step_where_a_measurement_fails(self, build: str):
         """With 20k the output never reaches 0.5 V inside the run. LTspice 26
-        prints ``failed`` for that step."""
+        prints ``failed`` for that step. XVII prints 0, which the log does not
+        tell apart from a crossing at time zero."""
         crossing = self.measured(build, "log/meas_step")["measurements"]["s_when"]["values"]
         assert crossing[:2] == pytest.approx(
             [1e3 * 100e-9 * math.log(2), 2e3 * 100e-9 * math.log(2)], abs=3e-6
         )
-        assert crossing[2] is None
+        assert crossing[2] == (0.0 if rec.generation(build) == "xvii" else None)
 
-    async def test_a_failed_step_is_counted_as_a_failure(
+    async def test_a_zero_xvii_may_have_printed_for_a_failure_is_not_an_answer(
         self, build: str, state_no_sim: SessionState, work_dir: Path
     ):
-        """The measurements recipe gives no number for a step LTspice 26
-        printed ``failed``, and its statistics count the failure, read from a
-        bare log path."""
+        """The measurements recipe gives no number for a step whose row XVII
+        printed 0, and names the step as not established, which its
+        statistics count as such and not as a failure; LTspice 26, which
+        prints ``failed``, has its failure counted. A bare log path names no
+        build, so it may be XVII's: its zero is not established either."""
         log = work_dir / "meas_step.log"
         log.write_bytes(rec.recorded(build, "log/meas_step.log").read_bytes())
         result = await metrics.measurements(
@@ -1590,9 +1773,38 @@ class TestMeasurements:
         stats = result["stats"]["s_when"]
         assert stats["valid_count"] == 2
         assert stats["min"] > 0
-        assert stats["failure_count"] == 1
-        assert stats["no_number"] == {}
-        assert result["failed_measurements"] == ["s_when"]
+        if rec.generation(build) == "xvii":
+            assert stats["failure_count"] == 0
+            assert stats["no_number"] == {"not_established": 1}
+            assert result["not_established"]["s_when"]["steps"] == [2]
+            assert "failed_measurements" not in result
+        else:
+            assert stats["failure_count"] == 1
+            assert stats["no_number"] == {}
+            assert "not_established" not in result
+            assert result["failed_measurements"] == ["s_when"]
+
+    async def test_a_jobs_recorded_build_decides_whether_a_zero_is_an_answer(
+        self, build: str, state_no_sim: SessionState, work_dir: Path
+    ):
+        """A job's case records the build its run named: on XVII the step that
+        read 0 is not established, over every step and on that step's row,
+        and the row of a step that measured names nothing."""
+        if rec.generation(build) != "xvii":
+            pytest.skip("only XVII prints 0 for a failed step")
+        log = rec.stage_run(build, "log/meas_step", work_dir).with_suffix(".log")
+        source = services.resolve_analysis_source(state_no_sim, log_file=str(log))
+        recipe = MeasurementsRecipe(key="meas", metric="measurements")
+        recorded = replace(source, simulator_version=rec.manifest(build)["reported_build"])
+        whole, first, last = await metrics.measurement_rows(
+            recorded, recipe, [None, 0, 2], state_no_sim
+        )
+        for result in (whole, last):
+            assert result["not_established"]["s_when"]["steps"] == [2]
+            assert "observations" not in result
+        assert last["stats"]["s_when"]["valid_count"] == 0
+        assert "not_established" not in first
+        assert first["stats"]["s_when"]["valid_count"] == 1
 
     def read_steps(self, log: Path, state: SessionState, **selection: Any) -> dict[str, Any]:
         """The measurements recipe's reply over a log, steps chosen."""
@@ -1618,8 +1830,15 @@ class TestMeasurements:
             assert row["value"]["measured"]["s_max"] == table["s_max"]["values"][index]
             assert row["value"]["measured"]["s_rise"] == table["s_rise"]["values"][index]
         failed = rows[2]["value"]
-        assert failed["measured"]["s_when"] is None
-        assert failed["failed_measurements"] == ["s_when"]
+        if rec.generation(build) == "xvii":
+            # XVII prints 0 for the crossing it never found, as it prints a
+            # crossing at 0 s: the row gives no number and names the step.
+            assert failed["measured"]["s_when"] is None
+            assert failed["not_established"]["s_when"]["steps"] == [2]
+            assert "failed_measurements" not in failed
+        else:
+            assert failed["measured"]["s_when"] is None
+            assert failed["failed_measurements"] == ["s_when"]
 
     def test_one_step_is_chosen_by_its_value(
         self, build: str, state_no_sim: SessionState, work_dir: Path
@@ -1660,7 +1879,7 @@ class TestMeasurements:
     def test_a_step_parameter_is_found_by_the_decks_spelling(
         self, build: str, state_no_sim: SessionState, work_dir: Path
     ):
-        """The deck steps ``Rv`` and LTspice logs ``.step rv=...``, so the
+        """The deck steps ``Rv`` and both builds log ``.step rv=...``, so the
         rows carry ``rv``; a step chosen by ``Rv``, and rows grouped by ``Rv``,
         still find it."""
         case_id = "log/meas_when_threshold_tran_step"
@@ -1694,8 +1913,9 @@ class TestMeasurements:
         assert self.read_steps(log, state_no_sim)["outcome"] == "complete"
 
     def test_a_directive_that_does_not_parse(self, build: str):
-        """LTspice 26 stops before the run and says where. The directive
-        check and the lint refuse the parenthesis left open before it."""
+        """LTspice 26 stops before the run and says where; XVII runs, reports
+        the directive and takes the measurements around it. The directive
+        check and the lint refuse the parenthesis left open before either."""
         card = next(c for c in rec.deck_cards("log/meas_bad_syntax.cir") if c.name == "broken")
         error = validate_directive(card.body, "LTspice")
         assert error is not None
@@ -1705,13 +1925,17 @@ class TestMeasurements:
         ]
         log = rec.recorded(build, "log/meas_bad_syntax.log")
         diagnostics = extract_log_diagnostics(log)
-        assert rec.entry(build, "log/meas_bad_syntax")["exit_code"] == 1
-        (block,) = diagnostics["errors"]
-        assert block.splitlines()[0].endswith('(7): Expected ")" here.')
-        (failed,) = diagnostics["meas_errors"]
-        assert failed["directive"] == ".meas tran broken FIND V(out AT 0.5m"
-        # The relayed failure carries the directive check's fix.
-        assert failed["suggestion"] == error.suggestion
+        if rec.generation(build) == "xvii":
+            assert diagnostics["errors"] == ["Error: FIND can not be evaluated over an interval."]
+            assert set(parse_measurements(log)["measurements"]) == {"before", "after"}
+        else:
+            assert rec.entry(build, "log/meas_bad_syntax")["exit_code"] == 1
+            (block,) = diagnostics["errors"]
+            assert block.splitlines()[0].endswith('(7): Expected ")" here.')
+            (failed,) = diagnostics["meas_errors"]
+            assert failed["directive"] == ".meas tran broken FIND V(out AT 0.5m"
+            # The relayed failure carries the directive check's fix.
+            assert failed["suggestion"] == error.suggestion
 
 
 #: How long log/meas_trig runs: two whole periods of its 1 kHz sine of amplitude 1.
@@ -1737,7 +1961,7 @@ class TestMeasurementAngleUnit:
 
     Read in radians, as a B source reads it, INTEG V(s)*sin(2*pi*1k*time) over
     the deck's two periods is 1 ms and INTEG V(s)*cos(2*pi*1k*time) is 0. On
-    LTspice's own defaults a .meas reads the angle in degrees; the
+    both builds' own defaults a .meas reads the angle in degrees; the
     RadianMeasure setting ("Use radian measure in waveform expressions")
     turns it to radians. A B source is in radians either way.
     """
@@ -1839,54 +2063,6 @@ def test_db_of_a_complex_voltage_is_its_complex_logarithm(build: str):
         assert data["measurements"][name].get("at") == pytest.approx(1000.0, rel=1e-5)
 
 
-def test_an_ac_reduction_compares_values_by_their_length():
-    """Over an RC low-pass from 10 Hz to 100 kHz the gain runs from -0.0004 dB
-    to -40 dB. LTspice 26 reduces each value by its length, so MAX of
-    db(mag(V(out))) is -40 dB, MIN is -0.0004 dB and AVG has the wrong sign,
-    while MAX and MIN of mag(V(out)) and a FIND at 1 kHz are right. The lint
-    warns on the reductions that lose the sign and on none of the others."""
-    if not rec.has("ltspice26", "log/meas_ac_reduce.log"):
-        pytest.skip("recorded on LTspice 26 only")
-    data = parse_measurements(rec.recorded("ltspice26", "log/meas_ac_reduce.log"))
-    value = {name: entry["values"][0] for name, entry in data["measurements"].items()}
-    assert value["db_max"] == pytest.approx(-40.0, abs=0.01)
-    assert value["db_min"] == pytest.approx(-0.000434, rel=1e-3)
-    assert value["db_avg"] > 0
-    assert value["neg_max"] == pytest.approx(40.0, abs=0.01)
-    assert value["mag_max"] == pytest.approx(1.0, abs=1e-4)
-    assert value["mag_min"] == pytest.approx(0.01, rel=1e-3)
-    assert value["db_at"] == pytest.approx(-3.0103, abs=1e-3)
-    deck = INPUTS / "log/meas_ac_reduce.cir"
-    findings = lint_deck(read_spice_text(deck), deck, "ltspice", "LTspice")
-    warned = {f["subject"] for f in findings if f["rule_id"] == "meas-ac-reduce-sign"}
-    assert warned == {"db_max", "db_min", "db_pp", "db_avg", "neg_max"}
-
-
-@pytest.mark.parametrize(
-    ("case_id", "kept", "dropped"),
-    [
-        ("log/op_step_two", ".step temp", ".step param R"),
-        ("log/op_step_two_swapped", ".step param R", ".step temp"),
-    ],
-)
-def test_an_op_deck_steps_only_its_last_step_line(case_id: str, kept: str, dropped: str):
-    """Two .step lines beside a lone .op: LTspice 26 runs two steps, of the
-    last line only, and says nothing of the other. The lint names the dropped
-    line."""
-    if not rec.has("ltspice26", f"{case_id}.log"):
-        pytest.skip("recorded on LTspice 26 only")
-    text = read_spice_text(rec.recorded("ltspice26", f"{case_id}.log"))
-    steps = [line for line in text.splitlines() if line.startswith(".step")]
-    assert len(steps) == 2
-    assert all(("temp=" in line) is ("temp" in kept) for line in steps)
-    deck = INPUTS / f"{case_id}.cir"
-    findings = lint_deck(read_spice_text(deck), deck, "ltspice", "LTspice")
-    (said,) = [f for f in findings if f["rule_id"] == "op-step-last-only"]
-    lines = read_spice_text(deck).splitlines()
-    assert lines[said["evidence"]["kept_line"] - 1].startswith(kept)
-    assert lines[said["at"]["line"] - 1].startswith(dropped)
-
-
 def _lint_refusals(case_id: str) -> list[tuple[str, str]]:
     """The (rule, subject) of each blocking lint finding on a recorded input deck."""
     deck = INPUTS / f"{case_id}.cir"
@@ -1898,8 +2074,9 @@ def _lint_refusals(case_id: str) -> list[tuple[str, str]]:
 @pytest.mark.parametrize("name", ["e", "k", "pi", "q"])
 def test_a_measurement_named_for_a_constant(build: str, name: str):
     """The constants of the expression evaluator cannot name a .meas. LTspice 26
-    refuses the deck and runs nothing. The directive check and the lint
-    refuse the name before it."""
+    refuses the deck and runs nothing; XVII names the constant and takes the
+    other measurement. The directive check and the lint refuse the name
+    before either."""
     case_id = f"log/meas_name_{name}"
     card = next(card for card in rec.deck_cards(f"{case_id}.cir") if card.name == name)
     error = validate_directive(card.body, "LTspice")
@@ -1908,11 +2085,15 @@ def test_a_measurement_named_for_a_constant(build: str, name: str):
     assert _lint_refusals(case_id) == [("meas-name-ltspice", name)]
     log = rec.recorded(build, f"{case_id}.log")
     diagnostics = extract_log_diagnostics(log)
-    assert rec.entry(build, case_id)["exit_code"] == 1
-    (failed,) = diagnostics["meas_errors"]
-    assert "Expected a name that is not a reserved name here." in failed["raw_block"]
-    # The relayed failure carries the directive check's fix.
-    assert failed["suggestion"] == error.suggestion
+    if rec.generation(build) == "xvii":
+        assert diagnostics["errors"] == [f'Error: "{name}" is a reserved constant name.']
+        assert set(parse_measurements(log)["measurements"]) == {"after"}
+    else:
+        assert rec.entry(build, case_id)["exit_code"] == 1
+        (failed,) = diagnostics["meas_errors"]
+        assert "Expected a name that is not a reserved name here." in failed["raw_block"]
+        # The relayed failure carries the directive check's fix.
+        assert failed["suggestion"] == error.suggestion
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -1926,7 +2107,9 @@ def test_names_that_look_reserved_and_are_not(build: str):
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_fourier_block_is_read_with_its_harmonics_and_distortion(build: str, tmp_path: Path):
-    """LTspice 26 prints the partial and the total distortion on a line each."""
+    """LTspice 26 prints the partial and the total distortion on a line each.
+    XVII prints one line, ``Total Harmonic Distortion: 13.60%(13.61%)``, whose
+    first figure is read."""
     fourier = rec.decode_log(build, "log/fourier", tmp_path).value("fourier")
     by_signal = {block["signal"].lower(): block for block in fourier}
     assert set(by_signal) == {"v(out)", "v(in)"}
@@ -1937,7 +2120,10 @@ def test_a_fourier_block_is_read_with_its_harmonics_and_distortion(build: str, t
     assert [h["number"] for h in clipped["harmonics"]] == list(range(1, 10))
     assert [h["number"] for h in clean["harmonics"]] == list(range(1, 6))
     assert clean["harmonics"][0]["magnitude"] == pytest.approx(1.0, abs=1e-3)
-    assert clipped["phd"] == pytest.approx(13.61, abs=0.01)
+    if rec.generation(build) == "xvii":
+        assert clipped["phd"] is None
+    else:
+        assert clipped["phd"] == pytest.approx(13.61, abs=0.01)
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -1964,12 +2150,39 @@ def _fourier_phases(build: str, signal: str, scratch: Path) -> dict[int, tuple[f
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_fourier_phase_is_read_in_the_builds_own_convention(build: str, tmp_path: Path):
-    """``V(in)`` is ``SINE(0 1 1k)``, sin(2*pi*1k*t) at zero phase, and
-    LTspice 26 reports its fundamental at 90 degrees. The server passes it
-    through as printed, so a ``.four`` phase means what LTspice means; the
+    """``V(in)`` is ``SINE(0 1 1k)``, sin(2*pi*1k*t) at zero phase, and the two
+    builds report its fundamental at different phases: XVII at 0 degrees, the
+    phase of a sine, and LTspice 26 at 90. The server passes each through as
+    printed, so a ``.four`` phase means what the build that wrote it means; the
     ``tone`` recipe states its own reference instead (guide section 'signals')."""
     (_, phase) = _fourier_phases(build, "v(in)", tmp_path)[1]
-    assert phase == pytest.approx(90.0, abs=0.05)
+    expected = 0.0 if rec.generation(build) == "xvii" else 90.0
+    assert phase == pytest.approx(expected, abs=0.05)
+
+
+def test_no_constant_offset_turns_one_builds_fourier_phase_into_the_others(tmp_path: Path):
+    """On the clipped sine every harmonic strong enough to read keeps
+    ``phase(26) = 90 - phase(XVII)`` (mod 360), while adding 90 degrees to
+    XVII's phase leaves every even harmonic half a turn out. So a ``.four``
+    phase cannot be carried from one build to the other by an offset. The
+    input's symmetry makes a sign flip and a half-period shift of the time
+    origin fit equally well, so this pins the relation, not which of the two
+    the builds do."""
+    builds = {rec.generation(build): build for build in rec.BUILDS}
+    if set(builds) != {"current", "xvii"}:
+        pytest.skip("needs a recording from LTspice 26 and from XVII")
+    current = _fourier_phases(builds["current"], "v(out)", tmp_path / "current")
+    xvii = _fourier_phases(builds["xvii"], "v(out)", tmp_path / "xvii")
+    strong = [n for n, (magnitude, _) in xvii.items() if magnitude > 5e-3]
+    assert {2, 4, 6} <= set(strong)
+
+    def wrapped(degrees: float) -> float:
+        return (degrees + 180.0) % 360.0 - 180.0
+
+    for n in strong:
+        assert abs(wrapped(current[n][1] - (90.0 - xvii[n][1]))) < 2.0, n
+        offset_miss = abs(wrapped(current[n][1] - (xvii[n][1] + 90.0)))
+        assert abs(offset_miss - (180.0 if n % 2 == 0 else 0.0)) < 2.0, n
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -1977,27 +2190,38 @@ class TestDeviceOperatingPoints:
     """The block of semiconductor operating points in an ``.op`` log."""
 
     def test_which_deck_gets_the_block(self, build: str):
-        """LTspice 26 prints it only under ``.options logopinfo``."""
+        """LTspice 26 prints it only under ``.options logopinfo``. XVII prints
+        it for every ``.op`` and does not know the option at all."""
 
         def has_block(case_id: str) -> bool:
             text = read_spice_text(rec.recorded(build, f"{case_id}.log"))
             return "Semiconductor Device Operating Points:" in text
 
-        assert has_block("log/device_op")
-        assert not has_block("log/device_op_off")
+        if rec.generation(build) == "xvii":
+            assert has_block("log/device_op_off")
+            assert rec.entry(build, "log/device_op")["exit_code"] == 1
+            text = read_spice_text(rec.recorded(build, "log/device_op.log"))
+            assert 'unrecognized option: "logopinfo"' in text
+        else:
+            assert has_block("log/device_op")
+            assert not has_block("log/device_op_off")
         # Never for a transient, option or not.
         assert not has_block("log/device_op_tran")
 
-    def test_the_option_is_added_to_an_op_deck(self, build: str, tmp_path: Path):
+    def test_the_option_is_added_only_for_a_build_that_knows_it(self, build: str, tmp_path: Path):
         """The server adds ``.options logopinfo`` to an ``.op`` deck so that the
-        block is printed."""
+        block is printed. On XVII that turns a deck that runs into one that
+        does not, and the block is printed without it."""
         from ltspice_mcp.lib.runner_base import inject_logopinfo
 
         deck = tmp_path / "deck.cir"
         deck.write_bytes((INPUTS / "raw/op.cir").read_bytes())
         run = inject_logopinfo(deck, rec.launcher(build), "job")
-        assert run != deck
-        assert b".options logopinfo\n.end" in run.read_bytes()
+        if rec.generation(build) == "xvii":
+            assert run == deck
+        else:
+            assert run != deck
+            assert b".options logopinfo\n.end" in run.read_bytes()
 
     def test_the_block_is_read_for_every_device(self, build: str, tmp_path: Path):
         case_id = _device_op_case(build)
@@ -2007,8 +2231,10 @@ class TestDeviceOperatingPoints:
         assert points["@q1[gm]"] == pytest.approx(1.15e-2)
         assert points["@m1[gm]"] == pytest.approx(5.86e-4)
         assert points["@m1[vth]"] == pytest.approx(0.7)
-        # The MOSFET inside X1: LTspice 26 names it by its path.
-        assert points["@x1:m1[gm]"] == pytest.approx(8.64e-4)
+        # The MOSFET inside X1: LTspice 26 names it by its path, XVII by its
+        # element letter, X1 without its X and M1 without its letter.
+        inner = "@m:1:1[gm]" if rec.generation(build) == "xvii" else "@x1:m1[gm]"
+        assert points[inner] == pytest.approx(8.64e-4)
 
     def test_the_api_reads_the_block_by_device(
         self, build: str, state_no_sim: SessionState, work_dir: Path
@@ -2036,10 +2262,14 @@ class TestDeviceOperatingPoints:
             assert all(value == float(f"{value:.2e}") for value in points.values()), case_id
 
     def test_save_does_not_store_a_device_parameter_in_the_raw(self, build: str):
-        """LTspice 26 refuses ``@m1[gm]`` in ``.save`` and writes no raw."""
-        log = read_spice_text(rec.recorded(build, "raw/op_save_device.log"))
-        assert "syntax error" in log
-        assert not rec.has(build, "raw/op_save_device.raw")
+        """LTspice 26 refuses ``@m1[gm]`` in ``.save`` and writes no raw; XVII
+        runs and stores only the node it asked for beside them."""
+        if rec.generation(build) == "xvii":
+            assert declared_names(build, "raw/op_save_device") == ["V(d)"]
+        else:
+            log = read_spice_text(rec.recorded(build, "raw/op_save_device.log"))
+            assert "syntax error" in log
+            assert not rec.has(build, "raw/op_save_device.raw")
 
     async def test_analyze_results_says_the_device_values_have_three_digits(
         self, build: str, state_no_sim: SessionState, work_dir: Path
@@ -2084,29 +2314,42 @@ _SAVE_SPELLINGS = {True: "raw/save_subckt_names", False: "raw/save_subckt_names_
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 class TestSaveInsideSubcircuits:
-    """LTspice's ``.save`` takes a name inside a subcircuit only in the
-    spelling its raw names it, with each instance's X. The other spelling
-    stores nothing."""
+    """Each build's ``.save`` takes a name inside a subcircuit only in the
+    spelling its raw names it: LTspice 26 with each instance's X, XVII
+    without. The other spelling stores nothing on LTspice 26 and makes XVII
+    save everything but what was asked."""
 
     def _stored(self, build: str, with_x: bool) -> list[str]:
         """The traces the run stored beside its time axis."""
         return [name for name in declared_names(build, _SAVE_SPELLINGS[with_x]) if name != "time"]
 
-    def test_ltspice_stores_what_its_own_spelling_names(self, build: str):
-        own = self._stored(build, with_x=True)
-        expected = ["V(xa:xin:mid)", "I(xa:Rd)", "I(xa:xin:Rin)"]
+    def test_each_build_stores_what_its_own_spelling_names(self, build: str):
+        xvii = rec.generation(build) == "xvii"
+        own = self._stored(build, with_x=not xvii)
+        expected = (
+            ["V(a:in:mid)", "I(a:in:Rin)", "I(a:Rd)"]
+            if xvii
+            else ["V(xa:xin:mid)", "I(xa:Rd)", "I(xa:xin:Rin)"]
+        )
         assert sorted(own) == sorted(expected)
-        assert self._stored(build, with_x=False) == []
+        other = self._stored(build, with_x=xvii)
+        if xvii:
+            log = read_spice_text(rec.recorded(build, f"{_SAVE_SPELLINGS[True]}.log"))
+            assert "Invalid .save command.  Just saving everything..." in log
+            assert not set(other) & set(expected)
+        else:
+            assert other == []
 
     def test_the_hierarchy_saves_in_the_builds_own_spelling(self, build: str):
         """inspect(kind="hierarchy") names each current and node as the build
         that will run it stores it."""
+        xvii = rec.generation(build) == "xvii"
         deck = INPUTS / f"{_SAVE_SPELLINGS[True]}.cir"
         program = f"C:/install/{rec.manifest(build)['executable']['name']}"
         profile = SemanticProfile.of(Producer("ltspice", None, program), None)
         hierarchy = load_hierarchy(str(deck), None, profile)
         rows = {"/".join(row.instance).casefold(): row for row in hierarchy.instances}
-        stored = {name.casefold() for name in self._stored(build, with_x=True)}
+        stored = {name.casefold() for name in self._stored(build, with_x=not xvii)}
         for path in ("xa/xin/rin", "xa/rd"):
             save = rows[path].save
             assert save is not None and save.startswith(".save ")
@@ -2123,23 +2366,32 @@ class TestSaveInsideSubcircuits:
 @pytest.mark.parametrize("build", rec.BUILDS)
 class TestSubcircuitDeviceNames:
     """A device inside a subcircuit has one name in the device table and
-    another in the raw."""
+    another in the raw, and each build spells both its own way."""
 
     def _table_case(self, build: str, *, saved: bool = False) -> str:
-        return "log/subckt_names" + ("_saved" if saved else "")
+        # XVII refuses .options logopinfo and prints the table without it.
+        off = "_off" if rec.generation(build) == "xvii" else ""
+        return f"log/subckt_names{off}" + ("_saved" if saved else "")
 
     def test_the_table_names_each_device_by_its_path(self, build: str):
-        """LTspice 26 writes the instance path and the device's own name."""
+        """LTspice 26 writes the instance path and the device's own name;
+        XVII the device's letter, each instance's name without its X, and the
+        device's name without its letter."""
         points = read_device_op_points(rec.recorded(build, f"{self._table_case(build)}.log"))
         names = sorted({parsed[0] for key in points if (parsed := parse_device_param(key))})
-        assert names == ["xa:mdrv", "xa:xin:mtail", "xb:mdrv", "xb:xin:mtail"]
-        paths = sorted(path_text(table_device_path(n)) for n in names)
+        if rec.generation(build) == "xvii":
+            assert names == ["m:a:drv", "m:a:in:tail", "m:b:drv", "m:b:in:tail"]
+        else:
+            assert names == ["xa:mdrv", "xa:xin:mtail", "xb:mdrv", "xb:xin:mtail"]
+        xvii = rec.generation(build) == "xvii"
+        paths = sorted(path_text(table_device_path(n, xvii=xvii)) for n in names)
         assert paths == _NESTED_MOSFETS
 
-    def test_the_api_keys_each_device_by_its_path(
+    def test_the_api_keys_each_device_by_its_path_on_either_build(
         self, build: str, state_no_sim: SessionState, work_dir: Path
     ):
-        """The API's keys are the devices' paths."""
+        """The two builds' tables name the same devices differently; the API's
+        keys are their paths, which agree."""
         log = work_dir / "subckt_names.log"
         log.write_bytes(rec.recorded(build, f"{self._table_case(build)}.log").read_bytes())
 
@@ -2149,10 +2401,10 @@ class TestSubcircuitDeviceNames:
         assert all("gm" in params for params in points.values())
 
     def test_the_raw_holds_a_subcircuits_insides_only_when_the_setting_asks(self, build: str):
-        """By default LTspice stores a subcircuit instance's port currents
+        """By default both builds store a subcircuit instance's port currents
         and nothing from inside it, stepped or not. With the settings that save
         subcircuit node voltages and device currents, the raw names each
-        device by its path, with each instance's X."""
+        device by its path: LTspice 26 with each instance's X, XVII without."""
         for case_id in ("raw/subckt_names_tran", "raw/subckt_names_step"):
             inside = [n for n in _raw_variables(build, case_id) if ":" in n]
             assert inside and all(n.startswith("Ix(") for n in inside), case_id
@@ -2160,11 +2412,15 @@ class TestSubcircuitDeviceNames:
             build, "raw/subckt_names_tran"
         )
         saved = _raw_variables(build, "raw/subckt_names_tran_saved")
-        assert {"Id(xa:xin:Mtail)", "I(xa:Rd)", "V(xa:xin:mid)", "Ix(xa:xin:p)"} <= set(saved)
+        if rec.generation(build) == "xvii":
+            assert {"Id(a:in:Mtail)", "I(a:Rd)", "V(a:in:mid)", "Ix(a:in:P)"} <= set(saved)
+        else:
+            assert {"Id(xa:xin:Mtail)", "I(xa:Rd)", "V(xa:xin:mid)", "Ix(xa:xin:p)"} <= set(saved)
+        xvii = rec.generation(build) == "xvii"
         devices = {
             path_text(path)
             for name in saved
-            if name.startswith("Id(") and (path := owner_path(name, schematic=False))
+            if name.startswith("Id(") and (path := owner_path(name, xvii=xvii, schematic=False))
         }
         assert sorted(devices) == _NESTED_MOSFETS
         # The only MOSFETs are inside the subcircuits, and they are found there.
@@ -2172,15 +2428,16 @@ class TestSubcircuitDeviceNames:
         ports = {
             path_text(path)
             for name in saved
-            if name.startswith("Ix(") and (path := owner_path(name, schematic=False))
+            if name.startswith("Ix(") and (path := owner_path(name, xvii=xvii, schematic=False))
         }
         assert ports == {"xa", "xb", "xa.xin", "xb.xin"}
 
-    async def test_a_trace_inside_a_subcircuit_is_read_by_its_path(
+    async def test_a_trace_inside_a_subcircuit_is_read_by_its_path_on_either_build(
         self, build: str, state_no_sim: SessionState, work_dir: Path
     ):
         """One request reads a node, a device current and a port current inside
-        the subcircuits by their paths (``V(xa.xin.mid)`` for V(xa:xin:mid))."""
+        the subcircuits by their paths, though XVII writes each without the
+        instances' X (V(a:in:mid)) where LTspice 26 writes V(xa:xin:mid)."""
         raw = rec.stage_run(build, "raw/subckt_names_tran_saved", work_dir)
         names = {"node": "V(xa.xin.mid)", "drain": "Id(xa.xin.mtail)", "port": "Ix(xb.top)"}
         request = AnalyzeResultsInput.model_validate(
@@ -2196,11 +2453,18 @@ class TestSubcircuitDeviceNames:
         assert data is not None
         assert "failures" not in data
         read = {key: data["results"][key]["values"][0]["value"] for key in names}
-        assert [v["signal"] for v in read.values()] == [
-            "V(xa:xin:mid)",
-            "Id(xa:xin:Mtail)",
-            "Ix(xb:top)",
-        ]
+        if rec.generation(build) == "xvii":
+            assert [v["signal"] for v in read.values()] == [
+                "V(a:in:mid)",
+                "Id(a:in:Mtail)",
+                "Ix(b:TOP)",
+            ]
+        else:
+            assert [v["signal"] for v in read.values()] == [
+                "V(xa:xin:mid)",
+                "Id(xa:xin:Mtail)",
+                "Ix(xb:top)",
+            ]
         # The drain current of the inner MOSFET, as the device table prints it.
         assert read["drain"]["value"] == pytest.approx(8.21e-6, rel=5e-3)
 
@@ -2220,7 +2484,8 @@ class TestSubcircuitDeviceNames:
         assert data is not None
         assert "failures" not in data
         (value,) = data["results"]["mid"]["values"]
-        assert value["value"]["signal"] == "V(xa:xin:mid)"
+        expected = "V(a:in:mid)" if rec.generation(build) == "xvii" else "V(xa:xin:mid)"
+        assert value["value"]["signal"] == expected
 
     async def test_the_bias_point_maps_each_devices_names_and_reads_it_by_path(
         self, build: str, state_no_sim: SessionState, work_dir: Path
@@ -2245,7 +2510,10 @@ class TestSubcircuitDeviceNames:
         resistors = ["xa.rd", "xa.xin.rin", "xb.rd", "xb.xin.rin"]
         assert sorted(names) == sorted([*_NESTED_MOSFETS, *resistors])
         assert all(names[r]["op_table"] is None and names[r]["raw"] for r in resistors)
-        assert names["xa.xin.mtail"] == {"op_table": "xa:xin:mtail", "raw": "xa:xin:Mtail"}
+        if rec.generation(build) == "xvii":
+            assert names["xa.xin.mtail"] == {"op_table": "m:a:in:tail", "raw": "a:in:Mtail"}
+        else:
+            assert names["xa.xin.mtail"] == {"op_table": "xa:xin:mtail", "raw": "xa:xin:Mtail"}
         (tail,) = data["results"]["tail"]["values"]
         value = tail["value"]
         table = names["xa.xin.mtail"]["op_table"]
@@ -2261,18 +2529,22 @@ class TestSubcircuitDeviceNames:
 
 def _device_op_case(build: str, *, numdgt: bool = False) -> str:
     """The recording whose log holds the device table, with ``.options
-    numdgt=7`` or without."""
+    numdgt=7`` or without: XVII prints it without ``.options logopinfo`` and
+    refuses the option."""
     variant = "_numdgt" if numdgt else ""
-    return f"log/device_op{variant}"
+    return f"log/device_op{variant}" + ("_off" if rec.generation(build) == "xvii" else "")
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 class TestOperatingPointSolves:
     def test_one_solve_is_counted_per_operating_point(self, build: str):
-        """LTspice 26 says "Direct Newton iteration succeeded in finding
-        operating point." A stepped operating point prints it once a step."""
+        """XVII says "Direct Newton iteration for .op point succeeded.", 26
+        "Direct Newton iteration succeeded in finding operating point." A
+        stepped operating point prints it once a step on 26 and once in all
+        on XVII."""
         assert count_op_iterations(rec.recorded(build, "raw/op.log")) == 1
-        assert count_op_iterations(rec.recorded(build, "raw/step_op.log")) == 3
+        stepped = 1 if rec.generation(build) == "xvii" else 3
+        assert count_op_iterations(rec.recorded(build, "raw/step_op.log")) == stepped
 
     def test_a_point_found_by_stepping_is_not_an_error(self, build: str):
         log = rec.recorded(build, "log/op_stepping.log")
@@ -2305,14 +2577,14 @@ FAILURES = {
 
 @pytest.mark.parametrize(("build", "case_id"), list(rec.per_build(list(FAILURES))))
 def test_a_failed_run_is_classified_by_its_cause(build: str, case_id: str):
-    """Each is classified by the words LTspice 26 gives it."""
+    """The two builds word every one of these differently."""
     assert rec.entry(build, case_id)["exit_code"] == 1
     errors = extract_log_diagnostics(rec.recorded(build, f"{case_id}.log"))["errors"]
     assert errors
     assert classify_failure_code(errors) == FAILURES[case_id]
 
 
-#: Runs LTspice refused before they began: the log has no "Circuit:"
+#: Runs both builds refused before they began: the log has no "Circuit:"
 #: line, and gives the reason as a parse or fatal error.
 REFUSED_BEFORE_THE_RUN = ["log/err_missing_include", "log/err_missing_lib", "deck/lib_section"]
 
@@ -2332,7 +2604,7 @@ def test_a_run_refused_before_it_began_reports_why_not_a_parse_failure(
 
 
 #: Decks LTspice refuses whose log gives the reason on a line of its own, with
-#: no "Error" in front.
+#: no "Error" in front on LTspice 26 and "Fatal Error:" in front on XVII.
 REASON_ON_A_BARE_LINE = {
     "log/err_no_analysis": "No analysis specified.",
     "deck/ac_and_tran": "More than one analysis specified.",
@@ -2342,11 +2614,14 @@ REASON_ON_A_BARE_LINE = {
 
 @pytest.mark.parametrize(("build", "case_id"), list(rec.per_build(list(REASON_ON_A_BARE_LINE))))
 def test_a_refusal_ltspice_26_states_on_a_bare_line(build: str, case_id: str):
-    """The line is extracted as the run's error, so the caller gets the
-    reason rather than only the log excerpt that holds it."""
+    """Each build's line is extracted as the run's error, so the caller gets
+    the reason rather than only the log excerpt that holds it."""
     errors = extract_log_diagnostics(rec.recorded(build, f"{case_id}.log"))["errors"]
     (error,) = errors
-    assert error == REASON_ON_A_BARE_LINE[case_id]
+    if rec.generation(build) == "xvii":
+        assert error.startswith("Fatal Error:")
+    else:
+        assert error == REASON_ON_A_BARE_LINE[case_id]
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
@@ -2366,9 +2641,9 @@ def test_the_analyses_ltspice_does_not_have_are_refused(build: str):
 _FRA_RESULT = re.compile(r"F\(0dB\) = ([0-9.]+) kHz, Phase Margin = ([0-9.]+) degrees")
 
 
-def _fra_results(work_dir: Path, state: SessionState) -> services.AnalysisSource:
-    raw = work_dir / "fra.fra_1.raw"
-    raw.write_bytes(rec.recorded("ltspice26", "raw/fra.fra_1.raw").read_bytes())
+def _fra_results(work_dir: Path, state: SessionState, run: str = "fra") -> services.AnalysisSource:
+    raw = work_dir / f"{run}.fra_1.raw"
+    raw.write_bytes(rec.recorded("ltspice26", f"raw/{run}.fra_1.raw").read_bytes())
     return services.source_for_raw_path(raw, state)
 
 
@@ -2400,6 +2675,45 @@ async def test_the_stability_recipe_on_the_negated_fra_gain_gives_ltspices_margi
     source = _fra_results(work_dir, state_no_sim)
     result = await metrics.stability(
         source, StabilityRecipe(key="loop", metric="stability", signal="-gain_1"), 0, state_no_sim
+    )
+    (margin,) = result["phase_margins"]
+    assert margin["frequency_hz"] == pytest.approx(crossover_khz * 1e3, rel=0.01)
+    assert margin["margin_deg"] == pytest.approx(margin_deg, abs=0.5)
+
+
+async def test_swapping_the_fra_analyzers_nodes_turns_its_gain_into_the_reciprocal(
+    state_no_sim: SessionState, work_dir: Path
+):
+    """raw/fra_reversed is raw/fra with the analyzer's two nodes swapped
+    (``@1 b a``). LTspice 26 records its ``gain_1`` as the reciprocal of
+    raw/fra's at every frequency: ``gain_N`` is the voltage at the analyzer's
+    first node over the one at its second."""
+    forward = await services.load_raw(_fra_results(work_dir, state_no_sim), state_no_sim)
+    reversed_ = await services.load_raw(
+        _fra_results(work_dir, state_no_sim, "fra_reversed"), state_no_sim
+    )
+    assert list(np.real(reversed_.get_axis())) == list(np.real(forward.get_axis()))
+    product = forward.get_wave("gain_1") * reversed_.get_wave("gain_1")
+    assert np.allclose(product, 1.0, rtol=1e-3)
+
+
+async def test_the_stability_recipe_on_a_reversed_fra_analyzer_reads_the_negative_reciprocal(
+    state_no_sim: SessionState, work_dir: Path
+):
+    """Facing the other way, ``-1/gain_1`` is the loop gain: the recipe on it
+    gives the crossover and phase margin LTspice printed for raw/fra. LTspice's
+    own log for the reversed analyzer prints both as inf."""
+    said = _FRA_RESULT.search(read_spice_text(rec.recorded("ltspice26", "raw/fra.log")))
+    assert said is not None
+    crossover_khz, margin_deg = (float(value) for value in said.groups())
+    reversed_log = read_spice_text(rec.recorded("ltspice26", "raw/fra_reversed.log"))
+    assert "F(0dB) = inf Megahertz, Phase Margin = inf degrees" in reversed_log
+    source = _fra_results(work_dir, state_no_sim, "fra_reversed")
+    result = await metrics.stability(
+        source,
+        StabilityRecipe(key="loop", metric="stability", signal="-1/gain_1"),
+        0,
+        state_no_sim,
     )
     (margin,) = result["phase_margins"]
     assert margin["frequency_hz"] == pytest.approx(crossover_khz * 1e3, rel=0.01)
@@ -2648,6 +2962,18 @@ async def test_every_reader_of_a_path_refuses_other_raw_beside_it(
     assert said in str(analyze_error.value)
 
 
+@pytest.mark.parametrize("case_id", ["raw/fra", "raw/fra_reversed"])
+def test_ltspice_xvii_refuses_a_frequency_response_analysis(case_id: str):
+    """The analysis came with LTspice 17.1: XVII 17.0 names the analyzer as a
+    device it does not know, whichever way it faces, writes no results, and
+    the server reads that as the run's error."""
+    assert rec.entry("ltspice17", case_id)["exit_code"] == 1
+    log = rec.recorded("ltspice17", f"{case_id}.log")
+    errors = extract_log_diagnostics(log)["errors"]
+    assert any('Unknown SPICE device type "@"' in error for error in errors)
+    assert not rec.recorded("ltspice17", f"{case_id}.fra_1.raw").exists()
+
+
 class TestCompareRuns:
     """``RawResult.compare``: how far one run's traces are from another's,
     signal by signal, the tolerance left to the caller."""
@@ -2659,8 +2985,10 @@ class TestCompareRuns:
     def test_a_compressed_run_is_read_along_its_lines(
         self, build: str, state_no_sim: SessionState, work_dir: Path
     ):
-        """LTspice 26 keeps every point of the 1 mV charge, compressed or not:
-        compared at the uncompressed run's points, its two runs are the same."""
+        """XVII keeps 13 points of the 1 mV charge, LTspice 26 every one.
+        Compared at the uncompressed run's points, the compressed run is read
+        along the lines between its own, which cut the curve by 1.5% of its
+        peak on XVII; LTspice 26's two runs are the same."""
         full = self._load(state_no_sim, build, "raw/compress_1mv_off", work_dir)
         compressed = self._load(state_no_sim, build, "raw/compress_1mv", work_dir)
 
@@ -2670,7 +2998,60 @@ class TestCompareRuns:
         assert found["span"] == [0.0, pytest.approx(5e-3)]
         assert found["points"] == full.axis().size
         row = found["signals"]["V(out)"]
-        assert row["max_abs"] == 0.0
+        if rec.generation(build) == "xvii":
+            assert row["max_rel"] == pytest.approx(0.015, abs=0.002)
+            assert 0 < row["at"] < 1e-3
+            assert row["value"] - row["other"] == pytest.approx(row["max_abs"])
+        else:
+            assert row["max_abs"] == 0.0
+
+    @pytest.mark.parametrize("case_id", ["raw/op", "raw/ac", "raw/tran"])
+    def test_the_two_builds_runs_of_one_deck_compare_signal_by_signal(
+        self, case_id: str, state_no_sim: SessionState, work_dir: Path
+    ):
+        """The two builds name every signal alike here, and agree to the last
+        bit on the operating point, to rounding on the complex AC response,
+        and on the transient where XVII's compressed run stored its points."""
+        current, xvii = (
+            self._load(state_no_sim, build, case_id, work_dir)
+            for build in ("ltspice26", "ltspice17")
+        )
+
+        found = current.compare(xvii)
+
+        assert (found["only_here"], found["only_there"]) == ([], [])
+        assert {"V(in)", "V(out)", "I(R1)", "I(V1)"} <= set(found["signals"])
+        assert {"time", "frequency"}.isdisjoint(found["signals"])
+        rows = found["signals"].values()
+        if case_id == "raw/op":
+            assert found["span"] is None and found["points"] == 1
+            assert all(row["max_abs"] == 0.0 and row["at"] is None for row in rows)
+        elif case_id == "raw/ac":
+            assert isinstance(found["signals"]["V(out)"]["value"], complex)
+            assert all(row["max_rel"] < 1e-12 for row in rows if row["max_rel"] is not None)
+        else:
+            assert found["signals"]["V(out)"]["max_rel"] > 1e-3
+
+    def test_signals_inside_subcircuits_pair_across_the_builds(
+        self, state_no_sim: SessionState, work_dir: Path
+    ):
+        """LTspice 26 writes V(xa:xin:mid) where XVII writes V(a:in:mid): the
+        same node, compared as one. A signal asked for by its path is found in
+        each as trace() finds it. Currents only one build stored are listed as
+        such."""
+        current, xvii = (
+            self._load(state_no_sim, build, "raw/subckt_names_tran_saved", work_dir)
+            for build in ("ltspice26", "ltspice17")
+        )
+
+        found = current.compare(xvii)
+        asked = current.compare(xvii, signals=["V(xa.xin.mid)", "Ix(xb.top)"])
+
+        for name in ("V(xa:xin:mid)", "Id(xa:xin:Mtail)", "I(xb:xin:Rin)", "Ix(xa:top)"):
+            assert found["signals"][name]["max_rel"] < 1e-3, name
+        assert "Is(xa:xin:Mtail)" in found["only_here"]
+        assert found["only_there"] == []
+        assert list(asked["signals"]) == ["V(xa:xin:mid)", "Ix(xb:top)"]
 
     def test_a_stepped_run_is_compared_step_for_step(
         self, state_no_sim: SessionState, work_dir: Path
@@ -2703,9 +3084,9 @@ class TestCompareRuns:
 @pytest.mark.parametrize("case_id", ["log/meas_deriv_when", "log/meas_deriv_when_step"])
 def test_a_deriv_when_prints_the_derivative_and_its_point(build: str, case_id: str):
     """RC is 100 us charging to 1 V, so where V(out) crosses 0.5 its slope is
-    5000 V/s, at 69 us. LTspice 26 labels the line ``V(out)=``, prints the
-    derivative after ``=`` and the point after a lowercase ``at``, as it
-    prints a DERIV ... AT, alone and in a stepped
+    5000 V/s, at 69 us. LTspice 26 labels the line ``V(out)=``, XVII
+    ``D(v(out))=``. Both print the derivative after ``=`` and the point after
+    a lowercase ``at``, as they print a DERIV ... AT, alone and in a stepped
     table's ``at`` column: the derivative is the result, with the deck known
     or not."""
     data = cast(dict[str, Any], parse_measurements(rec.recorded(build, f"{case_id}.log")))
@@ -2755,8 +3136,10 @@ def test_a_stepped_when_table_never_prints_a_level_beside_a_point(build: str):
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_step_where_a_when_finds_no_crossing(build: str):
     """LTspice 26 prints ``failed`` in the row of a step where a stepped WHEN
-    finds no crossing; the step gives no number and the measurement is
-    listed as failed."""
+    finds no crossing. XVII prints ``0``, as it would print a crossing at
+    0 s, so the log does not tell the two apart: the step's result is not
+    established, and no reader gives 0 as the answer. It is not listed as
+    failed, which means LTspice printed ``failed``."""
     data = cast(
         dict[str, Any], parse_measurements(rec.recorded(build, "log/meas_when_step_fails.log"))
     )
@@ -2766,10 +3149,18 @@ def test_a_step_where_a_when_finds_no_crossing(build: str):
     read = answered(build, data, deck)
     entry = read["measurements"]["w_one"]
     assert entry["answer"] == "value"
-    assert second is None
-    assert entry["values"] == [first, None]
-    assert read["failed_measurements"] == ["w_one"]
-    # A log read with no producer known reads the same.
+    if rec.generation(build) == "xvii":
+        assert second == 0.0  # what XVII printed
+        assert entry["values"] == [first, None]
+        assert entry["not_established"]["steps"] == [1]
+        assert "XVII" in entry["not_established"]["reason"]
+        assert read["failed_measurements"] == []
+    else:
+        assert second is None
+        assert entry["values"] == [first, None]
+        assert "not_established" not in entry
+        assert read["failed_measurements"] == ["w_one"]
+    # A log read with no producer known may be XVII's: its 0 is not taken.
     unknown = cast(Any, answered_measurements(cast(Any, data), Producer(None, None, None)))[
         "measurements"
     ]["w_one"]
@@ -2778,13 +3169,17 @@ def test_a_step_where_a_when_finds_no_crossing(build: str):
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_a_measurement_named_with_punctuation(build: str):
-    """A measurement named with a dot: the log prints the name as written and
-    the crossing after AT, and the measurement reads under that name, its
-    crossing the result. One named with a dash LTspice 26 refuses with
-    "syntax error"."""
-    assert rec.entry(build, "log/meas_name_dash")["exit_code"] == 1
-    assert "syntax error" in read_log_text(rec.recorded(build, "log/meas_name_dash.log"))
-    for case_id in ["log/meas_name_dot"]:
+    """A measurement named with a dot (both builds) or a dash (XVII; LTspice
+    26 refuses the deck with "syntax error"): the log prints the name as
+    written and the crossing after AT, and the measurement reads under that
+    name, its crossing the result."""
+    taken = ["log/meas_name_dot"]
+    if rec.generation(build) == "xvii":
+        taken.append("log/meas_name_dash")
+    else:
+        assert rec.entry(build, "log/meas_name_dash")["exit_code"] == 1
+        assert "syntax error" in read_log_text(rec.recorded(build, "log/meas_name_dash.log"))
+    for case_id in taken:
         text = read_log_text(rec.recorded(build, f"{case_id}.log"))
         (name,) = re.findall(r"^(t[.-]\w+): v\(out\)=0\.5 AT ", text, re.M | re.I)
         data = cast(dict[str, Any], parse_measurements(rec.recorded(build, f"{case_id}.log")))
@@ -2810,14 +3205,18 @@ def test_a_bsim3_device_table_gives_charge_derivatives_not_capacitances(
     build: str, tmp_path: Path
 ):
     """LTspice 26 prints the device table of an ``.op`` only under
-    ``.options logopinfo``. For a BSIM3 device it prints the overlap
-    capacitances and the charge
+    ``.options logopinfo``; XVII prints it without and refuses the option.
+    For a BSIM3 device both print the overlap capacitances and the charge
     derivatives dQ/dV, and no Cgs, Cgd or Cgb. The derivatives with respect
     to the gate are the capacitances an AC run measures at the terminals:
     ``dQgdVgb`` the gate's to everything, ``-dQddVgb`` the drain's and
     ``-dQbdVgb`` the bulk's, at 1 MHz from the 0 V sources' currents."""
-    case_id = "log/mos_charges_op"
-    other = "log/mos_charges_op_plain"
+    case_id = (
+        "log/mos_charges_op"
+        if rec.generation(build) == "current"
+        else ("log/mos_charges_op_plain")
+    )
+    other = "log/mos_charges_op_plain" if case_id == "log/mos_charges_op" else "log/mos_charges_op"
     assert read_device_op_points(rec.recorded(build, f"{other}.log")) == {}
     table = read_device_op_points(rec.recorded(build, f"{case_id}.log"))
     assert not {"@m1[cgs]", "@m1[cgd]", "@m1[cgb]"} & set(table)
@@ -2837,24 +3236,36 @@ def test_a_bsim3_device_table_gives_charge_derivatives_not_capacitances(
 def test_a_time_step_that_collapses_part_way(build: str):
     """LTspice 26 warns that it relaxed its tolerance from 5 us, then fails with
     "Convergence Failure: Time step too small; time = 5e-06" and "Simulation
-    Failed: Iteration limit reached". It is a convergence failure, and the raw
-    is kept up to 5 us."""
+    Failed: Iteration limit reached". XVII writes its fatal error on the line of
+    its "Heightened Def Con" progress, with no line break between them, and the
+    error is read as on a line of its own. Both are a convergence failure, and
+    both keep the raw up to 5 us."""
     case_id = "log/timestep_collapse_mid"
     assert rec.entry(build, case_id)["exit_code"] == 1
     text = read_log_text(rec.recorded(build, f"{case_id}.log"))
     diagnostics = extract_log_diagnostics(rec.recorded(build, f"{case_id}.log"))
     assert classify_failure_code(diagnostics["errors"])[0] == "convergence_failed"
-    assert "Def Con" not in text
-    assert "Simulation tolerance relaxed to achieve convergence from" in text
-    assert "Convergence Failure:  Time step too small; time = 5e-06" in text
+    if rec.generation(build) == "xvii":
+        (line,) = [line for line in text.splitlines() if "Def Con" in line]
+        assert re.fullmatch(
+            r"Heightened Def Con from 5e-006 \++Fatal Error: Analysis:  Time step too small; "
+            r'time = 5e-006, timestep = 1\.25e-019: trouble with node "a"',
+            line,
+        ), line
+        assert diagnostics["errors"] == [line[line.index("Fatal Error:") :]]
+    else:
+        assert "Def Con" not in text
+        assert "Simulation tolerance relaxed to achieve convergence from" in text
+        assert "Convergence Failure:  Time step too small; time = 5e-06" in text
 
 
-#: The device table's name for D1 inside the block placed as U1: LTspice 26
-#: writes the path (U1 without the X the export gives it).
-BLOCK_DEVICE_IN_THE_TABLE = "@u1:d1[id]"
+#: The device table's name for D1 inside the block placed as U1, by build:
+#: LTspice 26 writes the path (U1 without the X the export gives it), XVII the
+#: element letter, the instance and the device's name without its letter.
+BLOCK_DEVICE_IN_THE_TABLE = {"current": "@u1:d1[id]", "xvii": "@d:u1:1[id]"}
 
 
-#: What ``api.device_op_points`` calls that device: the
+#: What ``api.device_op_points`` calls that device on both builds: the
 #: instance as the export names it without the ``§`` (``XU1``), then D1.
 BLOCK_DEVICE_NAMED_BY_THE_API = "xu1.d1"
 
@@ -2863,15 +3274,27 @@ BLOCK_DEVICE_NAMED_BY_THE_API = "xu1.d1"
 def test_a_device_inside_a_block_not_named_with_x(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
-    """LTspice 26 prints the table only under ``.options logopinfo``. The
-    export names the block X§U1. The API reads the device by the path with the
-    X the export gives U1, and keeps the table's own name beside it."""
-    shown = "export/hier_device_logopinfo"
-    other = "export/hier_device_plain"
-    assert read_device_op_points(rec.recorded(build, f"{other}.log")) == {}
+    """LTspice 26 prints the table only under ``.options logopinfo``, which
+    XVII refuses ("unrecognized option") and prints the table without. Both
+    exports name the block X§U1 (26) or XU1 (XVII). The API reads the device
+    by one name on both builds, the path with the X the export gives U1, and
+    keeps the table's own name beside it."""
+    generation = rec.generation(build)
+    shown = (
+        "export/hier_device_logopinfo" if generation == "current" else "export/hier_device_plain"
+    )
+    other = (
+        "export/hier_device_plain"
+        if shown == "export/hier_device_logopinfo"
+        else ("export/hier_device_logopinfo")
+    )
+    if generation == "xvii":
+        assert rec.entry(build, other)["exit_code"] == 1
+    else:
+        assert read_device_op_points(rec.recorded(build, f"{other}.log")) == {}
     points = read_device_op_points(rec.recorded(build, f"{shown}.log"))
     assert points == {
-        BLOCK_DEVICE_IN_THE_TABLE.replace("[id]", f"[{p}]"): v
+        BLOCK_DEVICE_IN_THE_TABLE[generation].replace("[id]", f"[{p}]"): v
         for p, v in (("id", 2.26e-3), ("vd", 0.676), ("req", 11.5), ("cap", 0.0))
     }
     log = work_dir / "hier_device.log"
@@ -2879,4 +3302,4 @@ def test_a_device_inside_a_block_not_named_with_x(
     by_device = SyncApi(state_no_sim).device_op_points(log)
     name = BLOCK_DEVICE_NAMED_BY_THE_API
     assert by_device == {name: {"id": 2.26e-3, "vd": 0.676, "req": 11.5, "cap": 0.0}}
-    assert by_device.table_names == {name: BLOCK_DEVICE_IN_THE_TABLE[1:-4]}
+    assert by_device.table_names == {name: BLOCK_DEVICE_IN_THE_TABLE[generation][1:-4]}

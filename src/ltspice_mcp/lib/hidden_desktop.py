@@ -9,8 +9,8 @@ continuously.
 
 A process started on another desktop has its windows there and nowhere else,
 so it cannot take the focus of the desktop someone is working at: started so,
-LTspice 26 was never the foreground window, and it ran, exported and wrote
-its files as usual. ``subprocess`` cannot ask for
+neither LTspice 26 nor LTspice XVII was ever the foreground window, and both
+ran, exported and wrote their files as usual. ``subprocess`` cannot ask for
 that, because ``STARTUPINFO.lpDesktop`` is not among the fields it passes on,
 so this module calls ``CreateProcessW`` itself.
 

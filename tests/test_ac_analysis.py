@@ -900,19 +900,6 @@ class TestIntegrateNoise:
         assert r["f_start_used"] == pytest.approx(100.0)
         assert r["f_end_used"] == pytest.approx(200.0)
 
-    def test_band_edges_between_samples_are_integrated_to(self):
-        # The sample a sweep stores for 100 Hz may be 100.00000000000004; the
-        # band still ends at 100, not at the sample before it.
-        freqs = 10.0 ** np.linspace(0.0, 3.0, 31) * (1 + 1e-15)
-        freqs[20] = np.nextafter(100.0, 200.0)
-        r = integrate_noise(freqs, np.full_like(freqs, 1e-9), 10.0, 100.0)
-        assert r["f_start_used"] == pytest.approx(10.0)
-        assert r["f_end_used"] == 100.0
-        assert r["total_rms"] == pytest.approx(1e-9 * math.sqrt(90.0), rel=1e-9)
-        # A 1/f band whose edges fall well inside a coarse sweep's intervals.
-        r = integrate_noise(freqs, 1e-9 / np.sqrt(freqs), 13.0, 110.0)
-        assert r["total_rms"] == pytest.approx(1e-9 * math.sqrt(math.log(110 / 13)), rel=0.01)
-
     def test_out_of_range_band_clips_and_warns(self):
         freqs = np.linspace(10.0, 1000.0, 100)
         density = np.full_like(freqs, 1e-9)
@@ -1063,20 +1050,3 @@ class TestComputeReturnLoss:
         f, H = self._flat(50 + 0j)
         with pytest.raises(ValueError, match="z0"):
             compute_return_loss(f, H, z0=0.0, at_hz=1e7)
-
-
-def test_a_narrow_dip_below_minus_180_is_two_crossings() -> None:
-    """A voltage-mode buck loop with a type III compensator: the phase dips to
-    -182 degrees for less than 0.1 decade around the LC resonance, 23 dB above
-    unity, and the loop is stable with 68 degrees at crossover."""
-    f = np.logspace(2, 6, 1601)
-    s = 2j * np.pi * f
-    load = 1 / (1 / 3.3 + 1 / (0.02 + 1 / (s * 220e-6)))
-    plant = 12 * load / (s * 22e-6 + load)
-    zin = 1 / (1 / 10e3 + 1 / (300 + 1 / (s * 3.3e-9)))
-    zfb = 1 / (1 / (8.2e3 + 1 / (s * 4.7e-9)) + s * 47e-12)
-    found = compute_stability_metrics(f, plant * zfb / zin)
-    directions = [c["direction"] for c in found["phase_180_crossovers"]]
-    assert directions == ["falling", "rising"]
-    assert found["stability"] == "conditional"
-    assert found["phase_margin_worst_deg"] == pytest.approx(68.1, abs=0.3)

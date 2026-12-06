@@ -2,10 +2,7 @@
   "venvPath": ".",
   "venv": ".venv",
   "pythonVersion": "3.11",
-  "include": [
-    "src",
-    "tests"
-  ],
+  "include": ["src", "tests"],
   "typeCheckingMode": "standard",
   "reportMissingImports": true,
   "reportUnusedVariable": "warning",
@@ -13,14 +10,8 @@
   "executionEnvironments": [
     {
       "root": "tests",
-      "extraPaths": [
-        "."
-      ],
+      "extraPaths": ["."],
       "reportPrivateUsage": "none"
     }
-  ],
-  "exclude": [
-    "src/ltspice_knowhow",
-    "knowhow"
   ]
 }

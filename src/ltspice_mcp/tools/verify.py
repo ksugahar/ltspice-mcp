@@ -71,6 +71,7 @@ import asyncio
 import contextlib
 import functools
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -94,7 +95,11 @@ from ltspice_mcp.lib import (
 from ltspice_mcp.lib.asc_document import is_asc
 from ltspice_mcp.lib.continuation import Unfilled, call_to_continue
 from ltspice_mcp.lib.deck_prep import asc_export_lock, stage_sheet_copy
-from ltspice_mcp.lib.encoding import read_spice_text_with_encoding, refused_sheet_mark_note
+from ltspice_mcp.lib.encoding import (
+    exported_from_sheet,
+    read_spice_text_with_encoding,
+    refused_sheet_mark_note,
+)
 from ltspice_mcp.lib.families import DISPLAY
 from ltspice_mcp.lib.filelock import circuit_file_lock, path_lock
 from ltspice_mcp.lib.hierarchy import SemanticProfile
@@ -102,6 +107,7 @@ from ltspice_mcp.lib.lint_rules import (
     MEAS_ANGLE_REASON,
     deck_generator,
     definition_sites,
+    export_writer,
     meas_angle_sites,
     rule_severity,
     unreadable_card_sites,
@@ -124,6 +130,7 @@ from ltspice_mcp.lib.netlist_graph import (
     compare_graphs,
     parse_netlist_graph,
 )
+from ltspice_mcp.lib.presenter import SourceStamp, stamp_sources
 from ltspice_mcp.lib.raster import RenderedImage
 from ltspice_mcp.lib.reply_cuts import CUT, ITEMS, NEVER
 from ltspice_mcp.lib.schematic_scene import (
@@ -132,7 +139,7 @@ from ltspice_mcp.lib.schematic_scene import (
     build_scene,
     sheet_view,
 )
-from ltspice_mcp.lib.services import session_ltspice_builds, session_reader
+from ltspice_mcp.lib.services import cp1252_ltspice, session_ltspice_builds, session_reader
 from ltspice_mcp.lib.sheet_findings import (
     RULES,
     Finding,
@@ -141,6 +148,7 @@ from ltspice_mcp.lib.sheet_findings import (
     findings as sheet_findings,
 )
 from ltspice_mcp.lib.simulator import DEFAULT_FAMILY, family_for
+from ltspice_mcp.lib.simulator_build import executable_identity, is_cp1252_ltspice_build
 from ltspice_mcp.lib.spice_lex import DefinitionRule, SpiceCard, SpiceLexError, lex_deck
 from ltspice_mcp.lib.spice_lex_ops import (
     MICRO_SIGN_READERS,
@@ -157,6 +165,7 @@ from ltspice_mcp.lib.spice_validator import (
     validate_netlist_repeated_references,
 )
 from ltspice_mcp.lib.stored_values import (
+    CP1252_BUILD,
     NOT_CHECKED_SCHEMA,
     SHEET_UNREAD,
     SUMMARIES_SCHEMA,
@@ -180,6 +189,8 @@ from ltspice_mcp.tools._base import (
     REPEATABLE_CHANGE_ANNOTATIONS,
     REPEATED_REFERENCE_SCHEMA,
     RULES_RUN_SCHEMA,
+    SOURCE_CHANGED_SCHEMA,
+    SOURCE_NOT_CHECKED_SCHEMA,
     STORED_ANSWER_SCHEMA,
     WARNINGS_SCHEMA,
     CallOutcome,
@@ -196,15 +207,18 @@ from ltspice_mcp.tools._base import (
     image_content,
     make_include_resolver,
     not_sent,
-    open_stored_page,
     open_window_call,
     outcome_of,
     outcome_schema,
+    page_answer,
     path_denied_text,
+    present_pages,
     present_reply,
-    present_stored_page,
+    read_page,
+    register_page_reader,
     registry,
     render_scene_artifact,
+    reply_target,
     resolve_reference,
     safe_path,
     sandboxed,
@@ -267,6 +281,34 @@ STRUCTURAL_DELTA_PROPS: dict[str, Any] = {
         "description": (
             "Subcircuit instances matched across the X LTspice puts before an instance "
             "name on export (Xd as X§Xd or XXd). Not a difference."
+        ),
+    },
+    "components_ambiguous": {
+        "type": "array",
+        CUT: ITEMS,
+        "items": {
+            "type": "object",
+            "properties": {
+                "before": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    CUT: NEVER,
+                    "description": "The parts in the baseline, as written.",
+                },
+                "after": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    CUT: NEVER,
+                    "description": "The parts in the compared deck, as written.",
+                },
+                "subckt": _SCOPE_FIELD,
+            },
+            "required": ["before", "after"],
+        },
+        "description": (
+            "Parts not compared because their name without LTspice's § stands for "
+            "more than one part on a side (R§Load and RL§oad against RLoad), so which "
+            "is which is not known. A difference."
         ),
     },
     "components_changed": {
@@ -722,7 +764,7 @@ _DUPLICATE_SUBCKT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
         "A subcircuit defined more than once, read as the session's simulator "
-        "reads it: ngspice keeps the first, and LTspice refuses two in one deck. "
+        "reads it: ngspice keeps the first, LTspice XVII the last of two in one deck. "
         "A fact, not a difference: it does not change 'equivalent'."
     ),
     "properties": {
@@ -855,8 +897,35 @@ COMPARISON_SCHEMA: dict[str, Any] = {
             "items": _RENAMED_INSTANCE_SCHEMA,
             "description": (
                 "equivalence: subcircuit instances matched across the X LTspice puts "
-                "before an instance name on export (Xe as X§Xe, read XXe). Not a "
+                "before an instance name on export (Xe as X§Xe or XXe). Not a "
                 "difference."
+            ),
+        },
+        "ambiguous": {
+            "type": "array",
+            CUT: ITEMS,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "reference_refs": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        CUT: NEVER,
+                        "description": "The parts in the reference, as written.",
+                    },
+                    "candidate_refs": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        CUT: NEVER,
+                        "description": "The parts in this circuit, as written.",
+                    },
+                },
+                "required": ["reference_refs", "candidate_refs"],
+            },
+            "description": (
+                "equivalence: parts not compared because their name without LTspice's § "
+                "stands for more than one part on a side, so which is which is not "
+                "known. Makes 'equivalent' false."
             ),
         },
         "retyped": {
@@ -945,6 +1014,8 @@ _OUTPUT_SCHEMA: dict[str, Any] = {
         "cut": CUT_SCHEMA,
         "stored_answer": STORED_ANSWER_SCHEMA,
         "page_of": PAGE_OF_SCHEMA,
+        "source_changed": SOURCE_CHANGED_SCHEMA,
+        "source_not_checked": SOURCE_NOT_CHECKED_SCHEMA,
         "comparison": COMPARISON_SCHEMA,
         "export": _EXPORT_SCHEMA,
         "render": _RENDER_SCHEMA,
@@ -1145,18 +1216,18 @@ class VerifyCircuitInput(ToolInput):
 
 
 VERIFY_DESCRIPTION = (
-    "Check a circuit file, and optionally render it. It does not change the file "
-    "it checks, or write next to it unless export_to='sidecar'. For a "
+    "Check a circuit file, and optionally render it. It does not change the file, "
+    "or write next to it unless export_to='sidecar'. For a "
     "netlist: SPICE syntax, directive and element arity, non-ASCII "
     "value suffixes such as µ, and connectivity "
     "facts — nodes wired to one terminal, V()/I() naming something no element "
     "declares, nets with no DC path to ground, a parameter given twice. For an .asc: symbol "
     "and pin resolution, the authoritative LTspice netlist export (which silently "
     "drops wires the file appears to contain), geometric layout facts (overlapping "
-    "bodies, wires through a body, floating pins, dangling wire ends and labels, a "
-    "wire drawn twice), and quality facts (net connected only by label stubs with "
-    "no drawn wire; text or a label anchored inside a symbol; stacked directives; "
-    "a part giving a parameter twice; a byte order mark LTspice rejects). Supply "
+    "bodies, wires through a body, floating pins, open A-device pins, dangling wire "
+    "ends and labels, a wire drawn twice), and quality facts (net connected only by "
+    "label stubs with no drawn wire; text or a label anchored inside a symbol; "
+    "stacked directives; a part giving a parameter twice; a byte order mark LTspice rejects). Supply "
     "'compare' to compare against a known-good netlist: wiring, values and "
     "directives (equivalence), or a node-blind delta (structural_diff). "
     "Every fixable finding carries its location and subject. in_ltspice also "
@@ -1385,8 +1456,9 @@ def _micro_sign_observation(
 ) -> dict[str, Any]:
     """One file's micro-sign suffixes as a single fact, for a reader known to read them."""
     readers = (
-        # LTspice reads these signs as micro (stored_values).
-        f"LTspice reads them as micro in {encoding}, and 'u' is "
+        # Every recorded build reads these signs as micro (stored_values), as
+        # LTspice XVII does a cp1252 B5 or a UTF-16 sign.
+        f"Every recorded LTspice build reads them as micro in {encoding}, and 'u' is "
         "micro in every encoding and to every simulator."
         if not readings_of_sites(sites, encoding)
         else MICRO_SIGN_READERS
@@ -1418,6 +1490,7 @@ def _value_suffix_findings(
     text: str,
     encoding: str,
     *,
+    cp1252_reader: str | None,
     exported: bool = False,
     builds: SessionBuilds | None = None,
 ) -> list[dict[str, Any]]:
@@ -1432,20 +1505,30 @@ def _value_suffix_findings(
     it means.
 
     A micro sign is micro to a reader that decodes the file in the encoding it
-    was written in. The file's micro signs are one observation, with their
-    count and lines and how LTspice reads them (``stored_values``), which
-    leaves the outcome alone, except in an ``exported`` netlist: LTspice
-    writes a part's ``u`` suffix as a micro sign there whatever the sheet
-    spells, so the sheet cannot change it. ``encoding`` is the codec the file decoded
+    was written in. It is a warning per value only when a reader this server
+    knows of decodes it otherwise: an LTspice XVII the session drives
+    (``cp1252_reader``, from ``services.cp1252_ltspice``) or the one the deck
+    shows exported it (``export_writer``), where ``stored_values`` says that
+    build reads the value otherwise or that no recording shows how it reads
+    it. Otherwise
+    the file's micro signs are one observation, with their count and lines,
+    which leaves the outcome alone, except in an ``exported`` netlist: both
+    builds write a part's ``u`` suffix as a micro sign there whatever the
+    sheet spells, so the sheet cannot change it, and only a reader that
+    misreads it is worth a finding. ``encoding`` is the codec the file decoded
     as. ``cards`` has its title card dropped already.
     """
     sites = value_suffix_sites(cards)
     if not sites:
         return []
     generated_by = deck_generator(text)
+    writer = export_writer(text)
+    if cp1252_reader is None and writer and is_cp1252_ltspice_build(writer):
+        cp1252_reader = writer
     # Which builds read each micro sign otherwise is stored_values' answer,
-    # from the recordings; the observation gives its reading by every build
-    # the session may run (``builds``).
+    # from the recordings; each value's finding gives its reading by every
+    # build the session may run (``builds``), and a value the cp1252 reader
+    # reads otherwise is a warning, as before.
     by_site: dict[tuple[int, int], list[OtherReading]] = {}
     for reading in readings_of_sites([site for site in sites if site.micro], encoding, file=path):
         by_site.setdefault((reading.line, reading.offset), []).append(reading)
@@ -1453,13 +1536,23 @@ def _value_suffix_findings(
     findings: list[dict[str, Any]] = []
     micro: list[ValueSuffixSite] = []
     for site in sites:
-        if site.micro:
+        readings = by_site.get((site.line, site.offset), []) if site.micro else []
+        misread = cp1252_reader is not None and any(
+            reading.build == CP1252_BUILD for reading in readings
+        )
+        if site.micro and not misread:
             micro.append(site)
             continue
         evidence = value_suffix_evidence(site, generated_by=generated_by)
         evidence["card"] = site.card.body
         evidence["encoding"] = encoding
-        if site.mojibake:
+        if misread:
+            evidence["reader"] = cp1252_reader
+            evidence["read_otherwise"] = value_readings(
+                readings, {CP1252_BUILD: None, **session}
+            )
+            rule_id, severity = "value_suffix_micro_sign", "warning"
+        elif site.mojibake:
             rule_id, severity = "value_suffix_mojibake", rule_severity("value-suffix-mojibake")
         else:
             rule_id, severity = "value_suffix_nonascii", rule_severity("value-suffix-nonascii")
@@ -1489,6 +1582,7 @@ def _syntax_findings(
     deck: _LexedDeck,
     encoding: str,
     *,
+    cp1252_reader: str | None,
     family: str,
     definitions: DefinitionRule,
     builds: SessionBuilds | None = None,
@@ -1548,7 +1642,11 @@ def _syntax_findings(
         _rule_finding(issue, path, rule_id="element_arity", severity=str(issue["severity"]))
         for issue in validate_netlist_arity(deck.cards, simulator=simulator)
     )
-    findings.extend(_value_suffix_findings(deck.cards, path, text, encoding, builds=builds))
+    findings.extend(
+        _value_suffix_findings(
+            deck.cards, path, text, encoding, cp1252_reader=cp1252_reader, builds=builds
+        )
+    )
     if simulator == "LTspice":
         findings.extend(_meas_angle_findings(deck.cards, path))
     # The linter's subckt-defined-twice rules: the same sites, severity and
@@ -1773,7 +1871,9 @@ def _byte_order_mark_findings(scene: Scene, path: Path) -> list[dict[str, Any]]:
 
 def _create_netlist(simulator_cls: Any, asc_path: Path, timeout: float) -> Path:
     """Drive LTspice to export ``asc_path`` to a sibling ``.net``."""
-    return Path(simulator_cls.create_netlist(str(asc_path), timeout=timeout))
+    net_path = Path(simulator_cls.create_netlist(str(asc_path), timeout=timeout))
+    exported_from_sheet(net_path)
+    return net_path
 
 
 def _export_if_written(simulator_cls: Any, asc_path: Path, timeout: float) -> Path | None:
@@ -1810,13 +1910,17 @@ def _file_digest(path: Path, length: int | None = None) -> str | None:
     return digest[:length] if length is not None else digest
 
 
-def _exported_value_suffix_findings(net_path: Path) -> list[dict[str, Any]]:
+def _exported_value_suffix_findings(
+    net_path: Path, *, cp1252_reader: str | None
+) -> list[dict[str, Any]]:
     """Value-suffix findings over an exported netlist.
 
-    LTspice writes a part's value suffix ``u`` as a micro sign in the export
-    (the recorded ``benchmark/nmos_mirror_drawn`` export of a sheet whose
-    value is ``100u``), in UTF-8 (C2 B5), which it reads back as micro: the
-    build that wrote them reads them as meant.
+    Both builds write a part's value suffix ``u`` as a micro sign in the
+    export (the recorded ``benchmark/nmos_mirror_drawn`` export of a sheet
+    whose value is ``100u``), LTspice 24 and later in UTF-8 (C2 B5), which
+    they read back as micro. Those micro signs are reported only as a warning
+    per value for a reader that misreads them, an LTspice XVII decoding a
+    UTF-8 export as cp1252; the build that wrote them reads them as meant.
     """
     try:
         text, encoding = read_spice_text_with_encoding(net_path)
@@ -1827,6 +1931,7 @@ def _exported_value_suffix_findings(net_path: Path) -> list[dict[str, Any]]:
         net_path,
         text,
         encoding,
+        cp1252_reader=cp1252_reader,
         exported=True,
     )
 
@@ -1840,7 +1945,9 @@ class _MeasuredNetlist(NamedTuple):
     findings: list[dict[str, Any]]
 
 
-def _measure_netlist(net_path: Path, reader: SemanticProfile) -> _MeasuredNetlist | None:
+def _measure_netlist(
+    net_path: Path, *, cp1252_reader: str | None, reader: SemanticProfile
+) -> _MeasuredNetlist | None:
     """Component count, net count, digest and value-suffix findings of a
     just-exported netlist.
 
@@ -1860,7 +1967,7 @@ def _measure_netlist(net_path: Path, reader: SemanticProfile) -> _MeasuredNetlis
         components,
         nets,
         _file_digest(net_path),
-        _exported_value_suffix_findings(net_path),
+        _exported_value_suffix_findings(net_path, cp1252_reader=cp1252_reader),
     )
 
 
@@ -1884,6 +1991,8 @@ async def _run_export(
     state: SessionState,
     export_to: str,
     simulator_cls: Any,
+    *,
+    cp1252_reader: str | None,
 ) -> _ExportOutcome:
     """Export a schematic to a netlist, managed (scratch copy) or sidecar (in place).
 
@@ -1928,7 +2037,9 @@ async def _run_export(
                     )
                     warnings.extend(diff_warnings)
                 net_path = new_path
-                measured = await asyncio.to_thread(_measure_netlist, net_path, reader=reader)
+                measured = await asyncio.to_thread(
+                    _measure_netlist, net_path, cp1252_reader=cp1252_reader, reader=reader
+                )
         else:
             scratch = (
                 _scratch_dir(state, "export") / f"{asc_path.stem}.{_file_digest(asc_path, 8)}"
@@ -1940,7 +2051,9 @@ async def _run_export(
                 net_path = await asyncio.to_thread(
                     _create_netlist, simulator_cls, staged_asc, timeout
                 )
-                measured = await asyncio.to_thread(_measure_netlist, net_path, reader=reader)
+                measured = await asyncio.to_thread(
+                    _measure_netlist, net_path, cp1252_reader=cp1252_reader, reader=reader
+                )
                 if measured is not None:
                     delta, diff_warnings = await _diff_vs_last_managed(asc_path, net_path, state)
                     if delta is not None:
@@ -2050,6 +2163,8 @@ def _diff_vs_prior(
     stamp = hashlib.sha256(prior_bytes).hexdigest()[:12]
     prior_path = scratch / f"prior-{new_path.stem}.{stamp}.net"
     prior_path.write_bytes(prior_bytes)
+    # A previous export of the same sheet: its reading is the sheet's.
+    exported_from_sheet(prior_path)
     try:
         delta, warnings, _both_parsed, _unread, _readings = _structural_diff(prior_path, new_path)
         moved, not_compared = _connections_since(prior_path, new_path, state)
@@ -2391,7 +2506,9 @@ def compare_netlists(
         stated, unchecked = _sheet_readings(
             readings, reference, candidate, ref_source, cand_source
         )
-        comparison["values_read_otherwise"] = summaries(stated, session_ltspice_builds(state))
+        comparison["values_read_otherwise"] = summaries(
+            stated, session_ltspice_builds(state)
+        )
         comparison["values_read_otherwise_not_checked"] = unchecked
     return compared
 
@@ -2909,6 +3026,17 @@ async def evaluate_verify_circuit(
         deck = await asyncio.to_thread(_lexed_deck, text)
         observations.extend(deck.notes)
 
+    # The LTspice this session drives, when it decodes decks as cp1252: the one
+    # reader known to misread a UTF-8 micro sign. Identified off the loop (the
+    # first identification in a process digests the executable), and only for
+    # a check that reads value suffixes.
+    cp1252_reader: str | None = None
+    ltspice = state.available_simulators.get("ltspice")
+    if ltspice is not None and (wanted.get("syntax") or wanted.get("export")):
+        executable = await asyncio.to_thread(executable_identity, ltspice)
+        # Off the loop: it may read the program file (its version resource).
+        cp1252_reader = await asyncio.to_thread(cp1252_ltspice, state, executable)
+
     if wanted.get("syntax") and decoded is not None and deck is not None:
         text, encoding = decoded
         # The simulator a run_experiments call with no override would use, by
@@ -2934,6 +3062,7 @@ async def evaluate_verify_circuit(
                 path,
                 deck,
                 encoding,
+                cp1252_reader=cp1252_reader,
                 family=family,
                 definitions=reader.subckt_rule,
                 builds=await asyncio.to_thread(session_ltspice_builds, state),
@@ -3015,7 +3144,9 @@ async def evaluate_verify_circuit(
             if simulator_cls is None:
                 skip("export", "LTspice not detected")
             else:
-                export = await _run_export(path, state, args.export_to, simulator_cls)
+                export = await _run_export(
+                    path, state, args.export_to, simulator_cls, cp1252_reader=cp1252_reader
+                )
                 observations.extend(export.observations)
                 warnings.extend(export.warnings)
                 findings.extend(export.findings)
@@ -3134,16 +3265,12 @@ def _answer_snapshot(args: VerifyCircuitInput, state: SessionState) -> dict[str,
     symbols, includes, libraries and export the findings also depend on are
     not in it, and a page's hint says so."""
     snapshot: dict[str, Any] = {"path": args.path}
-    path = sandboxed(args.path, state)
+    path, reference = _checked_files(args, state)
     if path is not None:
         snapshot["path"] = str(path)
         with contextlib.suppress(OSError):
             snapshot["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if args.compare is not None:
-        try:
-            reference = resolve_reference(args.compare.reference, state)
-        except PathSecurityError:
-            return snapshot
+    if reference is not None:
         if isinstance(reference, Path):
             with contextlib.suppress(OSError):
                 snapshot["reference_sha256"] = hashlib.sha256(reference.read_bytes()).hexdigest()
@@ -3227,9 +3354,11 @@ async def _present_answer(
     evaluation: VerifyCircuitEvaluation,
     snapshot: Callable[[], dict[str, Any]],
     state: SessionState,
+    stamps: tuple[SourceStamp, ...] = (),
 ) -> types.CallToolResult:
     """The reply for a complete answer: whole when it fits the reply target,
-    else stored and cut by the presenter."""
+    else stored and cut by the presenter, with ``stamps``, the source files'
+    stamps taken before it was computed, which its pages check."""
     if evaluation.is_error:
         result = format_response(evaluation.data)
         result.is_error = True
@@ -3241,6 +3370,7 @@ async def _present_answer(
             snapshot=snapshot,
             state=state,
             annotate=_say_how_to_read_the_rest,
+            stamps=stamps,
         )
     if evaluation.inline_image is not None:
         result.content.append(image_content(evaluation.inline_image))
@@ -3268,24 +3398,59 @@ async def handle_verify_circuit(
     was computed from. The argument stays until the next breaking release.
     """
     if args.findings_cursor is not None:
-        stored, pointer, offset = await open_stored_page(
-            args.findings_cursor,
-            tool="verify_circuit",
-            schema=_OUTPUT_SCHEMA,
-            state=state,
-            gone=_CHECK_AGAIN,
-        )
-        _refuse_another_circuit(stored, args.path, state)
-        return await present_stored_page(
-            stored,
-            pointer,
-            offset,
-            schema=_OUTPUT_SCHEMA,
-            state=state,
-            annotate=_say_how_to_read_the_rest,
-        )
+        target = reply_target(state)
+        found = await read_page(args.findings_cursor, state, target=target)
+        page = page_answer(found, args.findings_cursor, tool="verify_circuit")
+        assert page.page is not None
+        _refuse_another_circuit(page.page.stored, args.path, state)
+        return format_response(await present_pages([page], target=target))
+    # Taken before the check reads the files, so a change made while it runs
+    # is seen by the answer's pages.
+    stamps = await asyncio.to_thread(stamp_sources, _source_files(args, state))
     evaluation = await evaluate_verify_circuit(args, state)
     # Read only when the answer is stored, after the check read the files.
     return await _present_answer(
-        evaluation, functools.partial(_answer_snapshot, args, state), state
+        evaluation, functools.partial(_answer_snapshot, args, state), state, stamps
     )
+
+
+def _checked_files(
+    args: VerifyCircuitInput, state: SessionState
+) -> tuple[Path | None, Path | str | None]:
+    """The circuit a check of ``args`` reads and its compare reference (a
+    path, or the reference's text), as the sandbox resolves them: ``None``
+    for one it refuses, or no reference when none is compared. The one
+    resolution that both the answer's snapshot and its stamps read; the
+    check itself refuses what the sandbox refuses."""
+    circuit = sandboxed(args.path, state)
+    if args.compare is None:
+        return circuit, None
+    try:
+        return circuit, resolve_reference(args.compare.reference, state)
+    except PathSecurityError:
+        return circuit, None
+
+
+def _source_files(args: VerifyCircuitInput, state: SessionState) -> list[Path]:
+    """The files a check of ``args`` reads that its pages check for a change:
+    the circuit and a compare reference given as a path."""
+    circuit, reference = _checked_files(args, state)
+    return [file for file in (circuit, reference) if isinstance(file, Path)]
+
+
+def _check_again(stored: StoredAnswer) -> str:
+    """The call that gives the current answer for a page of ``stored``."""
+    path = json.dumps(stored.snapshot.get("path"))
+    return (
+        f"verify_circuit(path={path}) with the arguments of the "
+        "call that gave the cursor gives the current answer."
+    )
+
+
+register_page_reader(
+    "verify_circuit",
+    schema=_OUTPUT_SCHEMA,
+    gone=_CHECK_AGAIN,
+    again=_check_again,
+    annotate=lambda stored: (_say_how_to_read_the_rest, None),
+)

@@ -2,8 +2,8 @@
 
 A ``.plt`` beside a schematic is what LTspice's waveform window reads when the
 sheet runs: which panes to draw, and which traces in each. Everything here
-about how LTspice writes and reads the file is recorded, on LTspice 26, by
-running a sheet in the window with the file beside it and
+about how LTspice writes and reads the file is recorded, on LTspice 26 and on
+LTspice XVII, by running a sheet in the window with the file beside it and
 saving what the window then shows (the LTspice recordings among the test
 fixtures, behaviours ``plot-settings`` and ``plot-settings-read``; the cases
 are named below):
@@ -12,48 +12,53 @@ are named below):
   name the analysis gives its raw file (``[Transient Analysis]``,
   ``[AC Analysis]``, ``[DC transfer characteristic]`` for a DC sweep,
   ``[Noise Spectral Density - (V/Hz½ or A/Hz½)]`` for a noise run) and holding
-  that analysis's panes. LTspice saving one section keeps the others as they
+  that analysis's panes. A build saving one section keeps the others as they
   were (``plot/read_two_sections``).
-- A section lists its panes bottom first: the pane LTspice adds below
-  another is written before it (``plot/pane_below``). Everything this module
-  hands a caller is top first, the order the window shows.
-- A trace is ``{id,axis,"expression"}``. LTspice works the id and the axis
-  out for itself when it reads the file, so a file written with 0 for both
-  comes back with its own values (``plot/read_two_panes``).
+- A section lists its panes bottom first: the pane LTspice 26 adds below
+  another is written before it (``plot/pane_below``), and the one either
+  build adds above is written after it (``plot/pane_added``). Everything this
+  module hands a caller is top first, the order the window shows.
+- A trace is ``{id,axis,"expression"}``. Both builds work the id and the axis
+  out for themselves when they read the file, so a file written with 0 for
+  both comes back with each build's own values (``plot/read_two_panes``).
 - A trace is read up to its first space: ``"V(in) - V(out)"`` comes back as
   ``V(in)`` (``plot/read_spaced``), so an expression with whitespace in it is
   refused rather than written.
 - A pane's ``Log`` line is the scale of its X axis, its left Y axis and its
-  right Y axis: 0 linear, 1 logarithmic, 2 decibels. A pane LTspice makes
+  right Y axis: 0 linear, 1 logarithmic, 2 decibels. A pane a build makes
   itself has 0 0 0 in a transient section (``plot/one_trace``) and in a DC
   sweep's (``plot/dc``), 1 2 0 in an AC one (``plot/ac``) and 1 0 0 in a
-  noise run's (``plot/noise``); LTspice keeps the line it reads
+  noise run's (``plot/noise``); both builds keep the line they read
   (``plot/read_log_y``, ``plot/read_ac``, ``plot/read_dc``,
-  ``plot/read_noise``). A pane written here always carries it, with
-  LTspice's own default unless the caller names a scale.
-- LTspice writes a noise run's trace in lower case, ``v(onoise)``, whether
+  ``plot/read_noise``). A pane written here always carries it, with the
+  build's own default unless the caller names a scale.
+- LTspice 26 writes a noise run's trace in lower case, ``v(onoise)``, whether
   it made the pane itself or read one written as ``V(onoise)``
-  (``plot/noise``, ``plot/read_noise``), and shows the trace either way.
+  (``plot/noise``, ``plot/read_noise``); XVII keeps the case it was given.
+  Both show the trace.
 - The axis ranges (``X:``, ``Y[0]:`` ...) are not written: a run of the sheet
   ranges every axis to its data (``plot/read_two_panes``).
-- A pane LTspice makes while its waveform grid setting (``grid`` in its
-  settings file) is on has a ``GridStyle: 1`` line after its ``Log``
+- A pane a build makes while its waveform grid setting (``grid`` in either
+  build's settings file) is on has a ``GridStyle: 1`` line after its ``Log``
   line (``plot/math_grid``, ``plot/ac_grid_on``); on the default it has none
-  (``plot/one_trace``). LTspice keeps the line it reads
+  (``plot/one_trace``). Both builds keep the line they read
   (``plot/read_grid``, ``plot/read_ac_grid``), and a pane read without one
   has no grid whatever the setting (``plot/read_two_panes_grid``). So new
   panes keep the line when every pane they replace had the same one: a
   person's grid outlives new traces, and the file says nothing else about it.
-- An AC pane LTspice makes has ``PltMag: 1`` and ``PltPhi: 1 0`` after its
+- An AC pane a build makes has ``PltMag: 1`` and ``PltPhi: 1 0`` after its
   ``Log`` and ``GridStyle`` lines (``plot/ac``, ``plot/ac_grid_on``); no other
-  analysis's pane has them. LTspice saves a file read without them back
-  without them (``plot/read_ac``), so every AC pane written here has them, as
-  a pane LTspice makes does.
-- LTspice writes the file in UTF-8 with no byte order mark and ends lines with
-  LF alone (``plot/one_trace``). It reads a file in UTF-8 (``plot/read_utf8``)
-  and one in UTF-16 LE with no byte order mark (``plot/read_two_panes`` and
-  the other ``read`` cases, whose inputs are UTF-16 LE). The file is written
-  here in UTF-16 LE.
+  analysis's pane has them. Both builds save a file read without them back
+  without them (``plot/read_ac``), and LTspice XVII then opens the pane with
+  its magnitude and phase curves off, so every AC pane written here has them.
+- LTspice 26 writes the file in UTF-8 and LTspice XVII in UTF-16 LE, neither
+  with a byte order mark, and both end lines with LF alone
+  (``plot/one_trace``). Each reads the other's (``plot/read_two_panes``,
+  ``plot/read_utf8``), but XVII saving over a UTF-8 file writes its own
+  section and then the old file's bytes after it (``plot/read_utf8``), so a
+  file in LTspice 26's form becomes a file in two encodings the first time
+  XVII saves it. UTF-16 LE is the form neither build's own save damages, so it
+  is the one written here.
 """
 
 from __future__ import annotations
@@ -72,8 +77,8 @@ PlotAnalysis = Literal["tran", "ac", "dc", "noise"]
 XScale = Literal["linear", "log"]
 YScale = Literal["linear", "log", "db"]
 
-#: The lines that switch an AC pane's magnitude and phase curves on, as
-#: LTspice writes them for a pane it makes (``plot/ac``).
+#: The lines that switch an AC pane's magnitude and phase curves on, as both
+#: builds write them for a pane they make (``plot/ac``).
 _AC_MAGNITUDE_ON = "      PltMag: 1"
 _AC_PHASE_ON = "      PltPhi: 1 0"
 
@@ -85,7 +90,7 @@ SECTION_NAMES: dict[PlotAnalysis, str] = {
     "noise": "Noise Spectral Density - (V/Hz½ or A/Hz½)",
 }
 
-#: The ``Log`` line LTspice writes for a pane it made itself (``plot/one_trace``,
+#: The ``Log`` line a build writes for a pane it made itself (``plot/one_trace``,
 #: ``plot/ac``, ``plot/dc``, ``plot/noise``): what a pane gets when the caller
 #: names no scale.
 DEFAULT_SCALES: dict[PlotAnalysis, tuple[int, int, int]] = {
@@ -100,13 +105,12 @@ _Y_SCALES: dict[YScale, int] = {"linear": 0, "log": 1, "db": 2}
 _X_NAMES = {value: name for name, value in _X_SCALES.items()}
 _Y_NAMES = {value: name for name, value in _Y_SCALES.items()}
 
-# How the file is written: UTF-16 LE with no byte order mark, which LTspice 26
-# reads (plot/read_two_panes and the other read cases).
+# How the file is written: the form LTspice XVII writes, which both builds read.
 _ENCODING = "utf-16-le"
 
 # Characters a trace expression cannot hold. The double quote ends the quoted
 # expression in a trace entry and a brace opens or closes one; a line break
-# ends the line the traces are on. Nothing recorded shows how LTspice reads any
+# ends the line the traces are on. Nothing recorded shows how a build reads any
 # of them inside an expression, so none is written. Whitespace is refused on its
 # own, with the recording that shows why.
 _UNWRITABLE = re.compile(r'["{}\x00-\x1f\x7f]')
@@ -172,7 +176,7 @@ def analysis_of(plot_name: str) -> PlotAnalysis | None:
 
 
 def decode_plot_settings(data: bytes) -> str:
-    """The text of a ``.plt`` in UTF-8 or UTF-16 LE (or with a byte order mark)."""
+    """The text of a ``.plt`` in either build's encoding (or with a byte order mark)."""
     try:
         text, _encoding = decode_spice_bytes_strictly(data)
     except UnicodeError as exc:
@@ -241,7 +245,9 @@ def parse_plot_settings(text: str) -> PlotSettings:
     while at < len(text):
         if text[at] != "[":
             raise NetlistError(
-                f"the plot settings file has text outside its sections at character {at}"
+                "the plot settings file has text outside its sections at character "
+                f"{at}; LTspice XVII leaves a file like that when it saves over one in "
+                "LTspice 26's encoding"
             )
         end = text.find("]", at)
         if end < 0 or "\n" in text[at:end]:
@@ -319,7 +325,7 @@ def pane_specs(panes: Sequence[PlotPane]) -> list[dict[str, object]]:
 def _render_body(panes: Sequence[PlotPane], analysis: PlotAnalysis) -> str:
     """The text between a section's braces for ``panes`` (top first), as LTspice
     lays it out. An AC pane switches its magnitude and phase curves on, as a
-    pane LTspice makes does."""
+    pane either build makes does."""
     lines = [f"   Npanes: {len(panes)}"]
     written = list(panes)[::-1]
     for index, pane in enumerate(written):
@@ -416,9 +422,9 @@ def _written_from_panes(settings: PlotSettings, data: bytes) -> bool:
 
 
 def holds_only_panes(data: bytes) -> bool:
-    """Whether a ``.plt`` is one written here from panes, and not one LTspice saved.
+    """Whether a ``.plt`` is one written here from panes, and not one a build saved.
 
-    LTspice's own save carries each pane's axis ranges and its own trace ids,
+    A build's own save carries each pane's axis ranges and its own trace ids,
     in its own encoding (``plot/one_trace``), so its bytes are never what
     writing its panes back gives.
     """
@@ -448,12 +454,12 @@ def write_beside(results: Path, plot_name: str, panes: Sequence[Sequence[str]]) 
     """Write the panes a results file opens with into the ``.plt`` beside it.
 
     ``plot_name`` is the plot name the results file carries and ``panes`` the
-    traces of each pane, top first; they get the scales LTspice gives that
+    traces of each pane, top first; they get the scales a build gives that
     analysis, and the grid of the panes they replace (``inherit_grid``). The
     analysis's section is replaced and the file's others are
     kept, as for a sheet's. Returns None once written, and otherwise why
     nothing was (``Kept``): the analysis's section is not recorded, or the
-    file there was saved by LTspice, which is a person's and is left alone.
+    file there was saved by a build, which is a person's and is left alone.
     Raises ``NetlistError`` for a trace the file cannot carry and ``OSError``
     when it cannot be written.
     """

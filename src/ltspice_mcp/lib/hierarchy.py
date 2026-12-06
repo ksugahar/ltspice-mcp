@@ -17,6 +17,7 @@ from typing import Any, Literal, get_args
 
 from ltspice_mcp.errors import MultiplierRewriteStop, NetlistError
 from ltspice_mcp.lib import NETLIST_SUFFIX_TEXT, NETLIST_SUFFIXES
+from ltspice_mcp.lib.continuation import Unfilled, inspect_call
 from ltspice_mcp.lib.deck_nodes import GROUND, node_kind
 from ltspice_mcp.lib.deck_nodes import unestablished_reason as _unestablished_node
 from ltspice_mcp.lib.deck_staging import (
@@ -40,7 +41,7 @@ from ltspice_mcp.lib.device_names import (
     path_text,
     spelled_name,
 )
-from ltspice_mcp.lib.encoding import decode_spice_bytes, decode_spice_bytes_with_encoding
+from ltspice_mcp.lib.encoding import decode_circuit_bytes, decode_spice_bytes_with_encoding
 from ltspice_mcp.lib.hierarchy_expr import (
     NGSPICE_M_EXEMPT,
     NGSPICE_M_TAKERS,
@@ -62,6 +63,7 @@ from ltspice_mcp.lib.spice_lex import (
     definition_rule,
     directive_head,
     find_matching_ends,
+    is_options_card,
     is_orphan_continuation,
     lex_deck,
     settle_definitions,
@@ -90,6 +92,9 @@ _SAFE_NODE = re.compile(r"[A-Za-z0-9_]+\Z")
 #: other family, and a test holds the two to each other.
 Family = Literal["ltspice", "ngspice"]
 SUPPORTED_FAMILIES: frozenset[str] = frozenset(get_args(Family))
+
+#: The call that reads a deck's hierarchy, for the messages that refer to it.
+HIERARCHY_CALL = inspect_call("hierarchy", path=Unfilled("deck"), simulator=Unfilled("simulator"))
 
 ESTABLISHED_NGBEHAVIOR: frozenset[str] = frozenset({"", "hsa", "kiltpsa"})
 """The ngspice modes whose reading rules this module follows were checked
@@ -147,6 +152,18 @@ class SemanticProfile:
                 self, "definitions", definition_rule(Producer(self.simulator, None, None))
             )
 
+    @property
+    def ltspice_build(self) -> str | None:
+        """The recorded LTspice build that reads the deck, as ``naming``
+        spells it (``LTspice 26``, ``LTspice XVII``), or None when the reader
+        is not LTspice or is a build with no recording of its own (``naming``
+        then carries a note). Where the builds compute an expression
+        differently, it decides (``hierarchy_expr._power``)."""
+        naming = self.naming
+        if self.simulator != "ltspice" or naming is None or naming.note is not None:
+            return None
+        return naming.read_as
+
     @classmethod
     def of(
         cls,
@@ -195,21 +212,30 @@ class SemanticProfile:
         assert self.naming is not None
         return self.naming
 
+    @property
+    def xvii_names(self) -> bool:
+        """The LTspice is XVII (or IV), which spells a node or device inside a
+        subcircuit without each instance's X, as its raw names it."""
+        return self.names.xvii
+
     def record(self) -> dict[str, Any]:
         """The profile as a cursor binding and a native record's digest hold
-        it: what decides the answer, and nothing that changes when it does not."""
+        it: what decides the answer, and nothing that changes when it does not
+        (the note on an unrecorded build goes once a run names the build)."""
         return {
             "simulator": self.simulator,
             "ngbehavior": self.ngbehavior,
             "evaluation_context": self.evaluation_context,
+            "xvii_names": self.xvii_names,
         }
 
     def reply(self) -> dict[str, Any]:
         """The profile as a reply carries it: :meth:`record`, and which
-        reader the names are spelled as."""
+        recorded build the names are spelled as, and why when it is another's."""
         return {
             **self.record(),
             "names_read_as": self.names.read_as,
+            "names_note": self.names.note,
         }
 
     @property
@@ -239,7 +265,7 @@ def unestablished_reason(profile: SemanticProfile, purpose: str) -> str | None:
         f"unsupported hierarchy ngbehavior {profile.ngbehavior!r} for {purpose}: the "
         f"hierarchy reader's rules are established for {established_modes()} only; set "
         "[simulator] ngbehavior to hsa or kiltpsa (unset, the server uses kiltpsa) and "
-        "restart the server. inspect(kind='hierarchy') still reads the deck in this "
+        f"restart the server. {HIERARCHY_CALL} still reads the deck in this "
         "mode where ngspice confirms its values."
     )
 
@@ -429,11 +455,14 @@ def _assignments(
     return result
 
 
-def parse_hierarchy_cards(content: bytes, *, root: bool) -> list[SpiceCard]:
+def parse_hierarchy_cards(
+    content: bytes, *, root: bool, path: Path | None = None
+) -> list[SpiceCard]:
     # Root decks begin with a title; included fragments begin with a card.
     # Explicit validation below handles active boundaries, including definitions
     # whose body includes another file. Inactive sections cannot poison a read.
-    return lex_deck(decode_spice_bytes(content), title=root).cards
+    text, _ = decode_circuit_bytes(content, "deck" if root else "include", path)
+    return lex_deck(text, title=root).cards
 
 
 def walk_active(
@@ -462,7 +491,7 @@ def walk_active(
         if len(stack) > DEFAULT_INCLUDE_DEPTH:
             raise NetlistError(f"include depth exceeds {DEFAULT_INCLUDE_DEPTH}")
         captured = get_file(path, len(stack))
-        cards = parse_hierarchy_cards(captured.content, root=not stack)
+        cards = parse_hierarchy_cards(captured.content, root=not stack, path=path)
         count += len(cards)
         if count > MAX_CARDS:
             raise NetlistError(f"hierarchy exceeds {MAX_CARDS} cards")
@@ -586,7 +615,7 @@ def load_hierarchy(
         total += len(content)
         if total > MAX_BYTES:
             raise NetlistError(f"hierarchy exceeds aggregate input limit of {MAX_BYTES} bytes")
-        cards = parse_hierarchy_cards(content, root=depth == 0)
+        cards = parse_hierarchy_cards(content, root=depth == 0, path=source)
         if len(cards) > MAX_CARDS:
             raise NetlistError(f"hierarchy exceeds {MAX_CARDS} cards")
         existence: dict[Path, bool] = {}
@@ -766,8 +795,9 @@ def _address(
         parameter = "gm" if kind == "M" else "i"
         return device, f".save @{device}[{parameter}]", None
     if kind == "M":
-        # No directive: the server asks LTspice for the device table on every
-        # .op run (recorded: log/subckt_names*).
+        # No directive: the server asks LTspice 24 and later for the device
+        # table on every .op run, and XVII prints it unasked and ends the run
+        # on .options logopinfo (recorded: log/subckt_names*).
         return device, None, None
     return device, f".save I({spelled_name(path[:-1], path[-1], profile.names)})", None
 
@@ -906,7 +936,7 @@ def resolve_hierarchy(
                 raise unreadable_card(item.card, exc, item.source.path) from exc
             for text in listed:
                 globals_.setdefault(fold_name(text), text)
-        if head in {".option", ".options"}:
+        if is_options_card(item.card):
             values = _assignments(item.card, where=item.source.path)
             if "scale" in values:
                 if profile.simulator == "ltspice":
@@ -918,6 +948,7 @@ def resolve_hierarchy(
         _parameters(top, profile),
         simulator=profile.simulator,
         ngbehavior=profile.ngbehavior,
+        ltspice_build=profile.ltspice_build,
         dynamic_reason=dynamic_reason,
     )
     scale = global_env.fact(scale_expression)
@@ -1045,6 +1076,7 @@ def resolve_hierarchy(
                     expressions,
                     simulator=profile.simulator,
                     ngbehavior=profile.ngbehavior,
+                    ltspice_build=profile.ltspice_build,
                     parent=env,
                     overrides=overrides,
                     dynamic_reason=dynamic_reason,

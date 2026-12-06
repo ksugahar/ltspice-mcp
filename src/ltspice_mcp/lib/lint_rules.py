@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import functools
-import itertools
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -23,8 +22,8 @@ from ltspice_mcp.lib.deck_staging import (
     scan_include_references,
     unreadable_references,
 )
-from ltspice_mcp.lib.device_names import DeckSignal, deck_signal, fold_name, naming_for
-from ltspice_mcp.lib.encoding import is_encrypted_library, latin1_reading, read_spice_text
+from ltspice_mcp.lib.device_names import DeckSignal, Naming, deck_signal, fold_name, naming_for
+from ltspice_mcp.lib.encoding import latin1_reading, read_circuit_text
 from ltspice_mcp.lib.families import DISPLAY
 from ltspice_mcp.lib.ngspice_compat import reads_lib_as_includes
 from ltspice_mcp.lib.simulator import DEFAULT_FAMILY, family_for, run_ngbehavior
@@ -58,15 +57,14 @@ from ltspice_mcp.lib.spice_lex_views import (
     probe_refs,
     read_instance,
     save_cards,
+    unread_node_names,
 )
 from ltspice_mcp.lib.spice_validator import (
     ARITY_CHECKS,
     EXCLUSIVE_ANALYSIS_KINDS,
-    meas_crossing_window_refused,
     meas_functions_refused,
     meas_name_refused,
     meas_unclosed_paren_refused,
-    step_one_value_refused,
     step_refused,
     validate_netlist_arity,
     validate_netlist_duplicate_params,
@@ -76,7 +74,7 @@ from ltspice_mcp.lib.spice_validator import (
 Disposition = Literal["blocking", "warning", "observation"]
 LintFinding = dict[str, Any]
 
-linter_version = "16"
+linter_version = "15"
 
 # A capital M straight after a number is milli unless the letters after it
 # make it Meg or mil. Other letters do not: LTspice reads 1MHz as a millihertz.
@@ -138,6 +136,9 @@ class _LintContext:
     ngbehavior: str | None = None
     # The codec the deck itself was decoded in.
     codec: str = "utf-8"
+    # An LTspice the session knows reads decks as cp1252 (XVII or earlier),
+    # with the evidence; None when nothing shows one.
+    cp1252_reader: str | None = None
     # Which definition of a subcircuit defined twice the deck's reader keeps
     # (``spice_lex.definition_rule``); None reads as the family's reader of
     # no known build.
@@ -298,6 +299,69 @@ def _instances(context: _LintContext) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(names), frozenset(marked)
 
 
+def _top_level_words(context: _LintContext) -> frozenset[str] | None:
+    """Every folded word a top-level card of the deck or its staged includes
+    may connect or define as a node (``spice_lex_views.unread_node_names``),
+    a superset of the circuit's top-level nodes; None when the deck reaches
+    a file that is not a staged snapshot (a live include, one that is
+    missing, or one whose reference cannot be read), whose nodes are not
+    known."""
+    if not context.reached_models.staged_only:
+        return None
+    words: set[str] = set()
+    for file in context.files:
+        for card in file.cards:
+            if card.scope == () and may_connect_nodes(card):
+                words |= unread_node_names(card)
+    return frozenset(words)
+
+
+def _absent_node(xvii: bool, node: str) -> DeckSignal:
+    """What an LTspice build stores for a ``.save`` of a top-level node the
+    circuit lacks (recorded: raw/save_one_missing, raw/save_only_missing)."""
+    if xvii:
+        return DeckSignal(
+            None,
+            f"the circuit has no node {node}: XVII stores nothing for it, and a .save "
+            "naming only such nodes it refuses (\"Invalid .save command\") and saves "
+            "every signal instead",
+        )
+    return DeckSignal(
+        None,
+        f"the circuit has no node {node}: LTspice 26 stores nothing for it, and a "
+        ".save naming only such nodes stores no signal, without a word in its log",
+    )
+
+
+def _read_absent_nodes(
+    context: _LintContext, saved: list[_Read], naming: Naming
+) -> tuple[list[_Read], set[int]]:
+    """``saved`` with each top-level node voltage the circuit lacks read as
+    LTspice stores it (:func:`_absent_node`), and the indices of those
+    entries; unchanged where the deck's nodes are not known or its reader is
+    not LTspice."""
+    if naming.family != "ltspice":
+        return saved, set()
+    words = _top_level_words(context)
+    if words is None:
+        return saved, set()
+    read = []
+    absent = set()
+    for index, entry in enumerate(saved):
+        key = entry.read.key
+        if key is not None and key[0] == "v" and len(key[1]) == 1:
+            (node,) = key[1]
+            if (
+                node not in words
+                and not set(node) & set(":.")
+                and not is_ground(node, simulator=context.family)
+            ):
+                entry = _Read(entry.card, entry.text, _absent_node(naming.xvii, node))
+                absent.add(index)
+        read.append(entry)
+    return read, absent
+
+
 def _coverage(context: _LintContext) -> _Coverage | None:
     """The deck's ``.save`` and ``.meas`` signals as the run's reader reads
     them, or None when a ``.save`` saves everything or cannot be read: such
@@ -327,6 +391,35 @@ def _coverage(context: _LintContext) -> _Coverage | None:
         for text in _probe_signals(probe, context)
     ]
     patterns = [probe.text for _card, probe in probes if probe_is_pattern(probe)]
+    saved, absent = _read_absent_nodes(context, saved, naming)
+    if (
+        naming.xvii
+        and absent
+        and not patterns
+        and all(index in absent or entry.read.voids_save for index, entry in enumerate(saved))
+    ):
+        # A .save list naming nothing XVII stores, as with a path it does not
+        # store: it refuses the list and saves every signal (recorded:
+        # raw/save_only_missing on XVII; beside V(b), raw/save_one_missing,
+        # it stores V(b) alone).
+        saved = [
+            _Read(entry.card, entry.text, replace(entry.read, voids_save=True))
+            for entry in saved
+        ]
+    if any(entry.read.voids_save for entry in saved):
+        if len(saves) == 1:
+            # XVII refuses the whole .save and saves every signal, as with no
+            # .save at all (recorded: raw/save_subckt_names on XVII).
+            return _Coverage(saved, measured, listed=False, patterns=[])
+        # What XVII does with a deck's other .save cards is not recorded.
+        unsettled = DeckSignal(
+            None,
+            "XVII refuses a .save naming a path it does not store and saves every "
+            "signal instead; what it does with the deck's other .save cards is not "
+            "recorded",
+            established=False,
+        )
+        saved = [*saved, _Read(saves[0].card, ".save", unsettled)]
     return _Coverage(saved, measured, listed=bool(saves), patterns=patterns)
 
 
@@ -352,7 +445,9 @@ def _unsaved(context: _LintContext) -> list[_Unsaved]:
     coverage = _coverage(context)
     if coverage is None:
         return []
-    stored = {entry.read.key for entry in coverage.saves if entry.read.key is not None}
+    stored = {
+        entry.read.key for entry in coverage.saves if entry.read.key is not None
+    }
     unsettled = any(not entry.read.established for entry in coverage.saves)
     saved = sorted({_shown(entry.text) for entry in coverage.saves if entry.read.key})
     by_card: dict[int, _Unsaved] = {}
@@ -457,7 +552,9 @@ def _save_name_not_stored(context: _LintContext, rule: LintRule) -> list[LintFin
     return found
 
 
-def _save_meas_spelling_unestablished(context: _LintContext, rule: LintRule) -> list[LintFinding]:
+def _save_meas_spelling_unestablished(
+    context: _LintContext, rule: LintRule
+) -> list[LintFinding]:
     """Each ``.save`` or ``.meas`` name whose reading by the run's reader is
     not established, so no rule refuses on it."""
     coverage = _coverage(context)
@@ -476,7 +573,9 @@ def _save_meas_spelling_unestablished(context: _LintContext, rule: LintRule) -> 
     ]
 
 
-def _meas_subckt_node_unsaved_ltspice(context: _LintContext, rule: LintRule) -> list[LintFinding]:
+def _meas_subckt_node_unsaved_ltspice(
+    context: _LintContext, rule: LintRule
+) -> list[LintFinding]:
     """A ``.meas`` of a node inside a subcircuit in a deck with no ``.save``
     list: LTspice keeps such nodes only with "Save subcircuit node voltages"
     on, which is off by default on both builds (recorded:
@@ -499,8 +598,8 @@ def _meas_subckt_node_unsaved_ltspice(context: _LintContext, rule: LintRule) -> 
                     "directive": entry.card.body,
                     "reason": (
                         "LTspice keeps a node inside a subcircuit only when its 'Save "
-                        "subcircuit node voltages' setting is on, which is off by default, "
-                        "and the measurement fails without it. "
+                        "subcircuit node voltages' setting is on, which is off by default "
+                        "on LTspice 26 and XVII, and the measurement fails without it. "
                         f"Name it in a .save ({entry.text.strip()}) to have it kept."
                     ),
                 },
@@ -536,13 +635,13 @@ def _meas_ngspice_batch(
 
 
 #: The functions whose angle LTspice's .meas evaluator reads or returns in the
-#: unit its RadianMeasure setting names, which is degrees on LTspice's
-#: defaults. A B source uses radians. The hyperbolic functions take
+#: unit its RadianMeasure setting names, which is degrees on the defaults of
+#: LTspice 26 and XVII. A B source uses radians. The hyperbolic functions take
 #: no angle and give the same value in either unit.
 MEAS_ANGLE_FUNCTIONS = frozenset({"sin", "cos", "tan", "asin", "acos", "atan", "atan2"})
 
 MEAS_ANGLE_REASON = (
-    "On LTspice's default settings, sin, cos, tan, asin, acos, "
+    "On the default settings of LTspice 26 and XVII, sin, cos, tan, asin, acos, "
     "atan and atan2 take and give degrees inside a .meas and radians inside a "
     "B source: atan2(1,1) is 45 in a .meas and 0.785398 in a B source, and "
     "cos(pi) is 0.998497 against -1. The .meas unit is the per-user setting "
@@ -576,168 +675,6 @@ def meas_angle_sites(cards: list[SpiceCard]) -> list[tuple[SpiceCard, list[str]]
         if functions:
             sites.append((card, functions))
     return sites
-
-
-#: The functions that give a real number of a complex one.
-_REAL_FUNCTIONS = frozenset({"mag", "abs", "re", "im", "ph", "cph"})
-_CALL_RE = re.compile(r"\b([a-z_]\w*)\s*\(", re.IGNORECASE)
-
-
-def _takes_db_of_complex(text: str, in_db: bool = False) -> bool:
-    """Whether ``text`` takes a ``db()`` of a trace, with no function that
-    gives a real number inside it or around it."""
-    position = 0
-    while (call := _CALL_RE.search(text, position)) is not None:
-        depth, end = 1, call.end()
-        while end < len(text) and depth:
-            depth += {"(": 1, ")": -1}.get(text[end], 0)
-            end += 1
-        name = call[1].casefold()
-        if name not in _REAL_FUNCTIONS:
-            if name[0] in "vi" and in_db:
-                return True
-            if _takes_db_of_complex(text[call.end() : end], in_db or name == "db"):
-                return True
-        position = end
-    return False
-
-
-MEAS_DB_REASON = (
-    "In an AC .meas, db() of a complex value is complex: its real part is the dB and "
-    "its imaginary part comes from the phase. LTspice prints that complex number, so the "
-    "value read back is its length, not the dB. FIND db(mag(V(out))) AT a point is right, "
-    "and so is WHEN db(V(out))=level. For MAX, MIN, PP or AVG, measure mag(V(out)) and "
-    "convert it to dB yourself: LTspice compares AC values by their length, so MAX of "
-    "db(mag(V(out))) gives the dB farthest from 0 (recorded: log/meas_ac_reduce)."
-)
-
-
-#: The .meas forms that reduce an AC sweep to one value.
-_AC_REDUCTIONS = frozenset({"max", "min", "pp", "avg", "rms", "integ"})
-#: The words that end a .meas expression.
-_MEAS_EXPRESSION_END = frozenset({"from", "to", "when", "trig", "targ", "at"})
-
-MEAS_AC_REDUCE_REASON = (
-    "In an AC .meas, LTspice compares values by their length and drops their sign, "
-    "so MAX, MIN, PP and AVG of an expression that can be negative, such as a dB or "
-    "a phase, give wrong numbers: over an RC low-pass, MAX of db(mag(V(out))) gives "
-    "-40 dB and AVG gives +31 (recorded: log/meas_ac_reduce). Measure "
-    "MAX or MIN of mag(V(out)) and convert it to dB yourself, or read the curve with "
-    "a recipe."
-)
-
-
-def _length_is_value(expression: str) -> bool:
-    """Whether an AC expression is one call whose length is the number meant:
-    V(...), I(...), mag(...) or abs(...), with nothing outside it."""
-    text = expression.strip()
-    call = re.match(r"(mag|abs|v|i)\s*\(", text, re.IGNORECASE)
-    if call is None:
-        return False
-    depth = 0
-    for index in range(call.end() - 1, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[index], 0)
-        if depth == 0:
-            return index == len(text) - 1
-    return False
-
-
-def _meas_ac_reduce_sign(
-    context: _LintContext,
-    rule: LintRule,
-) -> list[LintFinding]:
-    findings = []
-    for card in context.cards:
-        if card.kind != "meas" or card.scope != ():
-            continue
-        try:
-            meas = MeasCard.from_card(card)
-        except SpiceLexError:
-            continue
-        words = [token.text for token in meas.body_tokens]
-        if meas.analysis != "ac" or not words or words[0].casefold() not in _AC_REDUCTIONS:
-            continue
-        expression = " ".join(
-            itertools.takewhile(
-                lambda word: word.casefold() not in _MEAS_EXPRESSION_END, words[1:]
-            )
-        )
-        # A db() of a complex value is meas-db-complex's, whose reason says this too.
-        if not expression or _length_is_value(expression) or _takes_db_of_complex(expression):
-            continue
-        findings.append(
-            _finding(
-                context,
-                rule,
-                line=card.line_start,
-                subject=card.name or ".meas",
-                evidence={"reason": MEAS_AC_REDUCE_REASON, "expression": expression},
-            )
-        )
-    return findings
-
-
-def _op_step_last_only(
-    context: _LintContext,
-    rule: LintRule,
-) -> list[LintFinding]:
-    """An .op deck with two or more .step lines: LTspice steps only the last
-    one (recorded: log/op_step_two and log/op_step_two_swapped)."""
-    heads = [(card, directive_head(card)) for card in context.cards if card.kind == "directive"]
-    steps = [card for card, head in heads if head == ".step"]
-    if len(steps) < 2 or not any(head == ".op" for _, head in heads):
-        return []
-    if any(head[1:] in EXCLUSIVE_ANALYSIS_KINDS for _, head in heads):
-        return []
-    return [
-        _finding(
-            context,
-            rule,
-            line=card.line_start,
-            subject=".step",
-            evidence={
-                "kept_line": steps[-1].line_start,
-                "reason": (
-                    "When .op is the deck's only analysis, LTspice steps only the last "
-                    ".step line and drops the others without a word in the log "
-                    "(recorded: log/op_step_two). Sweep one quantity with .dc (for "
-                    "example .dc temp 0 100 50) and step the other with .step."
-                ),
-            },
-        )
-        for card in steps[:-1]
-    ]
-
-
-def _meas_db_complex(
-    context: _LintContext,
-    rule: LintRule,
-) -> list[LintFinding]:
-    findings = []
-    for card in context.cards:
-        if card.kind != "meas" or card.scope != ():
-            continue
-        try:
-            meas = MeasCard.from_card(card)
-        except SpiceLexError:
-            continue
-        if meas.analysis != "ac":
-            continue
-        # A crossing search reads the level of a db() as its real part
-        # (recorded: log/meas_db).
-        words = [token.text for token in meas.body_tokens]
-        result = itertools.takewhile(lambda word: word.casefold() not in ("when", "trig"), words)
-        if _takes_db_of_complex(" ".join(result)):
-            findings.append(
-                _finding(
-                    context,
-                    rule,
-                    line=card.line_start,
-                    subject=card.name or ".meas",
-                    evidence={"reason": MEAS_DB_REASON},
-                )
-            )
-    return findings
 
 
 def _meas_trig_degrees(
@@ -848,7 +785,8 @@ def _analysis_count_ltspice(
     rule: LintRule,
 ) -> list[LintFinding]:
     """LTspice runs one analysis a deck, with ``.op`` allowed beside it; two
-    stop the run ("More than one analysis specified.", recorded)."""
+    stop the run ("More than one analysis specified." on LTspice 26, a fatal
+    error on XVII, recorded on both)."""
     analyses = [
         (file.path, card)
         for file in context.files
@@ -882,7 +820,8 @@ def _meas_function_ltspice(
     rule: LintRule,
 ) -> list[LintFinding]:
     """A ``.meas`` calling a function only LTspice's waveform viewer has: LTspice
-    stops at the directive and takes no measurement (recorded)."""
+    26 stops at the directive and takes no measurement, XVII fails that one
+    (recorded on both)."""
     findings = []
     for card in context.cards:
         refused = meas_functions_refused(card, "LTspice") if card.kind == "meas" else []
@@ -909,7 +848,8 @@ def _meas_name_ltspice(
     rule: LintRule,
 ) -> list[LintFinding]:
     """A ``.meas`` named for a constant of the expression evaluator (``e``, ``k``,
-    ``pi``, ``q``): LTspice refuses the deck (recorded)."""
+    ``pi``, ``q``): LTspice 26 refuses the deck, XVII skips that measurement
+    (recorded on both)."""
     return [
         _finding(
             context,
@@ -942,46 +882,6 @@ def _step_without_values_ltspice(
     ]
 
 
-def _step_one_value_ltspice(
-    context: _LintContext,
-    rule: LintRule,
-) -> list[LintFinding]:
-    """A ``.step`` that results in one step, which LTspice refuses before the
-    run (``spice_validator.step_one_value_refused``)."""
-    return [
-        _finding(
-            context,
-            rule,
-            line=card.line_start,
-            subject=".step",
-            evidence={"directive": card.body, "reason": f"{error.message} {error.suggestion}"},
-        )
-        for card in context.cards
-        if card.kind == "directive"
-        and (error := step_one_value_refused(card.body, "LTspice")) is not None
-    ]
-
-
-def _meas_crossing_window_ltspice(
-    context: _LintContext,
-    rule: LintRule,
-) -> list[LintFinding]:
-    """A ``.meas`` crossing (WHEN, TRIG, TARG) given FROM or TO, which LTspice
-    refuses before the run (``spice_validator.meas_crossing_window_refused``)."""
-    return [
-        _finding(
-            context,
-            rule,
-            line=card.line_start,
-            subject=card.name or ".meas",
-            evidence={"directive": card.body, "reason": f"{error.message} {error.suggestion}"},
-        )
-        for card in context.cards
-        if card.kind == "meas"
-        and (error := meas_crossing_window_refused(card, "LTspice")) is not None
-    ]
-
-
 def _lib_section_ltspice(
     context: _LintContext,
     rule: LintRule,
@@ -992,7 +892,9 @@ def _lib_section_ltspice(
     ``deck/lib_section``), and runs when one does
     (``deck/lib_path_space_unquoted``). A path of more than one word that
     names no file is refused, with what LTspice reads
-    (``deck_staging.library_read``)."""
+    (``deck_staging.library_read``). So is a ``.lib`` of a file that declares
+    sections, whose own ``.lib tt`` LTspice reads as a missing file ``tt``
+    (recorded on both builds: ``deck/lib_whole_sectioned_*``)."""
     findings = []
     for reference in context.reached_models.unread_libraries:
         if reference.read.rule_id != rule.rule_id or reference.path != context.path:
@@ -1047,6 +949,7 @@ def _model_missing(
         # unreadable-card rule reports that card and that this rule was quiet.
         return []
     declared = _declared_models(context.cards) | reached.declared
+    names = {name for _kind, name in declared}
     findings = []
     for card in context.cards:
         if card.kind != "instance" or not card.name:
@@ -1055,9 +958,23 @@ def _model_missing(
             instance = InstanceLine.from_card(card)
         except ValueError:
             continue
-        if instance.ref[:1].upper() not in _MODEL_PREFIXES or not instance.model:
+        prefix = instance.ref[:1].upper()
+        if prefix not in _MODEL_PREFIXES or not instance.model:
             continue
-        if instance.model.casefold() in declared:
+        model = instance.model.casefold()
+        evidence: dict[str, object] = {}
+        if context.family == "ltspice" and prefix == "M" and ("model", model) not in declared:
+            # LTspice reads an M card's model as a .model only: both builds
+            # refuse M1 whose model is a .subckt, LTspice 26 asking for the
+            # prefix X, XVII finding no model (recorded: raw/msub_stored).
+            if model in names:
+                evidence["reason"] = (
+                    f"{instance.model} is a .subckt, and LTspice runs an M card only "
+                    "with a .model: both LTspice 26 and XVII refuse the card "
+                    "(recorded: raw/msub_stored). Name the instance with the prefix X "
+                    "to run the subcircuit."
+                )
+        elif model in names:
             continue
         findings.append(
             _finding(
@@ -1068,16 +985,20 @@ def _model_missing(
                 evidence={
                     "model": instance.model,
                     "directive": card.body,
-                    "declared_models": sorted(declared),
+                    "declared_models": sorted(names),
+                    **evidence,
                 },
             )
         )
     return findings
 
 
-def _declared_models(cards: list[SpiceCard]) -> set[str]:
+def _declared_models(cards: list[SpiceCard]) -> set[tuple[str, str]]:
+    """Each ``.model`` and ``.subckt`` the cards declare, as (kind, folded name)."""
     return {
-        card.name.casefold() for card in cards if card.kind in {"model", "subckt"} and card.name
+        (card.kind, card.name.casefold())
+        for card in cards
+        if card.kind in {"model", "subckt"} and card.name
     }
 
 
@@ -1096,10 +1017,13 @@ class _ReachedModels(NamedTuple):
     """The models a deck reaches through its include references; whether
     every include card on the way could be read, so that they are all of
     them; those in a live file that could not; and each card from which the
-    reader reads nothing, with why."""
+    reader reads nothing, with why. ``staged_only`` says every file the deck
+    reaches is the deck or a staged snapshot, read in full, so the cards of
+    ``_LintContext.files`` are all the cards of the circuit."""
 
-    declared: set[str]
+    declared: set[tuple[str, str]]
     complete: bool
+    staged_only: bool
     unread: list[tuple[Path, SpiceCard, SpiceLexError]]
     unread_libraries: list[_UnreadLibrary]
 
@@ -1124,17 +1048,15 @@ def _models_from_staged_dependencies(context: _LintContext) -> _ReachedModels:
     models it declares. Staging refuses such a card in every file it stages,
     and the unreadable-card rule reports one in the deck or a staged file.
     """
-    declared: set[str] = set()
+    declared: set[tuple[str, str]] = set()
     complete = True
+    staged_only = True
     unread: list[tuple[Path, SpiceCard, SpiceLexError]] = []
     unread_libraries: list[_UnreadLibrary] = []
     reader = context.library_reader
     snapshot: dict[Path, list[SpiceCard]] = {
         file.path.resolve(strict=False): file.cards for file in context.files[1:]
     }
-    # Which models an encrypted library declares cannot be known.
-    if any(is_encrypted_library(file.text) for file in context.files[1:]):
-        complete = False
     reached: set[Path] = set()
     visited: set[tuple[Path, str | None]] = set()
 
@@ -1146,7 +1068,9 @@ def _models_from_staged_dependencies(context: _LintContext) -> _ReachedModels:
         *,
         live: bool,
     ) -> None:
-        nonlocal complete
+        nonlocal complete, staged_only
+        if live:
+            staged_only = False
         if blocked := unreadable_references(cards):
             # Which sections it opens is not known, so the file's models are
             # all counted, as before; what it pulls in is not.
@@ -1192,6 +1116,7 @@ def _models_from_staged_dependencies(context: _LintContext) -> _ReachedModels:
                 walk(snapshot[resolved], resolved, depth + 1, (source, reference), live=False)
                 continue
             if not resolved.is_file():
+                staged_only = False
                 missing = library_read(reference, None, reader)
                 unread_libraries.append(
                     _UnreadLibrary(
@@ -1200,12 +1125,9 @@ def _models_from_staged_dependencies(context: _LintContext) -> _ReachedModels:
                 )
                 continue
             try:
-                text = read_spice_text(resolved)
-                if is_encrypted_library(text):
-                    complete = False
-                    continue
-                nested = lex(text).cards
+                nested = lex(read_circuit_text(resolved, "include")[0]).cards
             except (OSError, UnicodeError, ValueError):
+                staged_only = False
                 continue
             walk(nested, resolved, depth + 1, (source, reference), live=True)
 
@@ -1218,7 +1140,9 @@ def _models_from_staged_dependencies(context: _LintContext) -> _ReachedModels:
         # reference nested inside it.
         visited.add((staged_path, None))
         walk(cards, staged_path, 1, None, live=False)
-    return _ReachedModels(declared, complete, unread, unread_libraries)
+    return _ReachedModels(
+        declared, complete, complete and staged_only, unread, unread_libraries
+    )
 
 
 def _arity_check(
@@ -1441,7 +1365,7 @@ def definition_sites(
     of ``definitions`` keeps no definition of (``spice_lex.subckt_definitions``),
     at its first definition: the cards the linter's two rules and
     ``verify_circuit``'s syntax check report, so both say the same thing. A
-    name the reader settles (ngspice's first) is no site:
+    name the reader settles (ngspice's first, XVII's last of two) is no site:
     every reader of a body reads the definition in force."""
     sites: list[DefinitionSite] = []
     for answer in subckt_definitions(cards, definitions).unsettled.values():
@@ -1498,13 +1422,36 @@ def deck_generator(text: str) -> str | None:
 
     Only the first lines are read: the exporter writes the header at the top.
     The header ends in a full stop the build's own name does not have, so it
-    is left off and the name reads as the log's banner does.
+    is left off and the name reads as the log's banner does. LTspice XVII
+    writes no such line.
     """
     for line in text.split("\n", 8)[:8]:
         match = _GENERATOR_RE.match(line.strip())
         if match:
             return match.group(1).rstrip(".")
     return None
+
+
+# An LTspice export opens with the path of the schematic it came from. LTspice
+# 24 and later follow it with the ``* Generated by`` line; XVII writes the path
+# alone, so an export that names its schematic and no generator is XVII's or
+# an earlier build's.
+_EXPORT_SOURCE_RE = re.compile(r"(?i)^\*\s*(?:[a-z]:|\\\\)[^\r\n]*\.asc$")
+UNNAMED_EXPORT_WRITER = "LTspice XVII or earlier (an export that names no generator)"
+
+
+def export_writer(text: str) -> str | None:
+    """The LTspice that exported a deck, as far as the deck itself shows.
+
+    The build its ``* Generated by`` line names; otherwise, for a deck that
+    opens with the path of its schematic as an export does,
+    :data:`UNNAMED_EXPORT_WRITER`; otherwise None.
+    """
+    named = deck_generator(text)
+    if named is not None:
+        return named
+    first = text.lstrip("\ufeff").split("\n", 1)[0].strip()
+    return UNNAMED_EXPORT_WRITER if _EXPORT_SOURCE_RE.match(first) else None
 
 
 def value_suffix_evidence(site: ValueSuffixSite, *, generated_by: str | None) -> dict[str, Any]:
@@ -1602,10 +1549,13 @@ _BYTE_85 = bytes([0x85]).decode("cp1252")
 def _byte_85_ltspice(context: _LintContext, rule: LintRule) -> list[LintFinding]:
     """A byte 0x85 in an 8-bit file, with a card after it on the same line.
 
-    LTspice ends the line at that byte, so what follows it is read as a card
-    of its own. The byte is an ellipsis typed in a Western editor, and half of
-    many double-byte characters.
+    LTspice 24 and later end the line at that byte, so what follows it is read
+    as a card of its own; XVII reads one line, as the server does. The byte is
+    an ellipsis typed in a Western editor, and half of many double-byte
+    characters. Silent when the session's LTspice is known to be XVII.
     """
+    if context.cp1252_reader is not None:
+        return []
     findings: list[LintFinding] = []
     for path, text, _cards, codec in context.files:
         if codec != "cp1252" or _BYTE_85 not in text:
@@ -1627,9 +1577,10 @@ def _byte_85_ltspice(context: _LintContext, rule: LintRule) -> list[LintFinding]
                         "read_as_cards": cards,
                         "reason": (
                             "byte 0x85, shown here as an ellipsis, ends the line for "
-                            "LTspice, which reads an 8-bit file as Latin-1, where it is "
-                            "the next-line control. What follows it is read as a card of "
-                            "its own. Remove the byte, or save the file as UTF-8."
+                            "LTspice 24 and later, which read an 8-bit file as Latin-1, "
+                            "where it is the next-line control. What follows it is read "
+                            "as a card of its own; LTspice XVII reads one line. Remove "
+                            "the byte, or save the file as UTF-8."
                         ),
                     },
                 )
@@ -1646,8 +1597,9 @@ def _node_control_byte_ltspice(context: _LintContext, rule: LintRule) -> list[Li
     """A node name in an 8-bit file holding a byte from 0x80 to 0x9F.
 
     LTspice reads each such byte as a control character, where the server
-    shows cp1252's character for most of them. LTspice refuses the card
-    ("Expected node name here.").
+    shows cp1252's character for most of them. LTspice 26 refuses the card
+    ("Expected node name here."); XVII runs it and saves the name with the
+    control character, which is not the name the server reads.
     """
     findings: list[LintFinding] = []
     for path, text, cards, codec in context.files:
@@ -1676,8 +1628,10 @@ def _node_control_byte_ltspice(context: _LintContext, rule: LintRule) -> list[Li
                             "reason": (
                                 f"node {node!r} holds a byte from 0x80 to 0x9F, which "
                                 "LTspice reads as a control character in an 8-bit "
-                                "file, and refuses the card. Rename the node with "
-                                "ASCII."
+                                "file. LTspice 26 refuses the card; XVII runs it and "
+                                "saves the node under that control character, so ask "
+                                "for its signal by the saved name. Rename the node "
+                                "with ASCII to avoid both."
                             ),
                         },
                     )
@@ -1762,11 +1716,6 @@ RULES: tuple[LintRule, ...] = (
     # change that unit. The number that comes back is wrong without any sign
     # in the log, which a warning under the default lint mode does not stop.
     LintRule("meas-trig-degrees", "blocking", _meas_trig_degrees, family="ltspice"),
-    # A warning: the run goes on and its other results are right.
-    LintRule("meas-db-complex", "warning", _meas_db_complex, family="ltspice"),
-    # Warnings: the run goes on and the deck's other results are right.
-    LintRule("meas-ac-reduce-sign", "warning", _meas_ac_reduce_sign, family="ltspice"),
-    LintRule("op-step-last-only", "warning", _op_step_last_only, family="ltspice"),
     LintRule("lib-section-ngspice", "blocking", _lib_section_ngspice, family="ngspice"),
     # Blocking: native and hsa ngspice stop on a .lib that names no section,
     # and a mode that reads .lib as an include drops every card of a file
@@ -1779,7 +1728,8 @@ RULES: tuple[LintRule, ...] = (
     LintRule(
         "lib-sections-dropped-ngspice", "blocking", _lib_read_nothing_ngspice, family="ngspice"
     ),
-    # Blocking: LTspice refuses each of these decks before it runs.
+    # Blocking: LTspice refuses each of these decks before it runs, or, on XVII
+    # for a .meas function or name, fails the measurement the caller asked for.
     LintRule("analysis-count-ltspice", "blocking", _analysis_count_ltspice, family="ltspice"),
     LintRule("meas-function-ltspice", "blocking", _meas_function_ltspice, family="ltspice"),
     LintRule("meas-name-ltspice", "blocking", _meas_name_ltspice, family="ltspice"),
@@ -1788,17 +1738,12 @@ RULES: tuple[LintRule, ...] = (
     LintRule(
         "step-without-values-ltspice", "blocking", _step_without_values_ltspice, family="ltspice"
     ),
-    LintRule("step-one-value-ltspice", "blocking", _step_one_value_ltspice, family="ltspice"),
-    LintRule(
-        "meas-crossing-window-ltspice",
-        "blocking",
-        _meas_crossing_window_ltspice,
-        family="ltspice",
-    ),
-    # A warning, not blocking: LTspice runs another circuit than the one the
-    # server reads, and says nothing of it.
+    # A warning, not blocking: LTspice 24 and later run another circuit than
+    # the one the server reads, XVII the same one, and which build will run
+    # the deck is not always known here.
     LintRule("byte-85-ltspice", "warning", _byte_85_ltspice, family="ltspice"),
-    # A warning: LTspice refuses the card and says so in its log.
+    # A warning: LTspice 26 refuses the card and says so in its log, while
+    # XVII runs it under a name the server does not spell the same way.
     LintRule("node-control-byte-ltspice", "warning", _node_control_byte_ltspice, family="ltspice"),
     LintRule("model-missing", "blocking", _model_missing),
     # One rule per validate_netlist_arity check, each at the disposition its
@@ -1821,9 +1766,10 @@ RULES: tuple[LintRule, ...] = (
     # A warning: the deck runs, but a parameter given twice is read one way or
     # the other, and which is not recorded here.
     LintRule("duplicate-param", "warning", _duplicate_param),
-    # A warning: LTspice refuses two top-level cards with one spelling of a
-    # reference (recorded: log/err_duplicate_name), so that run fails with the
-    # simulator's own error; what it does with other repeats is not recorded.
+    # A warning: LTspice 26 and XVII each refuse two top-level cards with one
+    # spelling of a reference (recorded: log/err_duplicate_name), so that run
+    # fails with the simulator's own error; what either does with other
+    # repeats is not recorded.
     LintRule("repeated-reference", "warning", _repeated_reference),
     # Blocking: LTspice 26 refuses a deck that defines one subcircuit twice
     # (recorded: deck/subckt_defined_twice), so the run would fail.
@@ -1919,6 +1865,7 @@ def lint_deck(
     includes: Sequence[tuple[Path, str, str]] = (),
     ngbehavior: str | None = None,
     codec: str = "utf-8",
+    cp1252_reader: str | None = None,
     reader: Producer | None = None,
 ) -> list[LintFinding]:
     """Run all unsuppressed rules and return fixable findings only.
@@ -1927,7 +1874,9 @@ def lint_deck(
     text, codec) snapshots so rules resolve declarations through the snapshot
     instead of re-reading the deck's rewritten references from disk. ``codec``
     is the one the deck was decoded in, as each snapshot's is
-    (``StagedFile.codec``). ``reader`` is who will read the deck (``services.deck_producer``); None
+    (``StagedFile.codec``); ``cp1252_reader`` is the evidence that the
+    session's LTspice reads decks as cp1252 (``services.cp1252_ltspice``).
+    ``reader`` is who will read the deck (``services.deck_producer``); None
     reads it as the family's reader of no known build.
     """
     suppressed = set(suppress)
@@ -1941,6 +1890,7 @@ def lint_deck(
         includes=tuple(includes),
         ngbehavior=ngbehavior,
         codec=codec,
+        cp1252_reader=cp1252_reader,
         definitions=definition_rule(reader or Producer(family, None, None)),
         reader=reader or Producer(family, None, None),
     )

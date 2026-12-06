@@ -210,11 +210,12 @@ async def test_every_reader_reads_gnd_bang_as_a_node_of_its_own(state_no_sim, wo
     assert rows[("R1",)][1] == ([], "gnd!")
     # A result's node pair reads the same names as ground: V(a,gnd!) needs
     # gnd!'s own voltage, where it read as V(a).
-    assert read_name(["V(a)"], "V(a,gnd!)", schematic=False).refused == "missing"
-    pair = read_name(["V(a)", "V(gnd!)"], "V(a,gnd!)", schematic=False)
-    assert (pair.plus, pair.minus) == ("V(a)", "V(gnd!)")
-    grounded = read_name(["V(a)"], "V(a,GND)", schematic=False)
-    assert (grounded.refused, grounded.plus, grounded.minus) == (None, "V(a)", None)
+    for xvii in (False, True):
+        assert read_name(["V(a)"], "V(a,gnd!)", xvii=xvii, schematic=False).refused == "missing"
+        pair = read_name(["V(a)", "V(gnd!)"], "V(a,gnd!)", xvii=xvii, schematic=False)
+        assert (pair.plus, pair.minus) == ("V(a)", "V(gnd!)")
+        grounded = read_name(["V(a)"], "V(a,GND)", xvii=xvii, schematic=False)
+        assert (grounded.refused, grounded.plus, grounded.minus) == (None, "V(a)", None)
 
 
 async def test_every_reader_reads_a_port_named_gnd_as_the_decks_reader_does(

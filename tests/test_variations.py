@@ -135,8 +135,8 @@ class TestAssignExpansion:
 
     def test_case_files_are_written_in_the_staged_codec(self, tmp_path: Path):
         """A case deck and the include copy a case edits keep the bytes of every
-        character the case did not change: a cp1252 '§' stays the one byte A7,
-        and each recorded digest is of the bytes written."""
+        character the case did not change: a cp1252 '§' stays the one byte A7
+        LTspice XVII reads, and each recorded digest is of the bytes written."""
         include = tmp_path / "core.inc"
         include_text = "R§2 out 0 1k\n.param rload=1k\n"
         include.write_bytes(include_text.encode("cp1252"))
@@ -795,8 +795,9 @@ _MICRO_DECK = (
 
 class TestMicroSuffixInCaseDecks:
     """A case deck is always written as UTF-8, so a micro sign in it reaches
-    the simulator as bytes C2 B5 whatever the source used. The case deck
-    spells the suffix 'u', which no reader or encoding can change."""
+    the simulator as bytes C2 B5 whatever the source used. LTspice XVII
+    decodes a deck as cp1252, reads 'Âµ', and runs 23µ as 23. The case deck
+    must spell the suffix 'u', which no reader or encoding can change."""
 
     @pytest.mark.parametrize("codec", ["cp1252", "utf-8"])
     def test_zero_variation_case_spells_micro_as_u(self, tmp_path: Path, codec: str):
@@ -1758,6 +1759,30 @@ def test_a_random_rule_has_no_nominal_on_a_part_number(tmp_path: Path, card: str
     )
 
     with pytest.raises(VariationError, match="no plain numeric nominal") as excinfo:
+        materialize_variants(circuit, expand_variations([circuit], [variation]), tmp_path / "out")
+
+    assert excinfo.value.code == "random_nominal_unavailable"
+
+
+@pytest.mark.parametrize("target", ["K1", "*"])
+def test_a_random_rule_does_not_draw_a_coupling_value(tmp_path: Path, target: str):
+    """A K card's last word is its coupling value, which a tolerance draw
+    around 0.99 would push past 1. A random component rule matching it, by
+    name or by glob, is refused and leaves the coupling as written."""
+    path = tmp_path / "dut.cir"
+    text = "* coupled\nV1 in 0 1\nL1 in 0 1m\nL2 out 0 1m\nR1 out 0 1k\nK1 L1 L2 0.99\n.op\n.end\n"
+    path.write_text(text)
+    circuit = CircuitDeck("dut", path, text)
+    variation = RandomVariation.model_validate(
+        {
+            "kind": "random",
+            "runs": 1,
+            "seed": 3,
+            "rules": [{"rule": "component", "target": target, "tolerance": 0.1}],
+        }
+    )
+
+    with pytest.raises(VariationError, match="mutual-inductance coupling") as excinfo:
         materialize_variants(circuit, expand_variations([circuit], [variation]), tmp_path / "out")
 
     assert excinfo.value.code == "random_nominal_unavailable"

@@ -18,8 +18,8 @@ with `jobs`, and measure a finished job with `analyze_results`.
 | To … | Call |
 |-|-|
 | run a deck — once, swept, or perturbed | `run_experiments(circuits=[{"path": …}], variations=[…])` |
-| get the measurements without a second round trip | `run_experiments(analyze={"recipes": […]})` |
-| follow, cancel, resume, or page a job's runs | `jobs(action="status"\|"wait"\|"cancel"\|"resume"\|"list"\|"runs")` |
+| get the measurements without a second round trip | `run_experiments(circuits=[…], analyze={"recipes": […]})` |
+| follow, cancel, resume, or page a job's runs | `jobs(action="status"\|"wait"\|"cancel"\|"runs", job_id=…)`, `jobs(action="resume", job_id=…, resume_request_id=…)`, `jobs(action="list")` |
 | measure a finished job | `analyze_results(sources=[{"job_id": …}], recipes=[…])` |
 | read `.meas` results | recipe `{"metric": "measurements"}` |
 | page RAW plots, trace descriptors, or printed log facts | `inspect(queries=[{"kind": "results", "path": …, "view": …}])` |
@@ -31,13 +31,13 @@ with `jobs`, and measure a finished job with `analyze_results`.
 | AC corner, gain, slope, crossing, stability | recipes `bode_filter`, `bode_point`, `bode_slope`, `bode_crossing`, `stability`, `ac_structure` |
 | transient stats, edges, timing, THD | recipes `signal_stats`, `edges`, `timing`, `periodic`, `transient_response`, `thd` |
 | amplitude and phase at one frequency | recipe `tone` (guide section 'signals') |
-| symbol geometry, a net, a component list, a model | `inspect(kind="symbol"\|"net"\|"components"\|"model")` |
-| nested devices, scoped ports, effective parameters | `inspect(kind="hierarchy", path=..., simulator=...)` |
-| find the recipe, op or check for a job, and its fields | `inspect(kind="reference", query="phase margin")` |
-| what the user has open in LTspice, and which sheet is in front | `inspect(kind="open_in_ltspice")` |
-| measure a run the user made in LTspice | `inspect(kind="open_in_ltspice")` names the sheet in front, and LTspice wrote its results beside it as `<sheet>.raw`: `analyze_results(sources=[{"path": "<sheet>.raw"}], recipes=[…])` |
+| symbol geometry, a net, a component list, a model | `inspect(queries=[{"kind": "symbol", "name": ...}])`, `inspect(queries=[{"kind": "net", "path": ..., "at": ...}])`, `inspect(queries=[{"kind": "components", "path": ...}])`, `inspect(queries=[{"kind": "model", "mode": "search", "query": ...}])` |
+| nested devices, scoped ports, effective parameters | `inspect(queries=[{"kind": "hierarchy", "path": ..., "simulator": ...}])` |
+| find the recipe, op or check for a job, and its fields | `inspect(queries=[{"kind": "reference", "query": "phase margin"}])` |
+| what the user has open in LTspice, and which sheet is in front | `inspect(queries=[{"kind": "open_in_ltspice"}])` |
+| measure a run the user made in LTspice | `inspect(queries=[{"kind": "open_in_ltspice"}])` names the sheet in front, and LTspice wrote its results beside it as `<sheet>.raw`: `analyze_results(sources=[{"path": "<sheet>.raw"}], recipes=[…])` |
 | keep or drop the user's unsaved LTspice changes, once they choose | `edit_schematic(path=…, expected_sha256=…, ops=[], open_window="save"\|"discard")` (guide section 'schematics') |
-| LTspice's own reference: shortcuts, menus, the waveform viewer, `.MEAS` | `inspect(kind="simulator_docs")`, then `name=` one of them |
+| LTspice's own reference: shortcuts, menus, the waveform viewer, `.MEAS` | `inspect(queries=[{"kind": "simulator_docs"}])`, then again with `"name"` set to one of them |
 | create or mutate an `.asc` | `edit_schematic(path=…, ops=[…])` |
 | check a sheet against its netlist, or render it | `verify_circuit(path=…)` |
 | open a sheet in the user's own LTspice, when they ask to see it there | `verify_circuit(path=…, in_ltspice=true)` |
@@ -55,7 +55,7 @@ running is refused with `run_not_finished`, and `analyze_results` lists it in
 statistic over the runs read is not the job's result until that count is
 gone. A simulator writes in
 buffered blocks, so compare readings a few minutes apart. If `points` has not
-changed, the case is not advancing, and `jobs(action="cancel")` stops it. A
+changed, the case is not advancing, and `jobs(action="cancel", job_id=...)` stops it. A
 stopped case's raw is deleted unless the run set
 `execution.keep_partial_raw: true`. With that set, its results stay readable
 up to the point where the run stopped, and every read reports a `partial_raw`
@@ -63,7 +63,7 @@ observation.
 
 ## Finding a recipe, op or check and its fields
 
-`inspect(kind="reference")` finds a recipe, schematic op, variation kind,
+`inspect(queries=[{"kind": "reference"}])` finds a recipe, schematic op, variation kind,
 check or job action from plain words (`query="phase margin"`) and returns its
 fields, types, defaults and units; with no `query` it lists them all. Use it
 instead of guessing a name. Always use it when your tool schema has no
@@ -171,7 +171,8 @@ from the log, parsed and with SI units. Each case's row contains it as
 its reason quotes (`infdB`). A stepped run's row gives each name's
 statistics in `value.stats`: `failure_count` counts only the steps LTspice
 printed failed, and `no_number` counts each other step with no number under
-its reason. On ngspice, measure the trace with a
+its reason, so a `not_established` count there makes `failure_count` a lower
+bound. On ngspice, measure the trace with a
 recipe instead (guide section 'ngspice'). An `assign` target must exist in the
 deck. If the deck restricts what it saves, `.save` every signal a `.meas` uses;
 lint blocks a mismatch. A case that produced nothing is counted in
@@ -355,13 +356,15 @@ job as it stands then, with its `status` and `progress`. `jobs(action="list")`
 is cut by circuit groups the same way, and its `cursor` reads on.
 A row is sent whole or not at all. For the rows left out, `runs_not_shown`
 names, per kind (`diagnostics.<code>`, `failed_measurements`,
-`measurements_not_printed`, a coverage that
+`measurements_not_established`, `measurements_not_printed`, a coverage that
 says something was not read, `status.failed`), how many runs carry it, and up
 to 3 of those runs, each with a cursor that reads its row. It stays within a
 few hundred tokens, and the rows are sized against what it leaves. `failures`, `observations`,
 `warnings`, `completeness`, `progress`, the rows sent and `runs_not_shown` are
 never cut: a target too small for them still returns them in full, with one
 `budget_not_met` observation saying the reply is over its target.
+
+### A cut analysis
 
 `analyze_results` evaluates every recipe you ask for in one call and cuts a
 reply over its target by its lists: each recipe's rows (`values` or
@@ -372,9 +375,11 @@ are never cut, and nothing you asked to include is dropped. `cut` names each
 list with its `next`; pass it as `continue: {result_set_id, cursor}` (the
 reply's `next` holds the first) to read the rest, sliced from the stored
 answer: nothing is evaluated again, so a page shows the rows as computed even
-if a source changed since, and its `stored_answer.snapshot` says which
-snapshot they are of. A page holds only its list (`page_of`); read each
-other list from the first reply's `cut`. A cursor lasts as long as the stored answer
+if a source changed since. A page says `source_changed` when a source given by
+`path` changed since, with the call that gives the current answer, and
+`source_not_checked` when that could not be checked (the file is gone, its
+metadata could not be read, or the answer was stored without stamps). A page holds only its list (`page_of`); read
+each other list from the first reply's `cut`. A cursor lasts as long as the stored answer
 (`result_set_ttl_hours`, 24 hours by default); after that, send the request
 again. `rows_not_shown` names, per recipe, the rows left out that carry a fact
 (`failed_measurements`, `unreadable`, `diagnostics.<code>`, ...), up to 3 of

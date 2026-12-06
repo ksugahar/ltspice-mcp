@@ -1,18 +1,24 @@
-"""Where LTspice reads a stored value as another number than the server.
+"""Which recorded LTspice builds read a stored value as another number than the server.
 
 The server reads a deck's bytes once (``encoding.decode_spice_bytes_with_encoding``)
 and reads a micro sign (``µ`` or ``μ``) at a value's scale suffix as micro: a
 run through the server spells it ``u`` before the simulator sees it, so that
 is the number the run uses. A person who opens the same file in LTspice gets
-whatever LTspice makes of the stored bytes, which the recordings show
-differs by encoding (``deck-encoding`` and ``export-encoding`` in
-``inputs/cases.toml``): LTspice 26 reads a micro sign stored in a deck as
-cp1252, UTF-8 (with and without a byte order mark) or UTF-16, and a Greek mu
-stored as UTF-8, as micro: the same text the server reads. In a sheet it reads
-a sign stored as UTF-8 byte by byte (its export writes ``1Âµ``).
+whatever that build makes of the stored bytes, which the recordings show
+differs by build and by encoding (``deck-encoding`` in ``inputs/cases.toml``):
 
-This module is the one answer to "where does LTspice read this stored value
-as another number than the server does". It holds no tool's rules: a
+- LTspice 26 reads a micro sign stored as cp1252, UTF-8 (with and without a
+  byte order mark) or UTF-16, and a Greek mu stored as UTF-8 (with and
+  without a mark) or UTF-16, as micro: the same text the server reads.
+- LTspice XVII reads a micro sign stored as cp1252 or UTF-16, and a Greek mu
+  stored as UTF-16, as micro, but a micro sign or a Greek mu stored as UTF-8
+  (with or without a mark) as the two cp1252 characters of its bytes
+  (``1Âµ``), neither of them a scale, so it takes the bare number
+  (``deck/micro_utf8``, ``deck/micro_utf8_bom``, ``deck/greek_mu_utf8``,
+  ``deck/number_grid_utf8_bom``, ``deck/number_grid_utf16le``).
+
+This module is the one answer to "which recorded builds read this stored
+value as another number than the server does". It holds no tool's rules: a
 reply that gives a number or a comparison read from a stored deck asks it
 (``readings_of_cards``, ``readings_of_file``) and states each reading it
 returns (``OtherReading.statement``). An encoding or a sign no recording shows
@@ -32,7 +38,7 @@ from ltspice_mcp.errors import NetlistError
 from ltspice_mcp.lib import NETLIST_SUFFIXES
 from ltspice_mcp.lib.asc_document import AscDocument, Symbol, Text, parse_asc
 from ltspice_mcp.lib.encoding import (
-    decode_spice_bytes_with_encoding,
+    decode_circuit_bytes,
     decode_windows_1252,
     latin1_reading,
 )
@@ -50,7 +56,11 @@ from ltspice_mcp.lib.spice_lex_views import read_instance
 CODE = "value_read_otherwise"
 
 #: The recorded builds, by the name a statement gives them.
-BUILDS: tuple[str, ...] = ("LTspice 26",)
+BUILDS: tuple[str, ...] = ("LTspice 26", "LTspice XVII")
+
+#: The recorded build that reads an 8-bit deck as cp1252: the one an LTspice
+#: before 24 (``simulator_build.is_cp1252_ltspice_build``) is read as.
+CP1252_BUILD = "LTspice XVII"
 
 #: How a build decodes a sign stored in a codec: ``same`` (the text the
 #: server reads), or ``cp1252`` (each byte of the stored UTF-8 as cp1252's
@@ -61,18 +71,31 @@ _Decoding = Literal["same", "cp1252"]
 _RECORDED: dict[tuple[str, str], dict[str, tuple[_Decoding, tuple[str, ...]]]] = {
     ("µ", "cp1252"): {
         "LTspice 26": ("same", ("deck/micro_cp1252",)),
+        "LTspice XVII": ("same", ("deck/micro_cp1252",)),
     },
     ("µ", "utf-8"): {
         "LTspice 26": ("same", ("deck/micro_utf8",)),
+        "LTspice XVII": ("cp1252", ("deck/micro_utf8",)),
     },
     ("µ", "utf-8-sig"): {
         "LTspice 26": ("same", ("deck/micro_utf8_bom",)),
+        "LTspice XVII": ("cp1252", ("deck/micro_utf8_bom",)),
     },
     ("µ", "utf-16-le"): {
         "LTspice 26": ("same", ("deck/micro_utf16le_bom", "deck/micro_utf16le")),
+        "LTspice XVII": ("same", ("deck/micro_utf16le_bom", "deck/micro_utf16le")),
     },
     ("μ", "utf-8"): {
         "LTspice 26": ("same", ("deck/greek_mu_utf8",)),
+        "LTspice XVII": ("cp1252", ("deck/greek_mu_utf8",)),
+    },
+    ("μ", "utf-8-sig"): {
+        "LTspice 26": ("same", ("deck/number_grid_utf8_bom",)),
+        "LTspice XVII": ("cp1252", ("deck/number_grid_utf8_bom",)),
+    },
+    ("μ", "utf-16-le"): {
+        "LTspice 26": ("same", ("deck/number_grid_suffixes", "deck/number_grid_utf16le")),
+        "LTspice XVII": ("same", ("deck/number_grid_suffixes", "deck/number_grid_utf16le")),
     },
 }
 
@@ -163,6 +186,12 @@ _EXAMPLE_SCHEMA: dict[str, Any] = {
 
 #: How many files a summary names; ``files`` says how many there are.
 FILES = 3
+
+#: The note a summary carries for a build the session may run: an LTspice
+#: whose build could not be identified is not known to read alike.
+UNIDENTIFIED = (
+    "the session's LTspice build was not identified, so what this recorded build does is stated"
+)
 
 #: Which values a summary is about, by kind of reading: the rule needs no list.
 RULES = {
@@ -374,7 +403,7 @@ class StoredDeck:
 def read_stored_bytes(content: bytes, *, root: bool, file: str | Path | None = None) -> StoredDeck:
     """A stored file's bytes read as a deck (``root``, whose first line is its
     title) or as an included file, with the readings of its values."""
-    text, encoding = decode_spice_bytes_with_encoding(content)
+    text, encoding = decode_circuit_bytes(content, "deck" if root else "include", file)
     lexed = lex_deck(text, title=root)
     return StoredDeck(text, encoding, lexed, readings_of_cards(lexed.cards, encoding, file=file))
 
@@ -402,7 +431,7 @@ def _detail(build: str, established: bool, by_file: dict[str, list[OtherReading]
     shown = ", ".join(names[:FILES])
     files = f"{len(names)} file(s) ({shown}{', ...' if len(names) > FILES else ''})"
     first = next(iter(by_file.values()))[0]
-    advice = "Write 'u' for micro: LTspice and the server read it alike."
+    advice = "Write 'u' for micro: every build reads it alike."
     if established:
         server = (
             ""
@@ -504,8 +533,8 @@ def summaries(readings: Iterable[OtherReading], builds: SessionBuilds) -> list[d
 #: How a build reads a sign stored in a sheet (``.asc``) of a codec, from its
 #: export (``export-encoding`` in the recordings): ``same`` (the sign), or
 #: ``cp1252`` (each byte of the stored UTF-8 as its own character). Unlike a
-#: deck, LTspice reads a UTF-8 sheet byte by byte: its export of
-#: ``export/micro_utf8`` writes ``1Âµ``.
+#: deck, both builds read a UTF-8 sheet byte by byte: LTspice 26's export of
+#: ``export/micro_utf8`` writes ``1Âµ``, XVII's writes the two bytes back.
 _SHEET_RECORDED: dict[tuple[str, str], dict[str, tuple[_Decoding, tuple[str, ...]]]] = {
     ("µ", "cp1252"): {
         build: ("same", ("export/micro_cp1252", "export/micro_cp1252_v41")) for build in BUILDS
@@ -517,9 +546,11 @@ _SHEET_RECORDED: dict[tuple[str, str], dict[str, tuple[_Decoding, tuple[str, ...
     ("μ", "utf-8"): {build: ("cp1252", ("export/greek_mu_utf8",)) for build in BUILDS},
 }
 
-#: The number a build takes from a sheet value it reads as letters: no
-#: recording shows LTspice 26 running such letters.
-_SHEET_BARE_NUMBER: dict[str, tuple[str, ...]] = {}
+#: The number a build takes from a sheet value it reads as letters: shown
+#: only for LTspice XVII, which reads its own export's bytes as a deck of
+#: those letters (``deck/micro_utf8``); no recording shows LTspice 26 running
+#: such letters.
+_SHEET_BARE_NUMBER = {"LTspice XVII": ("deck/micro_utf8", "deck/suffix_unknown")}
 
 
 #: The attributes of a part whose text is a value or part of one.

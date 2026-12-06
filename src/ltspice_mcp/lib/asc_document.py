@@ -20,12 +20,12 @@ Two rules make that hold:
   every wire and part before it edits can tell when it does not.
 
 A formatted record is the line spicelib's ``AscEditor`` writes for it, and the
-line LTspice 26 writes for it when it saves a sheet (the
+line LTspice 26 and LTspice XVII each write for it when they save a sheet (the
 ``save`` cases; ``docs/TESTING.md``, "Recorded LTspice behaviour"). A new
 record goes after the last record of its kind, so a sheet built from blank
-comes out in the order LTspice saves one in: wires, flags, symbols, text,
+comes out in the order both builds save one in: wires, flags, symbols, text,
 drawn lines, then the other shapes. New text is written with LF line endings,
-as LTspice writes every sheet, unless the sheet uses another.
+as both builds write every sheet, unless the sheet uses another.
 
 This module reads no symbol file and knows no geometry beyond the numbers on
 each line. Nothing in it depends on the event loop. The schematic editor does
@@ -182,7 +182,7 @@ class Window:
 
 def shown_value(value: str | None) -> str:
     """The text LTspice draws for an attribute's value: none for a value
-    written as ``""``, which LTspice does not draw (``draw/value2_at_origin``,
+    written as ``""``, which neither build draws (``draw/value2_at_origin``,
     ``draw/attribute_defaults``)."""
     return "" if value is None or value.strip() == '""' else value
 
@@ -384,10 +384,10 @@ def read_window(body: str) -> Window | None:
     """A ``WINDOW n x y align size`` line, or ``None`` for one that does not read.
 
     The one reading of a WINDOW line, under a part on a sheet and in a symbol
-    file. A line short of its justification or its size does not read: LTspice
-    reads past one (``window_read_past``). Nor does a line with a word that is
-    not a number or a justification, or with more words, which no recording
-    shows LTspice reading.
+    file. A line short of its justification or its size does not read: both
+    LTspice builds read past one (``window_read_past``). Nor does a line with
+    a word that is not a number or a justification, or with more words, which
+    no recording shows a build reading.
     """
     words = body.split()
     if len(words) != 6 or not _alignment(words[4]):
@@ -402,10 +402,10 @@ def window_read_past(body: str) -> bool:
     """Whether ``body`` is a WINDOW line LTspice reads past: its number and
     place with no size, or with neither justification nor size.
 
-    LTspice exports a sheet holding such a line under a part, or placing a
-    symbol that holds one, and draws as if it were not there: on a sheet the
+    Both builds export a sheet holding such a line under a part, or placing a
+    symbol that holds one, and draw as if it were not there: on a sheet the
     symbol's own window places the text, and in a symbol the attribute is not
-    drawn (``window-short``). What LTspice does with another WINDOW line that
+    drawn (``window-short``). What a build does with another WINDOW line that
     does not read is not recorded.
     """
     words = body.split()
@@ -682,7 +682,15 @@ def parse_asc_text(text: str, encoding: str = "utf-8", bom: bytes = b"") -> AscD
     change how it reads.
     """
     lines = _LINE.findall(text)
+    return AscDocument(tuple(_read(lines)), encoding=encoding, bom=bom, newline=_newline(lines))
+
+
+def sheet_newline(text: str) -> str:
+    """The line ending a record written into the sheet ``text`` takes: its most common one."""
+    return _newline(_LINE.findall(text))
+
+
+def _newline(lines: list[str]) -> str:
     endings = Counter(line[len(_body(line)) :] for line in lines)
     endings.pop("", None)
-    newline = endings.most_common(1)[0][0] if endings else "\n"
-    return AscDocument(tuple(_read(lines)), encoding=encoding, bom=bom, newline=newline)
+    return endings.most_common(1)[0][0] if endings else "\n"

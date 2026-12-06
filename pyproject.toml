@@ -58,9 +58,6 @@ dependencies = [
 # that a launch line naming it (uvx --from 'ltspice-mcp[raster]'), which
 # earlier releases needed for PNG, still resolves.
 raster = []
-# Schemdraw conversion and Lcapy symbolic analysis in the knowhow tool.
-schemdraw = ["schemdraw>=0.18"]
-symbolic = ["lcapy>=1.0"]
 
 [project.urls]
 Homepage = "https://github.com/cognitohazard/ltspice-mcp"
@@ -69,7 +66,6 @@ Issues = "https://github.com/cognitohazard/ltspice-mcp/issues"
 
 [project.scripts]
 ltspice-mcp = "ltspice_mcp.main:main"
-ltspice-convert = "ltspice_knowhow.cli:main"
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
@@ -82,7 +78,7 @@ source = "vcs"
 # Everything under the package directory ships, including the runtime data in
 # src/ltspice_mcp/assets/ (the packaged SPICE guide and the bundled widget
 # assets) — the server reads those at run time, so they are not optional.
-packages = ["src/ltspice_mcp", "src/ltspice_knowhow"]
+packages = ["src/ltspice_mcp"]
 
 # An explicit list, because the default sdist ships everything git tracks: the
 # repo's development surface (CI workflows, the maintainer's notes, test
@@ -123,9 +119,6 @@ dev = [
 target-version = "py311"
 line-length = 99
 src = ["src", "tests"]
-# The know-how package came from another code base with its own style; it is
-# checked by its own suite (knowhow/tests) and kept out of these lint rules.
-extend-exclude = ["src/ltspice_knowhow", "knowhow"]
 
 [tool.ruff.lint]
 select = [
@@ -169,6 +162,8 @@ known-first-party = ["ltspice_mcp"]
 # marker whose line no longer uses a banned name (RUF100), so the allowed uses
 # only shrink. A name imported into another module is banned there too.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
+"ltspice_mcp.lib.parser_process.WarmParser".msg = "One parser tree is kept per process: get it with ResultCache.warm_parser, which shares parser_process.shared_parser, instead of making a WarmParser."
+"ltspice_mcp.lib.result_cache.WarmParser".msg = "One parser tree is kept per process: get it with ResultCache.warm_parser, which shares parser_process.shared_parser, instead of making a WarmParser."
 "spicelib.sim.simulator.run_function".msg = "Start a simulator with simulator_env.run_simulator, which passes the environment simulator_env.simulator_environment decides."
 "spicelib.simulators.ltspice_simulator.run_function".msg = "Start a simulator with simulator_env.run_simulator, which passes the environment simulator_env.simulator_environment decides."
 "spicelib.simulators.ngspice_simulator.run_function".msg = "Start a simulator with simulator_env.run_simulator, which passes the environment simulator_env.simulator_environment decides."
@@ -177,7 +172,7 @@ known-first-party = ["ltspice_mcp"]
 "ltspice_mcp.lib.trace_names.find_trace".msg = "Resolve a caller's signal with services.resolve_signal, or ask what it reads of a header with trace_names.read_in_plot; both also read a node pair."
 "ltspice_mcp.lib.format.parse_plain_value".msg = "Read a value a simulator runs with format.parse_spice_value; the plain reader only tells a number from a name."
 "ltspice_mcp.lib.variations.parse_plain_value".msg = "Read a value a simulator runs with format.parse_spice_value; the plain reader only tells a number from a name."
-"ltspice_mcp.lib.simulator_build.executable_file_version".msg = "Ask simulator_build.legacy_ltspice whether a program is an LTspice the server does not run; it also reads the build a run reported and the stock file names."
+"ltspice_mcp.lib.simulator_build.executable_file_version".msg = "Ask simulator_build.which_ltspice which LTspice a program is; it also reads the build a run reported and the stock file names."
 "ltspice_mcp.lib.job_lifecycle.runs_terminal".msg = "Ask services.case_unreadable whether a case can be read; job_lifecycle.runs_done says only whether a wait on a job's runs returns."
 "ltspice_mcp.lib.job_lifecycle.runs_done".msg = "Ask services.case_unreadable whether a case can be read, whatever its job's status; runs_done answers only when a wait on a job's runs returns and when a case may be placed beside its circuit."
 "ltspice_mcp.lib.job_lifecycle.stop_for_owner".msg = "Settle a job this session runs with LiveJob.stop_for_owner, which gives its coordinator and the shutdown's bookkeeping one reading of the runs; only a record whose owner died is settled directly."
@@ -198,6 +193,17 @@ known-first-party = ["ltspice_mcp"]
 "ltspice_mcp.lib.hierarchy.load_hierarchy".msg = "Read a hierarchy only where its mode's rules are established (hierarchy.require_established) or its values are confirmed against ngspice (hierarchy_check); mark the use with which."
 "ltspice_mcp.lib.hierarchy.resolve_hierarchy".msg = "Read a hierarchy only where its mode's rules are established (hierarchy.require_established) or its values are confirmed against ngspice (hierarchy_check); mark the use with which."
 "ltspice_mcp.lib.hierarchy.walk_active".msg = "Read a hierarchy only where its mode's rules are established (hierarchy.require_established) or its values are confirmed against ngspice (hierarchy_check); mark the use with which."
+"ltspice_mcp.lib.simulator_build.reported_build".msg = "Ask services.source_reported_build which build a read's files name: it leaves out a log that is another run's (DecodedLog.pairing)."
+"ltspice_mcp.lib.services.reported_build".msg = "Ask services.source_reported_build which build a read's files name: it leaves out a log that is another run's (DecodedLog.pairing)."
+"ltspice_mcp.lib.experiment_store.reported_build".msg = "Ask services.source_reported_build which build a read's files name: it leaves out a log that is another run's (DecodedLog.pairing)."
+"ltspice_mcp.lib.runner_base.reported_build".msg = "Ask services.source_reported_build which build a read's files name: it leaves out a log that is another run's (DecodedLog.pairing)."
+"ltspice_mcp.lib.simulator_build.log_head_build".msg = "Ask services.source_reported_build which build a read's files name: it leaves out a log that is another run's (DecodedLog.pairing)."
+"ltspice_mcp.lib.services.log_head_build".msg = "Ask services.source_reported_build which build a read's files name: it leaves out a log that is another run's (DecodedLog.pairing)."
+"ltspice_mcp.lib.log_pairing.pair_log".msg = "Only the parser worker pairs a log with its raw (parser_worker.parse_request); read the answer as DecodedLog.pairing."
+"ltspice_mcp.lib.parser_worker.pair_log".msg = "Only the parser worker pairs a log with its raw (parser_worker.parse_request); read the answer as DecodedLog.pairing."
+"ltspice_mcp.lib.presenter.open_cursor".msg = "Read a cursor with tools._base.read_page, which reads every cursor a tool returns and says whether the answer's sources changed."
+"ltspice_mcp.lib.presenter.open_page".msg = "Read a cursor with tools._base.read_page, which reads every cursor a tool returns and says whether the answer's sources changed."
+"ltspice_mcp.lib.presenter.open_record".msg = "Read a cursor with tools._base.read_page, which reads every cursor a tool returns and says whether the answer's sources changed."
 "spicelib.sim.sim_runner.SimRunner".msg = "Launch a simulator through RunnerBase.submit_netlist, which passes ngspice NGSPICE_NO_USER_INIT so no user startup file changes its mode."
 "ltspice_mcp.tools.inspect_tools.load_hierarchy".msg = "Read a hierarchy only where its mode's rules are established (hierarchy.require_established) or its values are confirmed against ngspice (hierarchy_check); mark the use with which."
 "ltspice_mcp.lib.native_inputs.load_hierarchy".msg = "Read a hierarchy only where its mode's rules are established (hierarchy.require_established) or its values are confirmed against ngspice (hierarchy_check); mark the use with which."
@@ -232,11 +238,6 @@ known-first-party = ["ltspice_mcp"]
 [tool.ruff.lint.per-file-ignores]
 # Tests exercise a banned name directly.
 "tests/**" = ["TID251"]
-
-[tool.coverage.run]
-# The know-how package has its own suite (knowhow/tests); the server's
-# coverage floor is measured over the server's code.
-omit = ["*/ltspice_knowhow/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

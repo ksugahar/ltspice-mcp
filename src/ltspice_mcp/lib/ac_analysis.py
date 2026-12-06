@@ -53,11 +53,6 @@ _UNWRAP_WARN_STEP_DEG = 90.0
 # the magnitude well past a few tenths of a dB within one sample.
 _UNITY_GAIN_DEADBAND_DB = 0.3
 
-# The same for the -180 degree search, in degrees: numerical chatter is far
-# smaller, and a real dip below -180 degrees of a conditionally stable loop can
-# be shallow and narrow.
-_PHASE_DEADBAND_DEG = 0.1
-
 # True half-power point: 20·log10(1/√2) = -3.0103 dB. Every "-3 dB" cutoff,
 # bandwidth and resonance flank is read at this level (not a rounded -3.0), so
 # the bode_filter recipe, the AC summary's bandwidth and a resonance's Q agree
@@ -102,9 +97,7 @@ _INTERIOR_FRAC = 0.1
 # ---------------------------------------------------------------------------
 
 
-def prepare_ac_arrays(
-    freqs_raw: np.ndarray, H_raw: np.ndarray, *, min_points: int = 3
-) -> tuple[np.ndarray, np.ndarray]:
+def prepare_ac_arrays(freqs_raw: np.ndarray, H_raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Coerce a raw-file axis and trace into clean (freqs, H) arrays.
 
     - Frequency axis is made real-valued (LTspice stores it as complex with
@@ -115,13 +108,11 @@ def prepare_ac_arrays(
     - Trace must be complex (transient traces are rejected — that's the
       caller's job on the happy path, but we also check here so unit tests
       on the pure lib fail fast).
-    - ``min_points`` is the fewest the caller can use: three for a response,
-      one for the gain at a frequency the run itself solved.
     """
     if len(freqs_raw) != len(H_raw):
         raise ValueError(f"Axis and wave have different lengths: {len(freqs_raw)} vs {len(H_raw)}")
-    if len(freqs_raw) < min_points:
-        raise ValueError(f"AC sweep has only {len(freqs_raw)} points; need at least {min_points}")
+    if len(freqs_raw) < 3:
+        raise ValueError(f"AC sweep has only {len(freqs_raw)} points; need at least 3")
     if not np.iscomplexobj(H_raw):
         raise ValueError(
             "AC analysis tools require complex transfer-function data; got real-valued "
@@ -150,10 +141,10 @@ def prepare_ac_arrays(
     if not finite_mask.all():
         freqs = freqs[finite_mask]
         H = H[finite_mask]
-        if len(freqs) < min_points:
+        if len(freqs) < 3:
             raise ValueError(
                 "After dropping non-finite samples, AC sweep has fewer than "
-                f"{min_points} points — nothing to analyze"
+                "3 points — nothing to analyze"
             )
 
     return freqs, H
@@ -1157,7 +1148,7 @@ def compute_stability_metrics(
     freqs: np.ndarray,
     H: np.ndarray,
     *,
-    min_separation_decades: float = 0.0,
+    min_separation_decades: float = 0.1,
 ) -> StabilityMetricsOutput:
     """Unity-gain and -180° crossovers with per-crossover margins.
 
@@ -1174,10 +1165,9 @@ def compute_stability_metrics(
     -180° crossing exists (and phase stays above -180°), gain margin is
     "infinite" (reported as ``None`` + ``stability: "unconditional"``).
 
-    Chatter at a level is held off by an amplitude deadband. Crossings close
-    in frequency are not merged by default: merging the two crossings of a
-    narrow dip below -180 degrees leaves one, and a stable loop is then called
-    unstable. ``min_separation_decades`` merges them where a caller asks.
+    ``min_separation_decades`` merges near-duplicate crossings from a
+    jittery near-zero-slope region (the magnitude graze near unity of a
+    heavily compensated amp is a classic source of spurious triplets).
     """
     mag_db = magnitude_db(H)
     phase_deg, phase_warnings = unwrap_phase_safe(H)
@@ -1215,7 +1205,6 @@ def compute_stability_metrics(
         -180.0,
         direction="any",
         min_separation_decades=min_separation_decades,
-        min_amplitude=_PHASE_DEADBAND_DEG,
     )
 
     phase_margins: list[PhaseMargin] = []
@@ -1541,8 +1530,7 @@ def integrate_noise(
     (``onoise_spectrum``/``inoise_spectrum``). The total RMS noise in a band is
     therefore ``sqrt(∫ density² df)``: square the density, integrate over
     frequency, take the root. (Same operation LTspice runs when you Ctrl-click a
-    ``V(onoise)`` trace label.) A band edge between two samples is integrated up
-    to, its density read by linear interpolation.
+    ``V(onoise)`` trace label.)
 
     A ``.noise`` sweep may be stored high→low (the codebase treats noise axes as
     possibly descending); the axis is flipped to ascending first so the integral
@@ -1584,16 +1572,6 @@ def integrate_noise(
     i1 = int(np.searchsorted(freqs, hi, side="right"))
     fb = freqs[i0:i1]
     db = density[i0:i1]
-    # A band edge is rarely a stored sample (a sweep's 100 Hz may be stored as
-    # 100.00000000000004), so the density at each edge inside the sweep is read
-    # between its neighbours; without it the part-interval there is lost.
-    ok = np.isfinite(density)
-    if ok.any():
-        edges = [f for f in (lo, hi) if freqs[0] < f < freqs[-1] and f not in fb]
-        for f in edges:
-            at = int(np.searchsorted(fb, f))
-            fb = np.insert(fb, at, f)
-            db = np.insert(db, at, np.interp(f, freqs[ok], density[ok]))
     # A non-finite density sample (NaN/Inf at a singular point) would NaN-poison
     # the whole integral; drop those samples and flag the approximation rather
     # than return a silent NaN total.

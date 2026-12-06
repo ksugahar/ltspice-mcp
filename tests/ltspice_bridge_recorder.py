@@ -44,7 +44,7 @@ server's own client, whose bridge runs on the server's desktop: another one,
 so every recording is also of a bridge reaching a window on a desktop that is
 not its own, as it does for a person's.
 
-Only builds from 26.1 on have the bridge, so only they are recorded.
+LTspice XVII has no bridge, so only builds from 26.1 on are recorded.
 
     uv run python scripts/record_ltspice_bridge.py
 """

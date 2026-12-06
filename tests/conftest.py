@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import ctypes
+import dataclasses
 import functools
 import importlib.abc
 import inspect
@@ -22,6 +23,7 @@ from types import ModuleType
 
 import psutil
 import pytest
+import pytest_asyncio
 from spicelib import AscEditor
 
 from ltspice_mcp.api import RawResult, _detach
@@ -71,6 +73,19 @@ def pytest_configure(config: pytest.Config) -> None:
 _T = typing.TypeVar("_T")
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def digest_within_limits(path: Path, dialect: str | None = None) -> str | None:
+    """``raw_parser.result_digest`` with the default limits and a far deadline,
+    for a test whose subject is what a raw digests to, not the limits."""
+    from ltspice_mcp.lib.parser_service import raw_limits
+    from ltspice_mcp.lib.raw_parser import result_digest
+
+    return result_digest(
+        path, dialect, limits=raw_limits(4096), deadline=time.monotonic() + LIVENESS_S
+    )
+
+
 _FIXTURE_SYMBOLS = SUITE_LIBRARY_DIR
 _FIXTURE_DRAFT = FIXTURES_DIR / "Draft1.asc"
 
@@ -151,9 +166,9 @@ ENVELOPE_TOOLS: tuple[str, ...] = (
 
 # Every registered tool: the six, the plot widget (registered, but it predates
 # the envelope, so it joins surface-wide checks such as the size pins and stays
-# out of the envelope contract matrix), the knowhow ops, and run_code. Also a
-# literal: this is the pin on what the registry holds.
-REGISTERED_TOOLS: tuple[str, ...] = (*ENVELOPE_TOOLS, "plot_waveform", "knowhow", "run_code")
+# out of the envelope contract matrix), and run_code. Also a literal: this is
+# the pin on what the registry holds.
+REGISTERED_TOOLS: tuple[str, ...] = (*ENVELOPE_TOOLS, "plot_waveform", "run_code")
 
 # run_code is registered always, so its contract is gated with the rest, and
 # served only while [tools] run_code is true. This is what a session that turned
@@ -789,6 +804,7 @@ def header(
         index=index,
         header_offset=0,
         encoding="utf-8",
+        text_codec="utf-8",
         fields=fields if command is None else (*fields, ("Command", command)),
         plot_name=plot,
         flags=flags,
@@ -1347,29 +1363,84 @@ def process_running(process: psutil.Process | int | None, created: float | None 
         return psutil.pid_exists(process)
 
 
-@pytest.fixture(autouse=True)
-def _no_desktop_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A test's plot opens no window on the desktop of whoever runs the suite."""
-    from ltspice_mcp.lib import desktop
+def _production_parser() -> parser_process.WarmParser | None:
+    from ltspice_mcp.lib.parser_service import PROCESS_LIMITS
 
-    real = desktop.open_in_desktop
-
-    def closed(path: Path, *, spawn: typing.Any = None) -> tuple[bool, str | None]:
-        return (False, None) if spawn is None else real(path, spawn=spawn)
-
-    monkeypatch.setattr(desktop, "open_in_desktop", closed)
+    return parser_process._SHARED.get(PROCESS_LIMITS)
 
 
-@pytest.fixture(autouse=True)
-def _close_parser_trees() -> Iterator[None]:
-    """Close the parser tree each session keeps, once its test is done.
+def _spoiled(warm: parser_process.WarmParser) -> bool:
+    """Whether the shared tree is no longer as clean as a new one: its process
+    ended, its replies closed, it holds another process or a close of it was
+    not confirmed."""
+    tree = warm._tree
+    if warm._unconfirmed is not False:
+        return True
+    return tree is not None and (
+        tree.process.poll() is not None or tree.closed_replies or not tree.contained()
+    )
 
-    A session keeps one between reads and closes it when it shuts down, which
-    a test's session usually never does; without this every test that parsed
-    would leave a worker running until the suite ends.
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown() -> Iterator[None]:
+    """Check the parser trees once every fixture of the test is torn down."""
+    try:
+        return (yield)
+    finally:
+        _close_parser_trees()
+
+
+def _close_parser_trees() -> None:
+    """Leave the process's shared parser tree for the next test only while it
+    is as clean as a new one, and fail a test that left any other tree.
+
+    The server keeps one tree per process and its sessions share it, so the
+    suite does too: each test reads through the tree the last one kept. A
+    tree a test made of its own, an entry under other limits, or a shared tree
+    whose process ended or that holds more than its worker does not outlive
+    the test; closing one must be confirmed.
+
+    It runs from ``pytest_runtest_teardown`` after the test's fixtures, not as
+    a fixture of the test: a fixture can be torn down before ``monkeypatch``
+    is undone, when a plugin's fixture requested ``monkeypatch`` first, and
+    the check would then read the tree through the test's patches and judge
+    the closes of the test's stand-ins.
     """
+    production = _production_parser()
+    kept = production._tree if production is not None else None
+    left = [tree for tree in list(parser_process._LIVE_TREES) if tree is not kept]
+    confirmed = all([tree.close() for tree in left])
+    for limits, warm in list(parser_process._SHARED.items()):
+        if warm is not production:
+            confirmed = warm.close() and confirmed
+            parser_process._SHARED.pop(limits, None)
+    unconfirmed = False
+    if production is not None and _spoiled(production):
+        unconfirmed = production._unconfirmed is not False
+        production._unconfirmed = False  # Reported here, not by the next test's read.
+        confirmed = production.close() and confirmed
+    if left:
+        pytest.fail(f"the test left {len(left)} parser tree(s) besides the shared one running")
+    if unconfirmed or not confirmed:
+        pytest.fail("a parser tree's close was not confirmed")
+
+
+@pytest.fixture
+def fresh_parser() -> Iterator[None]:
+    """A new shared parser for the test, closed after it, so the test sees the
+    starts and ends of its own trees and its sessions are the parser's only
+    users (the sessions of earlier tests never released theirs)."""
+
+    def replaced() -> None:
+        from ltspice_mcp.lib.parser_service import PROCESS_LIMITS
+
+        production = parser_process._SHARED.pop(PROCESS_LIMITS, None)
+        if production is not None:
+            assert production.close(), "the shared parser tree's close was not confirmed"
+
+    replaced()
     yield
-    parser_process.close_all()
+    replaced()
 
 
 @pytest.fixture(autouse=True)
@@ -1496,6 +1567,67 @@ def config(work_dir: Path) -> ServerConfig:
     )
 
 
+@pytest.fixture(autouse=True)
+def _settle_sessions(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Stop and settle, at teardown, every session an async test created.
+
+    A test that returns while a job it started is still running leaves the
+    job's launch thread behind. The test's event loop closes and cancels the
+    job's coroutine, but not that thread, which then submits the run to the
+    simulator and parses its log after the test's ``monkeypatch`` patches are
+    undone, inside whichever test runs next. So each ``SessionState`` an async
+    test creates is recorded here, and at teardown, on the test's own loop and
+    before its ``monkeypatch`` patches are undone (this fixture requests
+    ``monkeypatch``), its running jobs are stopped the way a server shutdown
+    stops them and its work is awaited through ``settled()``.
+
+    A sync test has no loop to settle on, and a test on a module-scoped loop
+    shares its sessions with the other tests of the module, so both are left
+    alone, as is a session with work on another loop (a ``SyncApi`` call's
+    own), which cannot be awaited from this one.
+    """
+    if not pytest_asyncio.is_async_test(request.node):
+        yield
+        return
+    if "_function_scoped_runner" not in request.fixturenames:
+        if not any(name.endswith("_scoped_runner") for name in request.fixturenames):
+            pytest.fail(
+                "no pytest-asyncio runner found for an async test; its sessions would not be settled"
+            )
+        yield
+        return
+    runner = request.getfixturevalue("_function_scoped_runner")
+    created: list[SessionState] = []
+    create = SessionState.create.__func__  # type: ignore[attr-defined]
+
+    def recorded(cls: type[SessionState], *args: typing.Any, **kwargs: typing.Any) -> SessionState:
+        state = create(cls, *args, **kwargs)
+        created.append(state)
+        return state
+
+    monkeypatch.setattr(SessionState, "create", classmethod(recorded))
+    yield
+
+    async def stop_and_settle() -> None:
+        loop = asyncio.get_running_loop()
+        for state in created:
+            pending = state.pending()
+            if not pending or any(task.get_loop() is not loop for task in pending):
+                continue
+            try:
+                async with asyncio.timeout(LIVENESS_S):
+                    await state.job_registry.cancel_running(state.runners, state)
+                    await state.settled()
+            except TimeoutError:
+                pytest.fail(
+                    f"the work of the session in {state.working_dir} did not settle at teardown"
+                )
+
+    runner.run(stop_and_settle())
+
+
 @pytest.fixture
 def state_no_sim(config: ServerConfig) -> SessionState:
     """SessionState with no simulators available (degraded mode)."""
@@ -1507,6 +1639,25 @@ def state_with_sim(config: ServerConfig) -> SessionState:
     """SessionState with a (fake) default simulator, so handlers that guard on
     simulator availability (e.g. cancel_job's require_simulator) get past it."""
     return SessionState.create(config, available={"fake": FakeSim})
+
+
+@pytest.fixture
+def unpaired_state_no_sim(config: ServerConfig) -> SessionState:
+    """``state_no_sim`` with the log pairing check off, for a test that stages
+    one recording's log beside another recording's raw on purpose: that log
+    names another run than the raw does (``tests/test_log_pairing.py``)."""
+    return SessionState.create(
+        dataclasses.replace(config, check_log_pairing=False), available={}
+    )
+
+
+@pytest.fixture
+def unpaired_state_with_sim(config: ServerConfig) -> SessionState:
+    """``state_with_sim`` with the log pairing check off, as
+    ``unpaired_state_no_sim``."""
+    return SessionState.create(
+        dataclasses.replace(config, check_log_pairing=False), available={"fake": FakeSim}
+    )
 
 
 @pytest.fixture(scope="session")
@@ -1806,7 +1957,7 @@ def _placed(finding: dict) -> bool:
 def unplaced_findings(value: typing.Any, path: tuple = ()) -> Iterator[tuple[tuple, dict]]:
     """Every finding in a reply that says nowhere where it is, with its path.
 
-    Design principle "Validate before write" (``docs/DESIGN.md``): a finding
+    Design principle "A finding gives its place" (``docs/DESIGN.md``): a finding
     names the place, so the caller goes to it instead of searching the file.
     """
     if isinstance(value, dict):
@@ -1868,7 +2019,7 @@ def cut_without_continuation(
     (an integer field :func:`counts_what_was_left_out` names), reported at the
     count.
 
-    Design principle "Safe edits" (``docs/DESIGN.md``): a list cut short says
+    Design principle "Every check reports what's not covered" (``docs/DESIGN.md``): a list cut short says
     how to read the rest. ``tests/test_capped_lists_say_how_to_continue.py``
     holds the declared schemas to the same rule.
     """

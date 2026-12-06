@@ -13,6 +13,7 @@ import logging
 import secrets
 import shutil
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -27,6 +28,7 @@ from ltspice_mcp.lib.controlled_ngspice import (
     verify_seeded_driver,
 )
 from ltspice_mcp.lib.deck_staging import sha256_file, verify_staged_manifest
+from ltspice_mcp.lib.device_names import naming_disagreement
 from ltspice_mcp.lib.experiment_inputs import (
     capture_produced_artifacts,
     verify_case_inputs,
@@ -60,6 +62,7 @@ from ltspice_mcp.lib.log_conditions import decoded_run_diagnostics
 from ltspice_mcp.lib.log_types import run_measurement_facts
 from ltspice_mcp.lib.native_execution import prepare_native_cases
 from ltspice_mcp.lib.ngspice_driver import validate_seed
+from ltspice_mcp.lib.parser_service import raw_limits
 from ltspice_mcp.lib.pdk_native import (
     ArtifactDigest,
     NativeCaseError,
@@ -72,6 +75,7 @@ from ltspice_mcp.lib.raw_parser import (
     cut_partial_raw,
     other_raw_path,
     points_reached,
+    raw_writer_command,
     read_partial_raw_progress,
     result_digest,
 )
@@ -494,7 +498,7 @@ def verify_replay(
         f"{describe_executable(job.simulator_executable)}; this request would now run "
         f"on {describe_executable(executable)}. Its results cannot be shown to come from "
         "the current build. Submit under a new request_id to run it on the current "
-        "executable; jobs(action='status') still reads the recorded job."
+        "executable; jobs(action='status', job_id=...) still reads the recorded job."
     )
 
 
@@ -529,6 +533,8 @@ class ExperimentRunRequest:
     #: The program this request's cases will launch, identified before the
     #: request gate. Recorded on a new job and compared against a recorded one.
     simulator_executable: SimulatorExecutable | None = None
+    #: The spelling the request's decks were read with (``ExperimentJob.deck_names_xvii``).
+    deck_names_xvii: bool | None = None
     declared: int | None = None
     canonicalizer_version: int = CANONICALIZER_VERSION
     max_parallel: int | None = None
@@ -629,7 +635,8 @@ class _Execution:
     claimed_cancel_priors: dict[str, str] = field(default_factory=dict)
     persistence_error: Exception | None = None
     #: The build an earlier run on this job's executable reported, read on the
-    #: loop as the job starts.
+    #: loop as the job starts: the first evidence of which LTspice it is
+    #: (``simulator_build.which_ltspice``).
     reported_build: str | None = None
 
     @property
@@ -774,6 +781,7 @@ class ExperimentRunner(RunnerBase):
             simulator_selector=simulator_selector(
                 self.simulator_class, request.state.offered_simulators
             ),
+            deck_names_xvii=request.deck_names_xvii,
             completeness=completeness,
             # The job's own directory inside the runner's stable output folder,
             # not the folder itself: everything this job wrote is under it, and
@@ -1511,6 +1519,8 @@ class ExperimentRunner(RunnerBase):
                 case.staged_deck,
                 self.simulator_class,
                 case.run_token,
+                reported=execution.reported_build,
+                observations=case.observations,
             )
             # On ngspice, a `.control` script replaces the raw the simulator would
             # otherwise write, so a scripted deck that never calls write/wrdata
@@ -1712,10 +1722,13 @@ class ExperimentRunner(RunnerBase):
                     and case.raw_file is not None
                     and sample_index(case) is not None
                 ):
+                    config = execution.request.state.config
                     case.result_digest = await asyncio.to_thread(
                         result_digest,
                         case.raw_file,
                         dialect_for_simulator_name(execution.job.simulator),
+                        limits=raw_limits(config.max_raw_mb),
+                        deadline=time.monotonic() + config.analysis_budget_s,
                     )
                 if outcome.error is None:
                     if execution.job.recovery is not None:
@@ -2057,6 +2070,7 @@ class ExperimentRunner(RunnerBase):
         await self._read_measurements(execution.job, case, outcome)
         if kept:
             await self._read_steps(execution, case)
+            await self._check_raw_names(execution, case)
             await self._check_subcircuit_nodes(execution, case)
             await self._check_saves(execution, case)
         return outcome
@@ -2194,6 +2208,22 @@ class ExperimentRunner(RunnerBase):
         )
         if found is not None:
             case.observations.append(dict(found))
+
+    @staticmethod
+    async def _check_raw_names(execution: _Execution, case: ExperimentCase) -> None:
+        """Say on ``case`` when its raw names subcircuit members otherwise than
+        the spelling its deck was read with at submission
+        (``ExperimentJob.deck_names_xvii``), as an LTspice under another name,
+        never run before, can."""
+        expected = execution.job.deck_names_xvii
+        if case.raw_file is None or expected is None:
+            return
+        command = await asyncio.to_thread(raw_writer_command, case.raw_file)
+        disagreement = naming_disagreement(expected, command)
+        if disagreement is not None:
+            case.observations.append(
+                {"code": "raw_names_disagree", "kind": "execution", "detail": disagreement}
+            )
 
     @staticmethod
     def _apply_outcome(job: ExperimentJob, case: ExperimentCase, outcome: RunOutcome) -> None:

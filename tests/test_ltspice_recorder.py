@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import codecs
 import json
+import os
 import re
 import struct
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,7 @@ from ltspice_mcp.lib import pe_menu
 from tests import ltspice_recorder as recorder
 from tests._ltspice_recorded import installed_counterpart
 from tests._recorded_grids import grids, named_code_exists
+from tests.conftest import LIVENESS_S
 from tests.ltspice_recorder import (
     BEHAVIOUR_KEYS,
     FIXTURES,
@@ -70,6 +73,12 @@ LOCAL_NAMES = [
 ]
 
 
+#: XVII names itself only in a raw's Command field, and on the Alternate solver
+#: that field ends with the solver. The build is the same one, but
+#: ``reported_build`` reads the whole field as its name.
+SOLVER_IN_THE_BUILD_NAME_ON_THE_SERVER_ONLY = {("ltspice17", "deck/solver_setting_1")}
+
+
 def scrubber() -> Scrubber:
     return Scrubber.for_run(Path(WORK), home=Path(HOME))
 
@@ -95,11 +104,11 @@ class TestScrubbing:
         assert scrubbed == b"* " + NEUTRAL_DIR.replace("\\", "/").encode() + b"/sheet.asc\n"
 
     def test_the_home_directory_becomes_the_placeholder_home(self):
-        net = f".lib {HOME}\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n".encode()
+        net = f".lib {HOME}\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n".encode()
         assert scrubber().bytes(net, "sheet.net") == (
             b".lib "
             + NEUTRAL_HOME.encode()
-            + b"\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
+            + b"\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
         )
 
     def test_a_run_directory_inside_the_home_directory_is_replaced_whole(self):
@@ -113,7 +122,7 @@ class TestScrubbing:
         "line",
         [
             "Start Time: Tue Oct  6 18:08:06 2026",  # LTspice 26 log: space-padded day
-            "Date: Tue Oct 06 18:08:07 2026",  # zero-padded day
+            "Date: Tue Oct 06 18:08:07 2026",  # LTspice XVII log and raw: zero-padded day
             "Date: Fri Dec 25 23:59:59 2026",
         ],
     )
@@ -128,19 +137,19 @@ class TestScrubbing:
         )
 
     def test_the_matrix_compiler_report_is_replaced(self):
-        # A report of whichever of two compilers was faster on this run.
+        # LTspice XVII keeps whichever of two compilers was faster on this run.
         for report in ("off  [0.0]/0.0/0.0", "175 bytes object code size  0.0/0.0/[0.0]"):
             assert scrubber().text(f"Matrix Compiler2: {report}\n") == (
                 "Matrix Compiler2: (timing-dependent)\n"
             )
 
     def test_a_byte_that_is_not_utf8_survives(self):
-        # A degree sign as the single cp1252 byte B0.
+        # LTspice XVII writes a degree sign as the single cp1252 byte B0.
         log = b"Circuit: * t\n.step temp=-40\xb0C\n"
         assert scrubber().bytes(log, "t.log") == log
 
     def test_a_utf16_log_stays_utf16(self):
-        # A UTF-16 log, as a failed run may leave.
+        # The form LTspice XVII leaves when a run fails.
         log = utf16(f"Circuit: * t\n\nFatal Error: cannot open {WORK}\\x.lib\n")
         scrubbed = scrubber().bytes(log, "t.log")
         assert scrubbed == utf16(
@@ -171,29 +180,29 @@ class TestScrubbing:
     @pytest.mark.parametrize(
         "name", ["\u7528\u6237\u540d", "Zo\u00eb", "\u05e9\u05dc\u05d5\u05dd"]
     )
-    def test_a_home_directory_in_cp1252_is_replaced(self, name):
-        # A path written in cp1252 on a machine of any code page, with a
-        # question mark for each character cp1252 does not have.
+    def test_a_home_directory_as_xvii_spells_it_is_replaced(self, name):
+        # LTspice XVII writes a path in cp1252 on a machine of any code page,
+        # with a question mark for each character cp1252 does not have.
         home = f"C:\\Users\\{name}"
         local = Scrubber.for_run(Path(f"{home}\\rec"), home=Path(home))
-        written = f".lib {home}\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
+        written = f".lib {home}\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
         assert local.bytes(written.encode("cp1252", "replace"), "sheet.net") == (
             b".lib "
             + NEUTRAL_HOME.encode()
-            + b"\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
+            + b"\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
         )
 
     @pytest.mark.parametrize(("ansi", "name"), LOCAL_NAMES)
     def test_a_home_directory_in_the_machines_own_code_page_is_replaced(self, ansi, name):
-        # Not a spelling the recorded build writes; covered so the scrub
+        # Not a spelling either recorded build writes; covered so the scrub
         # does not depend on that.
         home = f"C:\\Users\\{name}"
         local = Scrubber.for_run(Path(f"{home}\\rec"), home=Path(home), ansi=ansi)
-        net = f".lib {home}\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n".encode(ansi)
+        net = f".lib {home}\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n".encode(ansi)
         assert local.bytes(net, "sheet.net") == (
             b".lib "
             + NEUTRAL_HOME.encode()
-            + b"\\AppData\\Local\\LTspice\\lib\\cmp\\standard.mos\r\n"
+            + b"\\Documents\\LTspiceXVII\\lib\\cmp\\standard.mos\r\n"
         )
 
     def test_this_machines_code_page_is_one_python_can_encode_in(self):
@@ -405,12 +414,12 @@ class TestCommittedRecordings:
 
     def test_every_default_on_record_is_for_a_key_the_recorder_removes(self, build: str):
         """The defaults are what a build wrote back for the keys removed from
-        its settings copy. LTspice 26 writes none, so what it does on a default
-        is in its recorded files."""
+        its settings copy. LTspice XVII writes back the ones it knows; LTspice
+        26 writes none, so what it does on a default is in its recorded files."""
         manifest = load_manifest(FIXTURES / build)
         defaults = manifest["settings"]["defaults"]
         assert {key.casefold() for key in defaults} <= BEHAVIOUR_KEYS
-        assert not defaults
+        assert bool(defaults) == (manifest["generation"] == "xvii")
 
     def test_every_applicable_case_is_recorded_and_no_other(self, build: str):
         manifest = load_manifest(FIXTURES / build)
@@ -435,12 +444,7 @@ class TestCommittedRecordings:
         assert not recorded & still_pending, (
             f"recorded on {build}, so remove `pending` from: {sorted(recorded & still_pending)}"
         )
-        generation = load_manifest(FIXTURES / build)["generation"]
-        expected = {
-            case.behaviour
-            for case in CASES.cases
-            if not case.builds or generation in case.builds or build in case.builds
-        } - still_pending
+        expected = {case.behaviour for case in CASES.cases} - still_pending
         assert recorded == expected
 
     def test_every_recorded_file_is_present_and_unchanged(self, build: str):
@@ -520,16 +524,19 @@ class TestCommittedRecordings:
                 continue  # an export, or a case that kept only its raw
             detected = reported_build(log, raw if raw.is_file() and raw.stat().st_size else None)
             if detected is not None:
-                assert detected == manifest["reported_build"], case_id
+                expected = manifest["reported_build"]
+                if (build, case_id) in SOLVER_IN_THE_BUILD_NAME_ON_THE_SERVER_ONLY:
+                    expected += " -- Alternate Solver"
+                assert detected == expected, case_id
                 named += 1
         assert named > 50
 
 
-def test_only_the_current_ltspice_is_recorded():
-    """The suite's model of LTspice is checked against the current build, the
-    only one the server runs."""
+def test_both_generations_are_recorded():
+    """The suite's model of LTspice is checked against the current build and
+    against XVII, the two generations the server tells apart."""
     generations = {load_manifest(FIXTURES / build)["generation"] for build in BUILDS}
-    assert generations == {"current"}
+    assert generations == {"current", "xvii"}
 
 
 # --------------------------------------------------------------------------
@@ -893,3 +900,191 @@ class TestPlotCases:
             (32855, "Add trace\tCtrl+A"),
             (32914, "Save Plot Settings As..."),
         ]
+
+
+# --------------------------------------------------------------------------
+# A build's update prompt, met at the start of a window case
+# --------------------------------------------------------------------------
+
+#: A program that stands in for a build at the start of a window case: it puts
+#: up a message box titled by its first argument, with the buttons its second
+#: names (as MessageBoxW takes them) and the text its third gives, writes the
+#: button pressed to its report and exits with it. With no title it puts up
+#: nothing and exits 0.
+_PROMPTING_BUILD = r"""
+import ctypes, sys
+title, buttons, text, report = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+answer = ctypes.WinDLL("user32").MessageBoxW(None, text, title, buttons) if title else 0
+with open(report, "w", encoding="utf-8") as out:
+    out.write(str(answer))
+sys.exit(answer)
+"""
+_MB_OK, _MB_YESNO = 0, 4
+_IDNO = 7
+_QUESTION = (
+    "The last time your installation was updated was 48 days ago.\n   Do you want to update now?"
+)
+_PROMPT_TEXT = f"Web Sync\n{_QUESTION}"
+
+
+def _no_desktop_here() -> str | None:
+    """Why no window case can be driven here, or None when one can."""
+    if sys.platform != "win32":
+        return "a window case drives LTspice's window, which needs Windows"
+    from ltspice_mcp.lib.hidden_desktop import HiddenDesktop
+
+    with HiddenDesktop(f"ltspice-mcp-recorder-probe-{os.getpid()}") as made:
+        if not made.available:
+            return "Windows refuses this session a desktop of its own (it is not interactive)"
+    return None
+
+
+def _case_file(tmp_path: Path) -> recorder.Case:
+    (tmp_path / "inputs").mkdir()
+    inputs = _inputs(
+        tmp_path / "inputs",
+        "sheets/x.asc",
+        '[[case]]\nid = "sheets/x"\nbehaviour = "b"\nkind = "save"\nsource = "sheets/x.asc"\n',
+    )
+    return load_cases(inputs).case("sheets/x")
+
+
+@pytest.mark.parametrize("drive", ["drive_save", "drive_draw", "drive_plot"])
+class TestUpdatePromptInAWindowCase:
+    """A build whose last update check is old asks, in a box titled Web Sync,
+    whether to update now. A window case answers No and goes on; it never
+    answers Yes, since a build must not update itself or its library under
+    the recordings, and it answers no other box.
+
+    A real program stands in for the build, on a desktop of its own, and puts
+    up a real box; the case's own driver meets it."""
+
+    @pytest.fixture
+    def build_starting(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """A function of a driver's name and a box's title and buttons that
+        starts the stand-in, runs the driver on it, and returns how the case
+        ended and the button the box was answered with."""
+        reason = _no_desktop_here()
+        if reason is not None:
+            pytest.skip(reason)
+        from ltspice_mcp.lib.hidden_desktop import HiddenDesktop
+        from ltspice_mcp.lib.windows_job import python_launch
+
+        # The drivers read their commands from the build's menus first.
+        menus = [
+            pe_menu.menu_items(
+                b"\0\0\0\0"
+                + _menu_item(0, "&Save\tCtrl+S", 221)
+                + _menu_item(0, "Label &Net\tF4", 222)
+                + _menu_item(0, "Zoom to &Fit", 223)
+                + _menu_item(0x80, "Write image to .emf file", 224)
+            ),
+            pe_menu.menu_items(
+                b"\0\0\0\0"
+                + _menu_item(0, "&Save Plot Settings\tCtrl+S", 111)
+                + _menu_item(0x80, "Add trace\tCtrl+A", 112)
+            ),
+        ]
+        monkeypatch.setattr(pe_menu, "menus", lambda _executable: menus)
+        recorder.schematic_commands.cache_clear()
+        recorder.waveform_commands.cache_clear()
+        script = tmp_path / "prompting_build.py"
+        script.write_text(_PROMPTING_BUILD, encoding="utf-8")
+        report = tmp_path / "answer.txt"
+        work = tmp_path / "work"
+        work.mkdir()
+        python, launch_env = python_launch()
+        exe = tmp_path / "LTspice.exe"
+        exe.write_bytes(b"")
+        build = recorder.Build(exe, "ltspice26", "current", None)
+        case = _case_file(tmp_path)
+
+        def run(
+            drive: str, title: str, buttons: int, text: str = _QUESTION
+        ) -> tuple[recorder._Ended, str | None]:
+            with HiddenDesktop(f"ltspice-mcp-recorder-test-{os.getpid()}") as desktop:
+                command = [python, str(script), title, str(buttons), text, str(report)]
+                with desktop.start(command, env=launch_env) as process:
+                    try:
+                        ended = getattr(recorder, drive)(
+                            process, desktop, build, case, work, LIVENESS_S
+                        )
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                            process.wait()
+            answer = report.read_text(encoding="utf-8") if report.is_file() else None
+            return ended, answer
+
+        yield run
+        recorder.schematic_commands.cache_clear()
+        recorder.waveform_commands.cache_clear()
+
+    def test_the_prompt_is_answered_no_and_the_case_waits_on(self, build_starting, drive: str):
+        """Answered, the case does not stop on the box: it waits on, here
+        until the stand-in exits, which ends the case as an exit."""
+        ended, answer = build_starting(drive, "Web Sync", _MB_YESNO)
+        assert answer == str(_IDNO)
+        assert ended == recorder._Ended(stopped=False, exit_code=_IDNO, dismissed=(_PROMPT_TEXT,))
+
+    def test_with_no_prompt_nothing_is_answered(self, build_starting, drive: str):
+        ended, answer = build_starting(drive, "", _MB_YESNO)
+        assert answer == "0"
+        assert ended == recorder._Ended(stopped=False, exit_code=0)
+
+    def test_a_prompt_with_no_no_button_stops_the_case(self, build_starting, drive: str):
+        """Only No is ever sent: a Web Sync box that cannot be answered No is
+        a box the build waits on, as any other is."""
+        ended, answer = build_starting(drive, "Web Sync", _MB_OK)
+        assert answer is None
+        assert ended.stopped and ended.dialog == _PROMPT_TEXT and not ended.dismissed
+
+    def test_a_box_of_that_title_asking_something_else_is_not_answered(
+        self, build_starting, drive: str
+    ):
+        ended, answer = build_starting(drive, "Web Sync", _MB_YESNO, "Download the new models?")
+        assert answer is None
+        assert ended.stopped and ended.dialog == "Web Sync\nDownload the new models?"
+        assert not ended.dismissed
+
+    def test_another_box_is_not_answered(self, build_starting, drive: str):
+        ended, answer = build_starting(drive, "LTspice", _MB_YESNO)
+        assert answer is None
+        assert ended.stopped and ended.dialog is not None
+        assert ended.dialog.startswith("LTspice\n") and not ended.dismissed
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the recorder records only on Windows")
+def test_the_output_names_each_prompt_answered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Each answer is told, with the case and what the box said, so a
+    recording made past a prompt says so; the manifest entry is the case's own.
+    The case's run is stood in for: what is under test is the telling."""
+    appdata = tmp_path / "appdata"
+    appdata.mkdir()
+    (appdata / "LTspice.ini").write_bytes(b"[Options]\r\nUUID=1\r\n")
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    exe = tmp_path / "LTspice.exe"
+    exe.write_bytes(b"MZ")
+    build = recorder.Build(exe, "ltspice26", "current", None)
+    case = _case_file(tmp_path)
+    entry = {"behaviour": "b", "kind": "save", "outputs": {}, "reported_build": None}
+
+    def answered_once(*_args: object, **_kwargs: object) -> recorder.CaseResult:
+        return recorder.CaseResult(entry=dict(entry), files={}, dismissed=(_PROMPT_TEXT,))
+
+    monkeypatch.setattr(recorder, "run_case", answered_once)
+    told: list[str] = []
+    manifest = recorder.record_build(
+        build,
+        tmp_path / "out",
+        inputs=tmp_path / "inputs",
+        work_root=tmp_path / "w",
+        notice=told.append,
+    )
+    assert told == [
+        f"ltspice26: {case.case_id}: answered No to the build's update prompt (Web Sync; "
+        "The last time your installation was updated was 48 days ago.; "
+        "Do you want to update now?)"
+    ]
+    assert manifest["cases"][case.case_id] == entry

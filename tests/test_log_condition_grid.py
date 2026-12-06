@@ -15,9 +15,9 @@ states a condition is a cell; every rule a recording matches on a build is a
 cell's), and reads every recorded case through every route: the rules of the
 build, the reader over the parser worker's decode, the decoded log read
 through the parser process, the ``summary`` recipe by path and by job, the
-run rows of ``run_experiments`` and ``jobs`` and the Python API's, LTspice's
-rules for a run that names no build, the rules of every simulator (a producer
-it does not know), and ``classify_line``. The
+run rows of ``run_experiments`` and ``jobs`` and the Python API's, the rules
+of every recorded LTspice build (a build the server has no recording of) and
+of every simulator (a producer it does not know), and ``classify_line``. The
 cells whose condition an ngspice rule also names run through ngspice live,
 where it is on PATH.
 """
@@ -41,7 +41,7 @@ from ltspice_mcp.lib.encoding import read_spice_text
 from ltspice_mcp.lib.log_parser import classify_line, extract_log_diagnostics
 from ltspice_mcp.lib.services import AnalysisSource, load_logs_sync
 from ltspice_mcp.lib.simulator import detect_simulators
-from ltspice_mcp.lib.simulator_build import Producer
+from ltspice_mcp.lib.simulator_build import Producer, log_banner_build
 from ltspice_mcp.lib.spice_lex import directive_head, lex_deck
 from ltspice_mcp.state import SessionState
 from tests import _ltspice_recorded as rec
@@ -51,20 +51,26 @@ from tests.conftest import FIXTURES_DIR, SyncApi, dispatched, terminal_experimen
 
 GRID = grid("log-condition")
 
-_LTSPICE = frozenset({"ltspice26"})
+_LTSPICE = frozenset({"ltspice26", "ltspice17"})
 _TAG = {
     frozenset({"ltspice26"}): "lt26",
-    frozenset({"ltspice26", "ngspice"}): "lt-ng",
+    frozenset({"ltspice17"}): "xvii",
+    frozenset({"ltspice26", "ltspice17"}): "lt",
+    frozenset({"ltspice26", "ltspice17", "ngspice"}): "lt-ng",
     frozenset({"ngspice"}): "ng",
 }
 
-#: The build each build's log names, by the banner its log opens with.
-REPORTED = {"ltspice26": "LTspice 26.1.1 for Windows"}
+#: The build each build's log names: XVII is known by its program, 26 by the
+#: banner its log opens with.
+REPORTED = {
+    "ltspice26": "LTspice 26.1.1 for Windows",
+    "ltspice17": "Linear Technology Corporation LTspice XVII",
+}
 
 #: How many routes and functions answer otherwise than a cell, per build,
 #: each declared on its cell (``differs``) with the reason. A count may only
 #: fall: a fix lowers it here in the same change.
-KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 0}
+KNOWN_DIFFERENCES: dict[str, int] = {"ltspice26": 0, "ltspice17": 0}
 
 
 #: The rules whose lines carry no word of the simulator's own (LTspice 26's
@@ -84,8 +90,8 @@ CLASSIFY_LINE_READS_AN_UNWORDED_LINE_AS_AN_ERROR: frozenset[tuple[str, str]] = f
         ("measurement_error.lt26", "ltspice26"),
         ("deck_error.lt26.1", "ltspice26"),
         ("deck_error.lt26.2", "ltspice26"),
-        ("convergence_failed.lt26", "ltspice26"),
-        ("singular_matrix.lt26", "ltspice26"),
+        ("convergence_failed.lt", "ltspice26"),
+        ("singular_matrix.lt", "ltspice26"),
     }
 )
 
@@ -215,24 +221,13 @@ def test_a_rule_is_excluded_on_exactly_the_builds_it_does_not_claim():
 
 
 def test_the_form_axis_is_every_named_condition_an_ltspice_rule_states():
-    """Every named condition an LTspice rule states is a form. A form no rule
-    names is a deck LTspice states otherwise, or not at all: each of its cells
-    states another code, or is refused, on every build."""
     generic = {"simulator_error", "simulator_warning"}
     named = {
         rule.code
         for rule in log_conditions._RULES
         if rule.code and rule.builds & _LTSPICE and rule.code not in generic
     }
-    forms = set(GRID.axes["form"].values)
-    assert named <= forms
-    for cell in GRID.cells:
-        if cell.coordinates.get("form") in forms - named:
-            for build in rec.BUILDS:
-                assert build in cell.refused or _states(cell, build) != cell.coordinates["form"], (
-                    cell.id,
-                    build,
-                )
+    assert set(GRID.axes["form"].values) == named
     assert generic <= log_conditions.diagnostic_codes()
 
 
@@ -398,8 +393,8 @@ def _replaying(work_dir: Path, build: str, case_id: str) -> type:
             return []
 
     # The executable carries the file version the recording read from the
-    # build's own, which is how the server tells LTspice from a build it does
-    # not run before a run has named its build (simulator_build.legacy_ltspice).
+    # build's own, which is how the server tells the builds apart before a run
+    # has named its build (simulator_build.which_ltspice).
     executable = rec.manifest(build)["executable"]
     program = stand_in_windows_program(
         work_dir / "sim" / executable["name"], executable["file_version"]
@@ -440,7 +435,15 @@ async def _every_route(
     conditions = extract_log_diagnostics(log)["conditions"]
     routes["reader"] = log_conditions.run_diagnostics(conditions, producer)
     state = SessionState.create(
-        ServerConfig(working_dir=work_dir, allowed_paths=[work_dir], simulator="ltspice"),
+        # A case whose recording keeps the log alone replays it beside the raw
+        # of ``deck/after_end``, a log of another run, so the pairing check
+        # (covered in tests/test_log_pairing.py) is off.
+        ServerConfig(
+            working_dir=work_dir,
+            allowed_paths=[work_dir],
+            simulator="ltspice",
+            check_log_pairing=False,
+        ),
         available={"ltspice": _replaying(work_dir, build, case_id)},
     )
     decoded = await asyncio.to_thread(
@@ -465,9 +468,9 @@ async def _every_route(
         lambda: api.analyze_results(sources=[{"path": str(raw), "label": "p"}], **_SUMMARY)
     )
     routes["api summary, by path"] = _fields(_summary_value(api_by_path))
-    # An LTspice run that names no build reads with LTspice's wording, and a
-    # producer the server does not know with every simulator's.
-    routes["LTspice's rules, no build named"] = log_conditions.run_diagnostics(
+    # A producer the server has no recording of reads with every recorded
+    # LTspice build's wording, and one it does not know with every simulator's.
+    routes["every recorded LTspice build's rules"] = log_conditions.run_diagnostics(
         conditions, Producer("ltspice", None, None)
     )
     routes["every simulator's rules"] = log_conditions.run_diagnostics(
@@ -515,9 +518,23 @@ async def _every_route(
     return routes
 
 
+#: Routes given the run's producer, rather than finding it.
+_GIVEN_THE_PRODUCER = frozenset({"reader", "decoded log"})
+
+#: A run of LTspice 26 whose log names no build (it refused the deck, and
+#: opens its log with the refusal) is read with every recorded LTspice build's
+#: rules and says ``build_unrecorded``, though the server tells the build
+#: from the executable's file version before any run (``rules_for`` reads the
+#: version resource only to tell XVII). The codes are the same here; the run
+#: row says it was not read with its own build's rules.
+RUN_OF_LTSPICE_26_NAMING_NO_BUILD_IS_READ_AS_UNRECORDED = True
+
 #: Routes that read with the rules of another producer than the run's, and
 #: say so in a coverage key.
-_OTHER_RULES = {"every simulator's rules": "producer_unknown"}
+_OTHER_RULES = {
+    "every recorded LTspice build's rules": "build_unrecorded",
+    "every simulator's rules": "producer_unknown",
+}
 
 
 def _declared(cells: Sequence[Cell], build: str) -> dict[tuple[str, str], str]:
@@ -547,6 +564,8 @@ async def test_every_recorded_cell_states_its_condition_on_every_route(
     routes = await _every_route(build, case_id, work_dir, not_run)
     assert set(not_run.values()) <= {"include_unstaged"}, not_run
     print(f"routes not run for {build}/{case_id}: {not_run}")
+    text = _log_text(build, case_id)
+    named = log_banner_build(text) is not None or rec.generation(build) == "xvii"
     declared = _declared(GRID.cells_of(case_id), build)
     found: set[tuple[str, str]] = set()
 
@@ -563,6 +582,13 @@ async def test_every_recorded_cell_states_its_condition_on_every_route(
     for route, said in routes.items():
         codes = {entry["code"] for entry in said.get("diagnostics", ())}
         coverage = _OTHER_RULES.get(route)
+        if coverage is None and route not in _GIVEN_THE_PRODUCER and not named:
+            # LTspice 26 opens a log it refuses the deck in with the refusal,
+            # not its banner, and writes no results file: a path, and a run of
+            # it, name no build, and are read with every recorded LTspice
+            # build's rules, and say so, though a run's executable is 26.1.1.
+            assert RUN_OF_LTSPICE_26_NAMING_NO_BUILD_IS_READ_AS_UNRECORDED
+            coverage = "build_unrecorded"
         assert said.get("coverage") == coverage, (route, said)
         differs(route, codes == expected, (codes, expected))
         if coverage is None:

@@ -55,7 +55,11 @@ from ltspice_mcp.lib.simulator import (
     run_ngbehavior,
     simulator_family,
 )
-from ltspice_mcp.lib.simulator_build import reported_build
+from ltspice_mcp.lib.simulator_build import (
+    executable_path,
+    reported_build,  # noqa: TID251 - a job's own run, so its log is its own
+    which_ltspice,
+)
 from ltspice_mcp.lib.spice_lex import (
     SpiceCard,
     SpiceLexError,
@@ -617,14 +621,19 @@ def inject_logopinfo(
     netlist_path: Path,
     simulator: type,
     job_id: str,
+    *,
+    reported: str | None = None,
+    observations: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Return a runnable netlist with ``.options logopinfo`` added, for LTspice ``.op`` runs.
 
-    LTspice writes each semiconductor's small-signal operating point (gm,
-    gds, vth, vdsat, junction caps) to the ``.log`` only under ``.options
-    logopinfo``, and only for ``.op`` analyses — so adding it lets
+    LTspice 24 and later write each semiconductor's small-signal operating
+    point (gm, gds, vth, vdsat, junction caps) to the ``.log`` only under
+    ``.options logopinfo``, and only for ``.op`` analyses — so adding it lets
     ``operating_point`` read those params back by name. ngspice uses
-    ``@dev[param]`` raw traces instead and needs nothing here.
+    ``@dev[param]`` raw traces instead and needs nothing here. Neither does
+    LTspice XVII or IV: they print the block for every ``.op``, and stop with
+    "unrecognized option" on a deck that carries the option.
 
     Append-only into a per-job sibling file (a leading-dot, ``job_id``-stamped
     name) so the simulator sees the caller's deck byte-for-byte plus the one
@@ -644,10 +653,21 @@ def inject_logopinfo(
     deck is rewritten in its own encoding, and the option's line ends with
     the deck's own line break, so every byte the option does not add is the
     caller's.
+
+    The option goes in only when the LTspice is shown to be 24 or later
+    (``simulator_build.which_ltspice``, which ``reported``, the build an
+    earlier run on this executable named, feeds). When which LTspice it is is
+    not established, an ``.op`` deck runs without it, since on an XVII the
+    option would end the run, and ``observations`` gets a
+    ``logopinfo_withheld`` entry saying so.
     """
     from spicelib.simulators.ltspice_simulator import LTspice
 
     if not (isinstance(simulator, type) and issubclass(simulator, LTspice)):
+        return netlist_path
+    program = executable_path(simulator)
+    generation = which_ltspice(program, reported)
+    if generation is not None and generation.before_24:
         return netlist_path
     if netlist_path.suffix.lower() not in RUN_DECK_SUFFIXES:
         return netlist_path
@@ -671,6 +691,10 @@ def inject_logopinfo(
     # Only a real .op analysis emits the operating-point block; .dc does not.
     if ".op" not in deck_requirements(netlist_path, reader=LibraryReader("ltspice")).analyses:
         return netlist_path
+    if generation is None:
+        if observations is not None:
+            observations.append(_logopinfo_withheld(program))
+        return netlist_path
 
     inject_card_before_end(deck.cards, ".options logopinfo\n")
     try:
@@ -686,6 +710,21 @@ def inject_logopinfo(
     except OSError:
         return netlist_path
     return run_path
+
+
+def _logopinfo_withheld(program: str | None) -> dict[str, Any]:
+    return {
+        "code": "logopinfo_withheld",
+        "kind": "execution",
+        "detail": (
+            f"Which LTspice {program or 'this'} is is not established: no run on it "
+            "has named its build yet, and neither its version resource nor its file "
+            "name shows it. LTspice XVII ends a run on '.options logopinfo', so the "
+            "option was not added, and the log may hold no per-device operating "
+            "point (gm, vth, vdsat) for this run. The run names the build, and a "
+            "later .op run on an LTspice 24 or later gets the option."
+        ),
+    }
 
 
 # A ``write``/``wrdata`` command starting a line ngspice reads, anywhere in the

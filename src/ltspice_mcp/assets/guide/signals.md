@@ -143,10 +143,12 @@ table to the log, and the `summary` recipe returns it as `fourier`, with each
 harmonic's `magnitude` and `phase`. The number after the frequency is the
 harmonic count, and the period count follows it. `.four 1k V(out)` gives nine
 harmonics over one period, and `.four 1k 5 V(in)` gives five harmonics over one
-period. According to LTspice's help, the window is the last period before
+period. According to LTspice XVII's help, the window is the last period before
 the stop time, the last `Nperiods` periods, or the whole run for `-1`, so you
-cannot choose where it starts. For a `SINE(0 1 1k)` source, LTspice prints the
-fundamental at 90 degrees. Read phase with `tone`. ngspice skips `.four` when it
+cannot choose where it starts. Each build prints the phase in its own
+convention. For a `SINE(0 1 1k)` source, LTspice XVII prints the fundamental at
+0 degrees and LTspice 26 at 90, and no constant offset converts one build's
+phases to the other's. Read phase with `tone`. ngspice skips `.four` when it
 writes a raw file, which is how the server runs it, and the run's warnings
 report the skip.
 
@@ -160,11 +162,28 @@ one row per run (and per step with `all_steps`): `points`, `min_step` and
 never as a step of zero. The file holds the points the simulator stored, not
 every step its solver tried: ngspice stores no step it rejected. `stored` says
 which points those are: `accepted` (every accepted point: ngspice without
-`.options interp`), `print_step` (ngspice under `.options interp`) or
-`not_checked` (LTspice, which logs no count of accepted steps, any other
+`.options interp`, LTspice XVII with compression off), `reduced` (LTspice XVII
+compresses a transient by default and keeps fewer, so its `min_step` is an
+upper limit on the solver's smallest step and can lie far above it, as in the
+recorded runs; `.options plotwinsize=0` turns that off), `print_step` (ngspice under `.options interp`) or
+`not_checked` (LTspice 26, which logs no count of accepted steps, any other
 simulator, or a run saved from a `.tran` start time). Every answer but
 `accepted` comes with a `time_steps_coverage` observation saying what that
 leaves out.
+
+## A log beside a results file
+
+A `.raw` read by path takes its measurements, step values, conditions and
+build from the `.log` of its name. The server reads it only when both files
+name one run: the raw's title and the log's `Circuit:` line (LTspice 26 writes
+the deck's path, LTspice XVII and ngspice the deck's first line). When they
+differ, the reply says so in a `log_of_another_run` observation and takes
+nothing from that log; re-run the deck, or pass the raw with its own log, to
+get them back. A pair the server could not check gives
+`log_pairing_not_checked` with the reason. The check misses three cases: two
+LTspice XVII decks with the same first line agree, titles that differ only in
+characters outside printable ASCII agree, and the same deck run again with
+other step values agrees. `[analysis] check_log_pairing = false` turns it off.
 
 ## Reading a deck with `.step`
 

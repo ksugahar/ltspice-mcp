@@ -98,7 +98,7 @@ class TestSteppedLogAggregate:
         )
         crossing = data["stats"]["s_when"]
         assert crossing["aggregated_field"] == "value"
-        # The third step never crosses: LTspice 26 prints failed.
+        # The third step never crosses: LTspice 26 prints failed, XVII 0.
         assert crossing["max"] == pytest.approx(2e3 * 100e-9 * math.log(2), abs=3e-6)
         # A FIND's point is not echoed over a stepped aggregate: the echo is
         # for a single sample.

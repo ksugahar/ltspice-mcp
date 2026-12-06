@@ -1,1 +1,0 @@
-`netlist_to_asc` draws a diode, transistor or FET with a local `.model` as its symbol when the symbol says everything the line does; it was always a text line. A model named like a library part (a digit in its name) and a body or substrate connected elsewhere stay text.

@@ -40,6 +40,7 @@ from ltspice_mcp.errors import (
     NoAxisError,
     ResultError,
     ResultHoldsNoPointError,
+    ResultHoldsNoSignalError,
 )
 from ltspice_mcp.lib import services
 from ltspice_mcp.lib.ac_analysis import (
@@ -57,6 +58,7 @@ from ltspice_mcp.lib.ac_analysis import (
     prepare_ac_arrays,
 )
 from ltspice_mcp.lib.ac_structure import analyze_ac_structure
+from ltspice_mcp.lib.continuation import Unfilled, inspect_call
 from ltspice_mcp.lib.decoded_log import DecodedLog
 from ltspice_mcp.lib.decoded_raw import DecodedPlot, DecodedRaw, declared_unit
 from ltspice_mcp.lib.device_names import (
@@ -69,6 +71,7 @@ from ltspice_mcp.lib.device_names import (
     owner_path,
     parse_device_param,
     path_text,
+    writes_xvii_names,
 )
 from ltspice_mcp.lib.format import (
     format_spice_value,
@@ -163,7 +166,6 @@ from ltspice_mcp.lib.signal_analysis import (
     window_and_clean,
     window_span,
 )
-from ltspice_mcp.lib.simulator_build import reported_build
 from ltspice_mcp.lib.trace_names import (
     ambiguous_candidates,
     find_trace,  # noqa: TID251 - an op-point value's name, read against the .log's names
@@ -172,6 +174,9 @@ from ltspice_mcp.lib.trace_names import (
     naming_note,
 )
 from ltspice_mcp.state import SessionState
+
+#: The call that reads a run's native quantities as a table.
+RESULTS_TABLE_CALL = inspect_call("results", job_id=Unfilled("job_id"), view="table")
 
 #: One metric's answer. See the module docstring for why this is not a
 #: TypedDict: the key set is chosen by the data, not by the recipe.
@@ -305,7 +310,7 @@ def _no_axis_error(raw: DecodedRaw | DecodedPlot) -> NoAxisError:
         )
     else:
         hint = (
-            "Read its quantities through inspect(kind='results', view='table') "
+            f"Read its quantities through {RESULTS_TABLE_CALL} "
             "or api.load_raw(...).table()."
         )
     return NoAxisError(
@@ -383,6 +388,9 @@ async def read_log_warnings(
     """
     if logs is None:
         logs = await services.load_logs(source, state)
+    if logs.pairing.status == "other_run":
+        # Another run's log says nothing of this one (log_of_another_run).
+        return [], []
     diags = logs.value("diagnostics")
     unrecognized = [
         w
@@ -612,8 +620,6 @@ async def load_ac_signal(
     signal: str,
     step: int,
     state: SessionState,
-    *,
-    min_points: int = 3,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load ``(freqs, H)`` for an AC signal. Rejects transient data.
 
@@ -668,7 +674,7 @@ async def load_ac_signal(
     if expression.negated:
         wave = -wave
     try:
-        return prepare_ac_arrays(axis, wave, min_points=min_points)
+        return prepare_ac_arrays(axis, wave)
     except ValueError as e:
         raise ResultError(str(e)) from e
 
@@ -716,21 +722,22 @@ def signal_stats_defined(analysis: str, *, windowed: bool = False) -> bool:
 OP_BUCKETS = ("voltages", "currents", "device_op_points", "other")
 
 
-def filter_operating_point(op_data: dict, device: str, *, schematic: bool) -> bool:
+def filter_operating_point(op_data: dict, device: str, *, xvii: bool, schematic: bool) -> bool:
     """Narrow ``op_data`` (in place) to one device's operating-point params +
     terminal currents. Returns whether anything matched.
 
     Each name is read back to the device path it belongs to
-    (``device_names.device_query``; ``schematic`` for a run of a schematic),
-    so ``device`` matches a device as the simulator spells it, a top-level
-    device (``m1``), a device in a subcircuit by its own name or path
-    (``mtail``, ``xin.mtail``, ``xa.xin.mtail``) whichever simulator wrote
-    it, or an instance, which keeps everything inside it and
+    (``device_names.device_query``; ``xvii`` for a build that names devices as
+    XVII does, ``schematic`` for a run of a schematic), so ``device`` matches a
+    device as the simulator spells it, a top-level device (``m1``), a device in
+    a subcircuit by its own name or path (``mtail``, ``xin.mtail``,
+    ``xa.xin.mtail``, or as XVII writes it, ``in:tail``) whichever build or
+    simulator wrote it, or an instance, which keeps everything inside it and
     its port currents.
     """
     every = [name for bucket in OP_BUCKETS for name in op_data.get(bucket, {})]
     try:
-        names_device = device_query(device, schematic=schematic, among=every)
+        names_device = device_query(device, xvii=xvii, schematic=schematic, among=every)
     except AmbiguousName as exc:
         raise ResultError(str(exc), show_hint=False) from None
     matched = False
@@ -813,11 +820,7 @@ def aggregate_log_measurements(
         # batch mode"), not an error. Reporting "no diagnostics" while every
         # other tool shows the cause is misleading.
         diags = list(meas_data.get("errors") or []) + list(meas_data.get("warnings") or [])
-        err_block = diagnostics_block(
-            diags,
-            "(log contained no .MEAS results and no diagnostics: the deck may have no "
-            ".meas card, or none for the analysis it ran)",
-        )
+        err_block = diagnostics_block(diags, "(log contained no .MEAS results and no diagnostics)")
         raise ResultError(f"No .MEAS results in log:\n{err_block}")
 
     flat_values = {name: result_numbers(entry) for name, entry in measurements.items()}
@@ -885,9 +888,14 @@ def measurements_at_step(meas_data: MeasurementsOutput, step: int) -> Measuremen
 
     one: dict[str, Any] = {}
     for name, entry in meas_data.get("measurements", {}).items():
-        # failed_steps names steps rather than holding a field per step: the
-        # step's own failed_measurements says it.
-        row = {key: at_step(field) for key, field in entry.items() if key != "failed_steps"}
+        # failed_steps and not_established name steps rather than holding a
+        # field per step: the step's own failed_measurements says the one, and
+        # its null value the other (metrics.measurement_rows names it).
+        row = {
+            key: at_step(field)
+            for key, field in entry.items()
+            if key not in ("failed_steps", "not_established")
+        }
         row["values"] = [row["values"]]
         one[name] = row
     failed = [
@@ -1049,12 +1057,18 @@ async def summary(
     solution, and wrote a results file with none or, by job, kept none) has no
     plot to summarize, so the summary is what the run's log says, with
     ``results_hold_no_point`` and, when no log is beside the file,
-    ``log_not_found``.
+    ``log_not_found``. A results file whose plot declares no variable holds no
+    signal and is summarized the same way, with ``results_hold_no_signal``.
     """
     raw: DecodedRaw | None = None
+    holds_no_signal = False
     if source.raw is not None:
-        with contextlib.suppress(ResultHoldsNoPointError):
+        try:
             raw = await services.load_raw(source, state)
+        except ResultHoldsNoSignalError:
+            holds_no_signal = True
+        except ResultHoldsNoPointError:
+            pass
     # Honor ``step`` for the summary itself (range/point_count), not just for
     # ac_bandwidth_metrics. Validate up front so an out-of-range step errors
     # clearly instead of being silently ignored.
@@ -1091,7 +1105,7 @@ async def summary(
                 if descriptor is not None and descriptor.dialect_evidence
                 else None
             ),
-            reported=await asyncio.to_thread(reported_build, source.log, source.raw),
+            reported=await asyncio.to_thread(services.source_reported_build, source, logs),
         )
     said = reply_fields(decoded_run_diagnostics(logs, producer))
     cards = await asyncio.to_thread(measurement_cards, source.netlist)
@@ -1131,7 +1145,7 @@ async def summary(
     # ac_bandwidth_metrics leaves the caller wondering why their AC summary had
     # no metrics. A device parameter (ngspice's v(@m1[vth])) is none.
     if raw is None:
-        facts["results_hold_no_point"] = True
+        facts["results_hold_no_signal" if holds_no_signal else "results_hold_no_point"] = True
         if "log" in logs.captured.absent:
             facts["log_not_found"] = True
         return {**facts, **said}
@@ -1193,6 +1207,16 @@ def _row_answer_unknown(
     return {name: table["measurements"][name]["answer_unknown"] for name in named}
 
 
+def _row_not_established(
+    table: Mapping[str, Any], named: Mapping[str, list[int]]
+) -> dict[str, Any]:
+    """The row's steps whose printed value is not established, and why."""
+    return {
+        name: {"steps": steps, "reason": table["measurements"][name]["not_established"]["reason"]}
+        for name, steps in named.items()
+    }
+
+
 #: How a measurements row gives each reason a value has no number
 #: (log_types.NO_NUMBER_REASONS), from the log's answered table and the
 #: measurements it holds at the row's steps, by those steps. Every reason has
@@ -1201,6 +1225,7 @@ _ROW_REASONS: dict[str, Callable[[Mapping[str, Any], Mapping[str, list[int]]], A
     "failed_measurements": _row_failed,
     "unreadable": _row_unreadable,
     "answer_unknown": _row_answer_unknown,
+    "not_established": _row_not_established,
 }
 assert set(_ROW_REASONS) == {reason.field for reason in NO_NUMBER_REASONS}
 
@@ -1231,7 +1256,8 @@ async def measurement_rows(
     the run's log: ``None`` aggregates every step, an index reads that step's
     row (:func:`measurements_at_step`). Each names the measurements LTspice
     printed as failed at its steps in ``failed_measurements``, and those it
-    printed as other than a number in ``unreadable``.
+    printed as other than a number in ``unreadable``, and the steps whose
+    printed value is not established as the result in ``not_established``.
     The deck and the build that wrote the run are read once for all of them."""
     logs = await services.load_logs(source, state)
     decoded = services.read_measurements(source, logs)
@@ -1241,8 +1267,8 @@ async def measurement_rows(
     tables = [whole if step is None else measurements_at_step(whole, step) for step in steps]
 
     # Why each step has no number is the log decoder's answer, read over the
-    # whole run (a step's row keeps the run's step numbers in ``unreadable``)
-    # and taken at the step a row reads.
+    # whole run (a step's row keeps the run's step numbers in ``unreadable``
+    # and ``not_established``) and taken at the step a row reads.
     whole_reasons: dict[str, list[str | None]] = {}
     # The same, by measurement and reason: the steps it holds at, in one pass.
     steps_by_reason: dict[str, dict[str, list[int]]] = {}
@@ -1315,7 +1341,8 @@ async def measurement_rows(
                 named = {
                     name: [step]
                     for name in stats
-                    if step < len(why := whole_reasons.get(name, ())) and why[step] == reason.field
+                    if step < len(why := whole_reasons.get(name, ()))
+                    and why[step] == reason.field
                 }
             if named:
                 row[reason.field] = _ROW_REASONS[reason.field](whole, named)
@@ -1400,8 +1427,8 @@ async def _value_from_operating_point(
     # read through this path is the one case where the params come from the
     # .log and never appear as a trace, so refusing the documented spelling
     # here refuses it everywhere it is the only route.
-    schematic = names_sheet_parts(raw.raw_params, raw.dialect)
-    found = find_trace(list(flat), recipe.expr, schematic=schematic)
+    xvii, schematic = writes_xvii_names(raw), names_sheet_parts(raw.raw_params, raw.dialect)
+    found = find_trace(list(flat), recipe.expr, xvii=xvii, schematic=schematic)
     match = (found, flat[found]) if found is not None else None
     if match is None and services.is_node_pair(recipe.expr):
         # The pair resolves like it does on any raw; both node voltages are
@@ -1418,7 +1445,9 @@ async def _value_from_operating_point(
                 "warnings": op.get("warnings", []),
             }
     if match is None:
-        candidates = ambiguous_candidates(list(flat), recipe.expr, schematic=schematic)
+        candidates = ambiguous_candidates(
+            list(flat), recipe.expr, xvii=xvii, schematic=schematic
+        )
         if candidates:
             raise ResultError(ambiguous_detail(recipe.expr, candidates), show_hint=False)
         present = ", ".join(sorted(flat)[:8])
@@ -1426,11 +1455,6 @@ async def _value_from_operating_point(
             present += f", ... ({len(flat)} total)"
         unread = op.get("device_table_unread")
         why = f" {unread['detail']}" if unread is not None else ""
-        if services.read_signal(raw, recipe.expr).refused == "expression":
-            why += (
-                " It reads as an expression, and expr names one value: read the values "
-                "it is made of and combine them."
-            )
         raise ResultError(
             f"{recipe.expr!r} is not present in this operating-point "
             f"result.{naming_note(raw.header, recipe.expr)} Address a value by the name it "
@@ -2246,17 +2270,7 @@ async def gain_at(
     if len(frequencies) > 1000:
         raise ResultError(f"Too many frequencies ({len(frequencies)}); cap is 1000")
     freqs_q = [parse_freq(f, "frequency") for f in frequencies]
-    freqs, h = await load_ac_signal(source, signal, step, state, min_points=1)
-    if len(freqs) < 3:
-        # One or two solved frequencies are no sweep to read between, but each
-        # of them is an answer.
-        for f in freqs_q:
-            if not np.any(np.isclose(freqs, f, rtol=1e-9, atol=0.0)):
-                raise ResultError(
-                    f"The AC run solved only {', '.join(f'{x:g}' for x in freqs)} Hz, so there "
-                    f"is no gain at {f:g} Hz. Ask for a solved frequency, or sweep at "
-                    "least 3 points around it."
-                )
+    freqs, h = await load_ac_signal(source, signal, step, state)
     points, warnings = run_compute(
         gain_at_frequencies,
         freqs,
@@ -2431,7 +2445,7 @@ async def stability(
     step: int,
     state: SessionState,
     *,
-    min_separation_decades: float = 0.0,
+    min_separation_decades: float = 0.1,
 ) -> MetricValue:
     """Loop-gain margins: unity-gain crossovers, phase margin, gain margin.
 
@@ -2476,12 +2490,16 @@ async def printed_fra_margin(
     at ``step`` of a frequency response analysis, with the last printed digit
     of each (``log_parser.printed_fra_margins``), or None and why there is
     none. ``analyzer`` None takes the run's one analyzer, if it has only one.
+    A margin LTspice prints as inf (an analyzer facing away from the loop's
+    driving output) is not read, so it counts as none.
     """
     try:
         logs = await services.load_logs(source, state)
         printed = logs.value("fra_margins") or []
     except LTSpiceMCPError as e:
         return None, f"its log could not be read: {e}"
+    if "log" in logs.captured.absent:
+        return None, "there is no log beside the results"
     analyzers = {entry["analyzer"].lower() for entry in printed}
     if analyzer is None:
         if len(analyzers) != 1:
@@ -2494,7 +2512,7 @@ async def printed_fra_margin(
             return entry, ""
     if wanted in analyzers:
         return None, f"its log holds no finite margin printed for step {step}"
-    return None, f"its log holds no margin printed for analyzer {analyzer or wanted}"
+    return None, f"its log holds no finite margin printed for analyzer {analyzer or wanted}"
 
 
 def _agrees(stability: Mapping[str, Any], printed: Mapping[str, Any]) -> tuple[Any, Any, bool]:
@@ -2559,12 +2577,15 @@ async def _fra_margin_check(
 ) -> dict[str, Any] | None:
     """Whether ``stability`` read the quantity whose margin LTspice printed.
 
-    Which form of ``gain_N`` is the loop gain the recipe takes is recorded for
-    one way of placing the analyzer only (raw/fra: ``-gain_1``), so it is not
-    established from the results. LTspice prints its own crossover and phase
-    margin in the log; a recipe margin that differs from it beyond the printed
-    digits is of another quantity, and the observation says so, gives both and
-    names the forms whose margin agrees. None when the margins agree.
+    ``gain_N`` is the voltage at the analyzer's first node over the one at
+    its second (raw/fra and raw/fra_reversed), so which of its forms is the
+    loop gain the recipe takes depends on which way the analyzer faces:
+    ``-gain_N`` placed from the loop's driving output, ``-1/gain_N`` the other
+    way, where LTspice prints the margin as inf. LTspice prints its own
+    crossover and phase margin in the log; a recipe margin that differs from
+    it beyond the printed digits is of another quantity, and the observation
+    says so, gives both and names the forms whose margin agrees. None when the
+    margins agree.
     """
     analyzers = {
         f"@{match['analyzer']}"
@@ -2579,9 +2600,11 @@ async def _fra_margin_check(
             "kind": "coverage",
             "detail": (
                 f"Not checked against LTspice: {why}, so whether {expression.text} is "
-                "the quantity whose margin LTspice prints is not checked. Which form "
-                "of gain_N that is depends on how the analyzer is placed, which is not "
-                "established from the results."
+                "the quantity whose margin LTspice prints is not checked. gain_N is the "
+                "voltage at the analyzer's first node over the one at its second: placed "
+                "from the loop's driving output, -gain_N is the loop gain and LTspice "
+                "prints its margin; facing the other way, -1/gain_N is the loop gain and "
+                "LTspice prints the crossover and phase margin as inf."
             ),
         }
     crossover, margin, agrees = _agrees(data, printed)
@@ -2612,8 +2635,9 @@ async def _fra_margin_check(
         "detail": (
             f"stability on {expression.text} gives {got}, but {said}. They differ beyond "
             f"the printed digits, so {expression.text} is not the quantity whose margin "
-            f"LTspice printed. {try_next} Which form of gain_N is the loop gain is not "
-            "established from the results; this comparison is the check."
+            f"LTspice printed. {try_next} gain_N is the voltage at the analyzer's first "
+            "node over the one at its second, so placed from the loop's driving output "
+            "-gain_N is the loop gain whose margin LTspice prints."
         ),
         "evidence": {
             "found": {"crossover_hz": crossover, "phase_margin_deg": margin},
@@ -2783,7 +2807,7 @@ async def operating_point(
     is_dc = is_dc_analysis(raw)
     if as_bias_point and not (is_operating_point(raw) or is_dc):
         hint = (
-            "Read native quantities with inspect(kind='results', view='table')."
+            f"Read native quantities with {RESULTS_TABLE_CALL}."
             if raw.descriptor.axis is None
             else "Read sampled traces with the value recipe."
         )
@@ -2831,7 +2855,8 @@ async def operating_point(
     raw_dialect = raw.dialect
     logs = await _logs_for_raw(source, state, raw)
     from_raw = set(op_data["device_op_points"])
-    if raw_dialect != "ngspice":
+    # Another run's log holds another run's table (log_of_another_run).
+    if raw_dialect != "ngspice" and logs.pairing.status != "other_run":
         log_op_points = logs.value("device_op")
         if log_op_points:
             di = op_data["device_op_points"]
@@ -2842,6 +2867,7 @@ async def operating_point(
     # Refuse with the list of devices present rather than returning a
     # misleading empty result when nothing matches. ``available_devs`` is
     # gathered before the filter, which empties the buckets in place.
+    xvii = writes_xvii_names(raw)
     schematic = names_sheet_parts(raw.raw_params, raw.dialect)
     if recipe.device is not None:
         available_devs = sorted(
@@ -2849,10 +2875,10 @@ async def operating_point(
                 path_text(path)
                 for bucket in ("currents", "device_op_points")
                 for name in op_data.get(bucket, {})
-                if (path := owner_path(name, schematic=schematic)) is not None
+                if (path := owner_path(name, xvii=xvii, schematic=schematic)) is not None
             }
         )
-        if not filter_operating_point(op_data, recipe.device, schematic=schematic):
+        if not filter_operating_point(op_data, recipe.device, xvii=xvii, schematic=schematic):
             dev_list = ", ".join(available_devs) if available_devs else "none found"
             raise ResultError(
                 f"No operating-point params or terminal currents for device "
@@ -2871,8 +2897,14 @@ async def operating_point(
     if table:
         op_data["device_op_significant_digits"] = DEVICE_OP_TABLE_DIGITS
     # A device inside a subcircuit is named differently in the table and in
-    # the raw: say which names are one device.
-    if names := device_names(table, op_data.get("currents", {}), schematic=schematic):
+    # the raw, and differently on each build: say which names are one device.
+    # The table is read with the raw writer's spelling: both are one run's,
+    # and the raw names its writer. api.device_op_points has the log alone
+    # and reads the build its first line names (device_names.table_naming);
+    # the two differ only for a raw and a log of different runs.
+    if names := device_names(
+        table, op_data.get("currents", {}), xvii=xvii, schematic=schematic
+    ):
         op_data["device_names"] = names
 
     # Unit per trace, only where the simulator declared the type.
@@ -2909,6 +2941,7 @@ async def operating_point(
             family=raw_dialect,
             devices=has_active_device(op_data.get("currents", {})),
             analysis="op" if is_operating_point(raw) else "dc" if is_dc else None,
+            logs=logs,
         )
         if not op_data.get("device_op_points")
         else None

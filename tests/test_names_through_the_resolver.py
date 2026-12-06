@@ -8,7 +8,7 @@ ngspice run (skipped without ngspice on PATH):
   stored only in the spelling the run's reader stores it in, and a ``.meas``
   probe as covered when it resolves to a stored name;
 - a device inside a block, which ``api.device_op_points`` and the
-  ``operating_point`` recipe give one name, its path;
+  ``operating_point`` recipe give one name whichever build wrote the table;
 - one fold for names, which folds ASCII letters only;
 - the input-referred noise trace, named exactly, never by a substring.
 """
@@ -97,7 +97,7 @@ def test_ngspice_stores_a_dotted_save_the_server_reads_by_its_colon_name(tmp_pat
     deck = f"* dotted save\n{DIVIDER}.save v(in) v(x1.mid)\n.meas tran vmid FIND v(x1:mid) AT=0.5m\n.end\n"
     traces, _ = ngspice_run(tmp_path, "dotted", deck)
     assert [t.casefold() for t in traces] == ["v(in)", "v(x1.mid)"]
-    assert find_trace(traces, "v(x1:mid)", schematic=False) == "v(x1.mid)"
+    assert find_trace(traces, "v(x1:mid)", xvii=False, schematic=False) == "v(x1.mid)"
     found = lint(deck, tmp_path / "dotted_lint.cir", ngspice_producer(), ngbehavior="")
     assert "save-meas-coverage" not in found, found
 
@@ -109,7 +109,7 @@ def test_ngspice_ignores_a_colon_name_in_a_save(tmp_path: Path):
     deck = f"* colon save\n{DIVIDER}.save v(in) v(x1:mid)\n.meas tran vmid FIND v(x1.mid) AT=0.5m\n.end\n"
     traces, _ = ngspice_run(tmp_path, "colon", deck)
     assert [t.casefold() for t in traces] == ["v(in)"]
-    assert find_trace(traces, "v(x1.mid)", schematic=False) is None
+    assert find_trace(traces, "v(x1.mid)", xvii=False, schematic=False) is None
     found = lint(deck, tmp_path / "colon_lint.cir", ngspice_producer(), ngbehavior="")
     (coverage,) = found["save-meas-coverage"]
     assert coverage["evidence"]["missing_signals"] == ["v(x1.mid)"]
@@ -118,7 +118,7 @@ def test_ngspice_ignores_a_colon_name_in_a_save(tmp_path: Path):
     assert "ngspice" in ignored["evidence"]["reason"]
 
 
-# --- LTspice: .save and .meas take only its own spelling ---------------------
+# --- LTspice: each build's .save and .meas take only its own spelling --------
 
 SAVE_SPELLINGS = {True: "raw/save_subckt_names", False: "raw/save_subckt_names_no_x"}
 
@@ -128,14 +128,14 @@ SAVE_SPELLINGS = {True: "raw/save_subckt_names", False: "raw/save_subckt_names_n
 def test_a_save_inside_subcircuits_counts_only_in_the_builds_spelling(
     build: str, with_x: bool, tmp_path: Path
 ):
-    """A ``.meas`` of the node a deck saved without each instance's X is
-    refused, as the recorded run stores no such node; with the X it is
-    accepted, and the run stores it."""
+    """A ``.meas`` of the node a deck saved in the other build's spelling is
+    refused, as the recorded run stores no such node; in the build's own
+    spelling it is accepted, and the run stores it."""
     case = SAVE_SPELLINGS[with_x]
     source = (INPUTS / f"{case}.cir").read_text(encoding="utf-8")
     node = "V(xa:xin:mid)" if with_x else "V(a:in:mid)"
     deck = source.replace(".tran 1u", f".tran 1u\n.meas tran vmid FIND {node} AT=0.5u")
-    own = with_x
+    own = with_x == (rec.generation(build) != "xvii")
     stored = [t.casefold() for t in stored_traces(rec.recorded(build, f"{case}.raw"))]
     assert (node.casefold() in stored) == own, stored
     found = lint(deck, tmp_path / "nested.cir", rec.producer(build))
@@ -147,24 +147,23 @@ def test_a_save_inside_subcircuits_counts_only_in_the_builds_spelling(
         assert {f["subject"] for f in found["save-name-not-stored"]} >= {node}
 
 
-#: The deck of ``meas-subckt-node`` LTspice measures, on the settings that
-#: save subcircuit nodes; on the defaults it measures neither.
-OWN_MEAS_SPELLING = "deck/meas_subckt_node_x"
-MEAS_SPELLINGS = ("deck/meas_subckt_node_no_x", OWN_MEAS_SPELLING)
+#: The deck of ``meas-subckt-node`` each build measures, on the settings that
+#: save subcircuit nodes; on the defaults neither build measures either.
+OWN_MEAS_SPELLING = {"current": "deck/meas_subckt_node_x", "xvii": "deck/meas_subckt_node_no_x"}
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
-@pytest.mark.parametrize("stem", MEAS_SPELLINGS)
+@pytest.mark.parametrize("stem", sorted(OWN_MEAS_SPELLING.values()))
 def test_a_measurement_inside_a_subcircuit_is_checked_for_the_build(
     build: str, stem: str, tmp_path: Path
 ):
-    """The spelling without each instance's X fails on every setting, and the
-    lint refuses it. LTspice's own spelling is measured only with subcircuit
+    """The other build's spelling fails on every setting, and the lint
+    refuses it. The build's own spelling is measured only with subcircuit
     node voltages saved, which is off by default: the lint warns, and does
     not block."""
     from ltspice_mcp.lib.log_parser import parse_measurements
 
-    own = stem == OWN_MEAS_SPELLING
+    own = stem == OWN_MEAS_SPELLING[rec.generation(build)]
     saved = parse_measurements(rec.recorded(build, f"{stem}_saved.log"))
     values = [entry["values"][0] for entry in saved["measurements"].values()]
     assert (values == [0.5]) == own
@@ -189,8 +188,10 @@ def test_an_instance_in_an_included_file_is_an_instance_of_the_deck(tmp_path: Pa
         ".tran 1m\n.meas tran vmid FIND V(xamp:mid) AT=0.5m\n.end\n"
     )
     for build in rec.BUILDS:
+        own = rec.generation(build) == "current"
+        text = deck if own else deck.replace("xamp:mid", "amp:mid")
         found = lint(
-            deck,
+            text,
             tmp_path / "included.cir",
             rec.producer(build),
             includes=[(body, body.read_text(encoding="utf-8"), "utf-8")],
@@ -199,27 +200,61 @@ def test_an_instance_in_an_included_file_is_an_instance_of_the_deck(tmp_path: Pa
         assert "save-name-not-stored" not in found, (build, found)
 
 
-@pytest.mark.parametrize("stem", MEAS_SPELLINGS)
-def test_a_spelling_inside_a_subcircuit_is_read_as_ltspices_without_the_build(
+def test_xvii_refuses_a_save_naming_another_spelling_and_saves_everything(tmp_path: Path):
+    """XVII refuses the whole ``.save`` that names a path it does not store
+    and saves every signal instead ("Invalid .save command. Just saving
+    everything...", recorded): a ``.meas`` of a top-level node is measured,
+    and one of a node inside the subcircuit is kept only on the setting."""
+    (xvii,) = [build for build in rec.BUILDS if rec.generation(build) == "xvii"]
+    log = rec.recorded(xvii, "raw/save_subckt_names.log").read_bytes()
+    assert b"Invalid .save command.  Just saving everything..." in log.replace(b"\x00", b"")
+    divider = (
+        "* xvii\n.subckt div top\nR1 top mid 1k\nR2 mid 0 1k\n.ends\n"
+        "V1 in 0 1\nR9 in out 1k\nR8 out 0 1k\nXamp in div\n"
+    )
+    top = divider + ".save V(xamp:mid) V(out)\n.tran 1m\n.meas tran v FIND V(in) AT=0.5m\n.end\n"
+    found = lint(top, tmp_path / "top.cir", rec.producer(xvii))
+    assert "save-meas-coverage" not in found, found
+    (refused,) = found["save-name-not-stored"]
+    assert "Just saving everything" in refused["evidence"]["reason"]
+    inside = (
+        divider + ".save V(xamp:mid) V(amp:mid)\n.tran 1m\n"
+        ".meas tran v FIND V(amp:mid) AT=0.5m\n.end\n"
+    )
+    found = lint(inside, tmp_path / "inside.cir", rec.producer(xvii))
+    assert "save-meas-coverage" not in found, found
+    assert "meas-subckt-node-unsaved-ltspice" in found, found
+
+
+@pytest.mark.parametrize("stem", sorted(OWN_MEAS_SPELLING.values()))
+def test_a_spelling_inside_a_subcircuit_is_not_established_without_the_build(
     stem: str, tmp_path: Path
 ):
-    """With no build known, the lint reads a name inside a subcircuit as
-    LTspice spells it: the spelling without each instance's X is refused."""
+    """With no build known, which spelling the run takes is not established:
+    the lint says so and does not block."""
     text = (INPUTS / f"{stem}.cir").read_text(encoding="utf-8")
     found = lint(text, tmp_path / "meas.cir", Producer("ltspice", None, None))
-    assert ("save-meas-coverage" in found) == (stem != OWN_MEAS_SPELLING), found
+    assert "save-meas-coverage" not in found, found
+    assert "save-meas-spelling-unestablished" in found, found
 
 
-def test_a_dotted_name_in_an_ltspice_deck_is_not_established(tmp_path: Path):
-    """Whether LTspice reads ``.`` as ``:`` in a deck is not recorded: the
-    lint says the spelling is not established, and does not block."""
-    deck = (
-        "* dotted\n.subckt div top\nR1 top mid 1k\nR2 mid 0 1k\n.ends\n"
-        "V1 in 0 1\nXamp in div\n.save V(in) V(xamp.mid)\n"
-        ".tran 1m\n.meas tran vmid FIND V(xamp.mid) AT=0.5m\n.end\n"
-    )
+def test_a_dotted_name_in_an_ltspice_deck_names_nothing(tmp_path: Path):
+    """Neither LTspice build reads ``.`` as ``:`` in a deck (recorded:
+    ``deck/save_subckt_dotted``): a ``.meas`` of ``V(xamp.mid)`` is refused.
+    A dotted path whose first segment names the instance without its X is
+    not recorded, so the lint says it is not established and does not block."""
+    def deck(path: str) -> str:
+        return (
+            "* dotted\n.subckt div top\nR1 top mid 1k\nR2 mid 0 1k\n.ends\n"
+            f"V1 in 0 1\nXamp in div\n.save V(in) V({path})\n"
+            f".tran 1m\n.meas tran vmid FIND V({path}) AT=0.5m\n.end\n"
+        )
+
     for build in rec.BUILDS:
-        found = lint(deck, tmp_path / "dotted.cir", rec.producer(build))
+        found = lint(deck("xamp.mid"), tmp_path / "dotted.cir", rec.producer(build))
+        assert "save-meas-coverage" in found, found
+        assert "save-meas-spelling-unestablished" not in found, found
+        found = lint(deck("amp.mid"), tmp_path / "dotted.cir", rec.producer(build))
         assert "save-meas-coverage" not in found, found
         assert "save-meas-spelling-unestablished" in found, found
 
@@ -228,31 +263,36 @@ def test_a_dotted_name_in_an_ltspice_deck_is_not_established(tmp_path: Path):
 
 BLOCK_DEVICE = "xu1.d1"
 #: The table's own name for that device, which a caller may quote.
-BLOCK_DEVICE_IN_THE_TABLE = "u1:d1"
-BLOCK_CASE = "export/hier_device_logopinfo"
+BLOCK_DEVICE_IN_THE_TABLE = {"current": "u1:d1", "xvii": "d:u1:1"}
+
+
+def _block_case(build: str) -> str:
+    if rec.generation(build) == "current":
+        return "export/hier_device_logopinfo"
+    return "export/hier_device_plain"
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
-def test_the_api_names_a_device_inside_a_block_by_its_path(
+def test_the_api_names_a_device_inside_a_block_alike_on_both_builds(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
-    """D1 inside the block placed as U1 is ``xu1.d1`` to the Python API,
-    with the table's own name beside it."""
+    """D1 inside the block placed as U1 is ``xu1.d1`` to the Python API on
+    both builds, with the table's own name beside it."""
     log = work_dir / "hier_device.log"
-    log.write_bytes(rec.recorded(build, f"{BLOCK_CASE}.log").read_bytes())
+    log.write_bytes(rec.recorded(build, f"{_block_case(build)}.log").read_bytes())
     points = SyncApi(state_no_sim).device_op_points(log)
     assert points == {BLOCK_DEVICE: {"id": 2.26e-3, "vd": 0.676, "req": 11.5, "cap": 0.0}}
-    assert points.table_names == {BLOCK_DEVICE: BLOCK_DEVICE_IN_THE_TABLE}
+    assert points.table_names == {BLOCK_DEVICE: BLOCK_DEVICE_IN_THE_TABLE[rec.generation(build)]}
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)
-async def test_the_recipe_names_a_device_inside_a_block_by_its_path(
+async def test_the_recipe_names_a_device_inside_a_block_alike_on_both_builds(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
-    """The operating-point recipe keys the device ``xu1.d1``, and finds it by
-    that name or by the table's own."""
-    case = BLOCK_CASE
-    table = BLOCK_DEVICE_IN_THE_TABLE
+    """The operating-point recipe keys the device ``xu1.d1`` on both builds,
+    and finds it by that name or by the table's own."""
+    case = _block_case(build)
+    table = BLOCK_DEVICE_IN_THE_TABLE[rec.generation(build)]
     raw = rec.stage_run(build, case, work_dir)
     request = AnalyzeResultsInput.model_validate(
         {
@@ -279,13 +319,17 @@ async def test_the_recipe_names_a_device_inside_a_block_by_its_path(
 
 def test_one_fold_folds_ascii_letters_only():
     """``node-name-case`` and ``deck/case_insensitive`` establish that ASCII
-    case does not tell nodes apart, and nothing beyond it."""
+    case does not tell nodes apart. Beyond ASCII the fold keeps names apart,
+    as XVII does; LTspice 26 joins them, a difference pinned in
+    ``test_ltspice26_joins_names_differing_in_case_beyond_ascii_which_every_route_reads_apart``."""
     assert device_names.fold_name("OUT") == "out"
     assert device_names.fold_name("Maß") == "maß"
     assert device_names.fold_name("MASS") != device_names.fold_name("maß")
     assert device_names.fold_name("É") == "É"
     assert fold_case("Maß") == device_names.fold_name("Maß")
-    assert trace_keys("V(Maß)", schematic=False) != trace_keys("V(mass)", schematic=False)
+    assert trace_keys("V(Maß)", xvii=False, schematic=False) != trace_keys(
+        "V(mass)", xvii=False, schematic=False
+    )
 
 
 MASS_PORT = "* a port\n.subckt sub maß b\nR1 mass b 1k\n.ends\nX1 a b sub\nV1 a 0 1\nR2 b 0 1k\n.op\n.end\n"
@@ -321,7 +365,7 @@ def test_the_lint_reads_mass_and_eszett_as_the_trace_reader_does(tmp_path: Path)
         "* eszett\nV1 maß 0 PULSE(0 1 0 1u 1u 1 2)\nR1 maß 0 1k\n.save V(maß)\n"
         ".tran 1m\n.meas tran x FIND V(mass) AT=0.5m\n.end\n"
     )
-    assert find_trace(["V(maß)"], "V(mass)", schematic=False) is None
+    assert find_trace(["V(maß)"], "V(mass)", xvii=False, schematic=False) is None
     for build in rec.BUILDS:
         found = lint(deck, tmp_path / "eszett.cir", rec.producer(build))
         (coverage,) = found["save-meas-coverage"]

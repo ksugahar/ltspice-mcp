@@ -5,6 +5,7 @@ For .raw file parsing (waveform data, statistics), see raw_parser.py.
 
 from __future__ import annotations
 
+import cmath
 import contextlib
 import io
 import logging
@@ -24,14 +25,20 @@ from spicelib.log.semi_dev_op_reader import opLogReader
 from ltspice_mcp.errors import ResultError
 from ltspice_mcp.lib.device_names import fold_name
 from ltspice_mcp.lib.encoding import decode_spice_bytes, read_spice_text
-from ltspice_mcp.lib.log_conditions import classify_channels, log_lines, rules_for
+from ltspice_mcp.lib.log_conditions import (
+    PRINTED_REAL,
+    classify_channels,
+    log_lines,
+    rules_for,
+    severity_word,
+)
 from ltspice_mcp.lib.log_types import LogDiagnostics as LogDiagnostics
 from ltspice_mcp.lib.log_types import MeasErrorEntry as MeasErrorEntry
 from ltspice_mcp.lib.log_types import MeasurementEntry as MeasurementEntry
 from ltspice_mcp.lib.log_types import MeasurementsOutput as MeasurementsOutput
 from ltspice_mcp.lib.log_types import PrintedOnce
 from ltspice_mcp.lib.log_types import result_unreadable as result_unreadable
-from ltspice_mcp.lib.simulator_build import Producer, log_banner_build
+from ltspice_mcp.lib.simulator_build import Producer, log_banner_build, which_ltspice
 from ltspice_mcp.lib.spice_validator import validate_directive
 from ltspice_mcp.lib.store import parser_file_in
 
@@ -149,12 +156,13 @@ _BARE_ERROR_PHRASES = [
     "time step too small",
     "no convergence",
     "questionable use of curly braces",
-    # LTspice refuses a deck with these on a line of their own.
+    # LTspice 26 refuses a deck with these on a line of their own, where XVII
+    # writes "Fatal Error:" in front of them (recorded on both).
     "no analysis specified.",
     "more than one analysis specified.",
 ]
 # LTspice 26 refuses a component's value on a bare line naming the component
-# ("R1: Resistance must not be zero.").
+# ("R1: Resistance must not be zero."); XVII puts "Fatal Error:" in front.
 _RE_COMPONENT_REFUSAL = re.compile(r"^[A-Za-z][\w.:§]*: [A-Za-z][\w ]* must not be zero\.$")
 # LTspice names an unsolvable matrix two ways that the bare phrase above
 # cannot reach: a source/inductor loop reports "…matrix is singular" and
@@ -189,8 +197,11 @@ _NGSPICE_TITLE_PSEUDO_MEAS = "circuit"
 # RVAL + .tran) and ``RawRead.get_steps()`` returns nothing.
 _RE_STEP_LINE = re.compile(r"^\.step\s+(.+)$", re.IGNORECASE)
 # A value runs to the next comma or space. A stepped temperature carries its
-# unit after the number: LTspice writes ``.step temp=-40°``.
-_RE_STEP_KV = re.compile(r"([A-Za-z_]\w*)\s*=\s*([^,\s]+)")
+# unit after the number: LTspice 24 and later write ``.step temp=-40°``,
+# LTspice XVII ``.step temp=-40°C``. A stepped model parameter is named with
+# its model, ``.step dm(is)=1e-14`` (both builds, recorded:
+# ``raw/step_grid_list_model``), so a name may end in one parenthesised word.
+_RE_STEP_KV = re.compile(r"([A-Za-z_]\w*(?:\([^()=,\s]*\))?)\s*=\s*([^,\s]+)")
 
 
 @dataclass(frozen=True)
@@ -242,11 +253,14 @@ def _step_row(line: str) -> dict[str, float] | None:
     return row or None
 
 
-# Stepped ``.op`` runs don't write ``.step name=val`` markers. LTspice logs
-# one of these per step instead, and counting them is the only sign in the log
-# that the bias point ran more than once.
+# Stepped ``.op`` runs don't write ``.step name=val`` markers. LTspice 24 and
+# later log one of these per step instead, and counting them is the only sign
+# in the log that the bias point ran more than once. LTspice XVII words the
+# line "Direct Newton iteration for .op point succeeded." and prints it once
+# however many steps there are.
 _RE_OP_ITERATION = re.compile(
-    r"^\s*Direct Newton iteration succeeded in finding operating point",
+    r"^\s*Direct Newton iteration (?:succeeded in finding operating point"
+    r"|for \.op point succeeded)",
     re.IGNORECASE,
 )
 # Terminal success line of an OP-solve escalation ladder. Any of these means
@@ -306,7 +320,9 @@ _RE_MISSING_MODEL_NGSPICE = re.compile(
 )
 # Missing .SUBCKT — appears in log as:
 #   Fatal Error: Unknown subcircuit called in: xu1 n004 n001 vcc 0 lm741
-# The missing subcircuit name is the LAST token of the instance line.
+# The missing subcircuit name is the LAST token of the instance line. LTspice
+# XVII puts that line on the next line of the log, indented; the extraction
+# joins the two, so one pattern reads both.
 _RE_MISSING_SUBCKT = re.compile(
     r"Unknown subcircuit called in:\s+(.+?)\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -332,7 +348,11 @@ _RE_MISSING_SUBCKT_NGSPICE = re.compile(
 # An .include / .lib the simulator could not open, e.g.:
 #   Error: Could not find include file tt                          (ngspice)
 #   Can't find .include file corners.lib                           (LTspice)
-# The file it named follows: all of a quoted name, else the next word.
+#   Fatal Error: Could not open include file "nosuchfile.lib"      (LTspice XVII)
+#   Fatal Error: Could not open library file "nosuchfile.lib"      (LTspice XVII)
+# The file it named follows: all of a quoted name, else the next word. XVII
+# quotes it, and the quotes matter: it reads ``.lib corners.lib tt`` as a file
+# called "corners.lib tt".
 _RE_MISSING_INCLUDE = re.compile(
     r"(?:could not|couldn'?t|cannot|can'?t)\s+(?:find|open)\s+(?:the\s+)?"
     r"(?:\.?include|library)\s+file\s*:?\s*(?:\"([^\"\r\n]+)\"|(\S+))",
@@ -394,9 +414,17 @@ def read_log_text(log_path: Path) -> str:
     """
     try:
         # Decode through the same BOM/UTF-16/cp1252 sniffer the netlist and
-        # library reads use. LTspice writes a log as UTF-8; a plain read_text()
-        # decodes it with the platform default, garbling the degree/step lines
-        # so step detection finds no temperature steps.
+        # library reads use. LTspice 24 and later write a log as UTF-8.
+        # LTspice XVII writes UTF-16 while it runs and rewrites the log as
+        # 8-bit text when the run completes, so the log of a run that failed
+        # or was stopped stays UTF-16, as does a finished log holding an
+        # Arabic-Indic digit (recorded: deck/number_grid_nonascii_digit_suffix;
+        # no other character is recorded doing so); any other finished log
+        # recorded carries cp1252 bytes (° in ".step temp=-40°C"). The sniffer
+        # reads each form whatever the run's outcome. A plain read_text() decodes those
+        # with the platform default, garbling the degree/step lines so step
+        # detection finds no temperature steps and temp/tnom parsing comes
+        # back empty.
         if log_path.stat().st_size > _LOG_READ_CAP_BYTES:
             with log_path.open("rb") as fh:
                 head = fh.read(_LOG_READ_CAP_BYTES)
@@ -452,8 +480,9 @@ def read_device_op_points(
     Returns the flattened block keyed in the ``@dev[param]`` form (e.g.
     ``@m1[gm]``, lowercased), so callers can fold it straight into
     ``device_op_points`` and address top-level devices by the ``m1.gm``
-    shorthand. A semiconductor inside a subcircuit keeps the name LTspice
-    printed (``@xa:xin:mtail[gm]``); ``device_names`` reads it back to its path, by which
+    shorthand. A semiconductor inside a subcircuit keeps the name the build
+    printed (``@xa:xin:mtail[gm]`` on LTspice 26, ``@m:a:in:tail[gm]`` on
+    XVII); ``device_names`` reads either back to its path, by which
     ``operating_point(device=...)`` and the ``xa.xin.mtail.gm`` shorthand find
     it. Non-numeric fields (the ``Model:`` row) are dropped. Empty dict when
     the block is absent or unparseable.
@@ -520,8 +549,8 @@ def parse_temperatures(
     (``Doing analysis at TEMP = 27.0 and TNOM = 27.0``) print by default;
     ``None`` for either value when the log doesn't carry it. On a stepped-
     temperature run the header holds one step's temperature, not the run's:
-    LTspice prints the first step's before the run (the recorded
-    ``raw/step_temp``). It is returned as
+    LTspice 26 prints the first step's before the run and LTspice XVII the
+    last step's after it (the recorded ``raw/step_temp``). It is returned as
     printed; a step's own temperature is in that step's values.
     """
     body = _resolve_log_text(log_path, text)
@@ -556,7 +585,7 @@ def parse_step_iterations(
     """
     return [
         row
-        for line in _resolve_log_text(log_path, text).splitlines()
+        for line in log_lines(_resolve_log_text(log_path, text))
         if (row := _step_row(line)) is not None
     ]
 
@@ -564,15 +593,17 @@ def parse_step_iterations(
 def count_op_iterations(log_path: Path | None = None, *, text: str | None = None) -> int:
     """Count "Direct Newton iteration succeeded" lines in an LTspice log.
 
-    Stepped ``.op`` runs solve the bias point once per step but do NOT
-    write ``.step <name>=<value>`` lines (only ``.tran``/``.ac`` step
-    iterations do). The Newton-iteration message is the only reliable
-    signal that the .op ran multiple times.
+    LTspice 26 prints one such line for each bias point a stepped ``.op``
+    solves, and LTspice XVII prints one for the whole run, so the count says
+    how many solves the log records, not how many steps the run has: a
+    stepped ``.op``'s steps and values are read from its raw. The count is
+    of this log alone, whichever run wrote it: whether a log beside a raw is
+    that raw's run is decided by ``log_pairing.pair_log``.
 
     See :func:`parse_step_iterations` for the ``text`` keyword usage.
     """
     text = _resolve_log_text(log_path, text)
-    return sum(1 for line in text.splitlines() if _RE_OP_ITERATION.match(line))
+    return sum(1 for line in log_lines(text) if _RE_OP_ITERATION.match(line))
 
 
 def scan_op_step_log(
@@ -586,13 +617,15 @@ def scan_op_step_log(
     successes) is deliberate: a stepped ``.op`` whose later step fails emits no
     success line for that step, so a success-only count would miss it and let the
     raw-validity demote in :func:`build_simulation_summary` mask a genuinely
-    unsolved bias point. Either signal exceeding 1 means the first point of
-    the ``.raw``, which is all that is read of a stepped ``.op``,
-    under-represents the run.
+    unsolved bias point. LTspice XVII prints one solve line for a whole
+    stepped ``.op``, so a count of 1 does not say the run was unstepped; its
+    steps and their values are read from the raw. Both lists are of this log
+    alone, whichever run wrote it: whether a log beside a raw is that raw's
+    run is decided by ``log_pairing.pair_log``.
     """
     iterations: list[dict[str, float]] = []
     op_solve_count = 0
-    for line in _resolve_log_text(log_path, text).splitlines():
+    for line in log_lines(_resolve_log_text(log_path, text)):
         if _RE_OP_SOLVE_ATTEMPT.match(line):
             op_solve_count += 1
         elif (row := _step_row(line)) is not None:
@@ -744,6 +777,11 @@ def classify_line(lines: Sequence[str], i: int) -> LineReading:
 
     # Fatal Error:
     if _RE_FATAL.match(stripped):
+        # LTspice XVII ends "Unknown subcircuit called in:" with the colon
+        # and gives the card on the next line; the two are one message.
+        follows = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if stripped.endswith(":") and follows:
+            return LineReading("error", f"{stripped} {follows}", 2)
         return LineReading("error", stripped, 1)
 
     # Error on line N:, and a bare "Error:" / "ERROR:" prefix (floating node,
@@ -863,8 +901,8 @@ def extract_log_diagnostics(log_path: Path) -> LogDiagnostics:
         # diagnostic to both streams; avoid double-reporting), separated by a
         # blank line so the parse-error block lookahead below can't stitch a
         # caret/source block across the two-file boundary.
-        seen = set(content.splitlines())
-        extra = [ln for ln in exe_content.splitlines() if ln not in seen]
+        seen = set(log_lines(content))
+        extra = [ln for ln in log_lines(exe_content) if ln not in seen]
         if extra:
             content = content + "\n\n" + "\n".join(extra)
 
@@ -1075,7 +1113,7 @@ def extract_error_context(log_file: Path, max_lines: int = 20) -> str:
             )
         else:
             content = read_spice_text(log_file)
-        lines = [line.rstrip() for line in content.splitlines()]
+        lines = [line.rstrip() for line in log_lines(content)]
 
         if not lines:
             return "(Empty log file)"
@@ -1165,11 +1203,14 @@ _MEAS_METADATA_SUFFIXES: tuple[tuple[str, str], ...] = (
 _RE_MEAS_FAILED = re.compile(r"Measurement\s+\"([^\"]+)\"\s+FAIL[''`]?ed", re.IGNORECASE)
 
 # A measurement's name as a log prints it: as the deck wrote it, a dot
-# included (recorded: log/meas_name_dot; LTspice refuses a dash), on a line
-# where ``: `` follows the name. spicelib's reader reads none with a dot
-# (docs/spicelib_bugs.md, Bug 44). A name holding one is taken only there: a
-# Fourier block's ``N-Period=1`` is no measurement.
-_MEAS_NAME = r"(?:\w+|\w[\w.]*(?=:[ \t]))"
+# included on both builds and a dash on XVII (recorded: log/meas_name_dot,
+# log/meas_name_dash; LTspice 26 refuses a dash), on a line where ``: ``
+# follows the name, and on a TRIG/TARG's line, where ``=`` follows it and
+# ``FROM <a> TO <b>`` ends the line (``t.bare=0.00022 FROM 1.1e-05 TO 0.00023``,
+# recorded: log/meas_grid_name_dot, log/meas_grid_name_dash). spicelib's reader
+# reads neither (docs/spicelib_bugs.md, Bug 44). A name holding either is taken
+# only there: a Fourier block's ``N-Period=1`` is no measurement.
+_MEAS_NAME = r"(?:\w+|\w[\w.\-]*(?=:[ \t]|=[^\r\n]*?[ \t]FROM[ \t]))"
 
 # AT/WHEN crossing line, e.g. ``tcross: V(out)=0.5  AT 0.000693147672285``.
 # spicelib's LTSpiceLogReader matches the AT clause with a literal single-space
@@ -1205,6 +1246,7 @@ _RE_MEAS_RESULT_LINE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+
 # The heading of a stepped run's table for one measurement.
 _RE_MEAS_HEADING = re.compile(r"^Measurement:[ \t]*(?P<name>\S+)")
 # The line under a heading naming the table's columns: ``step``, then the rest
@@ -1229,7 +1271,13 @@ def _printed_on(line: str) -> tuple[str, PrintedMeasurement] | None:
     table of, by its name as printed, or None. The table's columns are left
     to :func:`printed_measurements`, which has the next line."""
     result = _RE_MEAS_RESULT_LINE.match(line)
-    if result is not None and result["name"].lower() != _NGSPICE_TITLE_PSEUDO_MEAS:
+    if (
+        result is not None
+        and result["name"].lower() != _NGSPICE_TITLE_PSEUDO_MEAS
+        # A diagnostic such as XVII's ``WARNING: Can't resolve .param ...``
+        # (recorded: deck/pow_neg_base_cube_root) is no measurement's result.
+        and severity_word(line) is None
+    ):
         return result["name"], PrintedMeasurement(
             result[0].strip(), result["value"] or result["word"]
         )
@@ -1377,7 +1425,7 @@ _WHEN = frozenset({"when"})
 _OTHER = frozenset({"value"})
 
 #: The readings of each recorded producer's rules (``log_conditions.rules_for``),
-#: by printed form. LTspice 26, recorded (``log/meas_forms``,
+#: by printed form. LTspice 26 and XVII, recorded (``log/meas_forms``,
 #: ``log/meas_ac``, ``log/meas_db``, ``log/meas_when_threshold_*``,
 #: ``log/meas_step``, ``raw/ac``, ``raw/step_*``): a WHEN with no FIND prints
 #: the level it searched for after ``=`` and the crossing after an uppercase
@@ -1400,12 +1448,15 @@ _LTSPICE_READING: dict[str, _Reading] = {
 }
 _READINGS: dict[str, dict[str, _Reading]] = {
     "ltspice26": _LTSPICE_READING,
+    "ltspice17": _LTSPICE_READING,
     "ngspice": {},
 }
 #: The recorded readings a set of rules reads a log with: its own, or for a
 #: build or a producer that is not recorded, every recorded one it may be.
 _READING_SETS: dict[str, tuple[str, ...]] = {
     "ltspice26": ("ltspice26",),
+    "ltspice17": ("ltspice17",),
+    "ltspice": ("ltspice26", "ltspice17"),
     "ngspice": ("ngspice",),
     "wording": tuple(_READINGS),
     "unverified": (),
@@ -1505,6 +1556,46 @@ def measurement_cards(netlist: Path | None) -> dict[str, CardKind]:
     return kinds
 
 
+def _zero_steps_reason(producer: Producer, form: str) -> str | None:
+    """Why a 0 in a row of a stepped table printed in ``form`` is not
+    established as a result, when the log may have been written by LTspice
+    XVII; None when it cannot have been.
+
+    XVII prints 0 in a stepped WHEN's row (``table_level``) both for a step
+    where it finds no crossing (log/meas_when_step_fails, log/meas_step) and
+    for a crossing at 0 s (log/meas_when_step_forms, ``w_expr``), where
+    LTspice 26 prints ``failed`` for the first. No recording shows how XVII
+    prints a failed step of any other table, so a 0 there is not established
+    either. Which generation wrote the log is :func:`which_ltspice`'s answer:
+    a current build (24 and later) prints ``failed``; XVII, IV (a build before
+    24 no recording shows) or a log no evidence names may print 0."""
+    if producer.family not in (None, "ltspice"):
+        return None
+    found = which_ltspice(producer.program, producer.build)
+    if found is not None and found.generation == "current":
+        return None
+    if found is None:
+        who = "the log may have been written by LTspice XVII, which prints 0 in a step's row"
+    elif found.generation == "xvii":
+        who = "LTspice XVII printed 0 in this step's row"
+    else:
+        return (
+            "LTspice IV, which no recording shows, printed 0 in this step's row; XVII, "
+            "the recorded build before 24, prints 0 both for a failed WHEN step and for "
+            "a crossing at 0 s, so a 0 here is not established as a result"
+        )
+    if form == "table_level":
+        return (
+            f"{who}, as it does both for a step where a WHEN finds no crossing and for "
+            "a crossing at 0 s, so a failure and a result of 0 read the same"
+        )
+    return (
+        f"{who}; XVII prints 0 for a step where a WHEN finds no crossing, and no "
+        "recording shows how it prints a failed step of this kind, so a 0 here is not "
+        "established as a result"
+    )
+
+
 def _other_steps(solves: int) -> str:
     """Where the values of a stepped .op's other steps are, which its log
     does not hold (:func:`_printed_once`, :func:`printed_once_refusal`)."""
@@ -1548,26 +1639,60 @@ def printed_once_refusal(table: Mapping[str, Any], asked: str) -> str | None:
     )
 
 
-def _printed_once(solves: int) -> PrintedOnce:
+def _printed_once(producer: Producer, solves: int) -> PrintedOnce:
     """What a measurement printed on one line of a log whose run solved its
     operating point ``solves`` times, with no ``.step`` line, says of its
     step: a stepped ``.op``.
 
     LTspice 26 prints one line for each measurement of a stepped ``.op``
-    (recorded: log/meas_step_op, three steps). The line holds the first
-    step's value: raw/step_op runs the same divider over the same steps, and
-    its results file holds V(out) 0.8, 1.6 and 2.4, where the log printed
-    0.800000011921. The values of the other steps are not in the log."""
+    (recorded: log/meas_step_op, three steps). The line of a FIND with no
+    point holds the first step's value: raw/step_op runs the same divider
+    over the same steps, and its results file holds V(out) 0.8, 1.6 and 2.4,
+    where the log printed 0.800000011921. A FIND or DERIV with AT is
+    measured over the stepped parameter instead, on both builds
+    (log/meas_grid_op_step_find_at), so its line holds no one step's value.
+    Which build wrote the log is :func:`which_ltspice`'s
+    answer. Only LTspice 26 is recorded printing a FIND with no point here,
+    so the step is established for it alone: for another current release
+    (24, 25 or later), XVII, which printed no line for that measurement in
+    log/meas_step_op, IV, and a log no evidence names, it is not. The values
+    of the other steps are not in the log either way."""
     others = _other_steps(solves)
+    found = which_ltspice(producer.program, producer.build)
+    if found is not None and found.generation == "current" and found.major == 26:
+        return {
+            "step_count": solves,
+            "step": 0,
+            "reason": (
+                f"The log printed this value once for a run of {solves} steps (its "
+                f"operating point was solved {solves} times, with no .step line). It "
+                "is the first step's: LTspice 26 prints the first step's value of a "
+                "stepped .op (recorded: log/meas_step_op, compared with the results "
+                f"file of raw/step_op). {others}"
+            ),
+        }
+    if found is None:
+        who = (
+            "the log does not show which LTspice wrote it, and a recording "
+            "establishes the step for LTspice 26 alone"
+        )
+    elif found.generation == "current":
+        release = f"LTspice {found.major}" if found.major is not None else "An LTspice 24 or later"
+        who = (
+            f"{release} wrote it, and a recording establishes the step for "
+            "LTspice 26 alone"
+        )
+    else:
+        who = (
+            f"LTspice {'XVII' if found.generation == 'xvii' else 'IV'} wrote it, and "
+            "no recording shows which step's value that build prints for a stepped .op"
+        )
     return {
         "step_count": solves,
-        "step": 0,
         "reason": (
             f"The log printed this value once for a run of {solves} steps (its "
-            f"operating point was solved {solves} times, with no .step line). It "
-            "is the first step's: LTspice 26 prints the first step's value of a "
-            "stepped .op (recorded: log/meas_step_op, compared with the results "
-            f"file of raw/step_op). {others}"
+            f"operating point was solved {solves} times, with no .step line), and "
+            f"which step's value it is is not established: {who}. {others}"
         ),
     }
 
@@ -1579,6 +1704,12 @@ def answered_measurements(
     with ``answer``, the field holding its result, or ``answer_unknown``, why
     that is not known (:func:`measurement_answer`), in place of the
     ``printed_form`` the decoder found. One unknown costs only its own entry.
+
+    Where the log may have been written by LTspice XVII, which prints 0 in a
+    stepped table's row for a step whose measurement failed, a 0 in a row is
+    not taken as the result: the value at that step is null, and the entry's
+    ``not_established`` gives the steps, from 0, and why. A step it names is
+    not in ``failed_measurements``, which means the log printed ``failed``.
 
     Where the log printed its measurements on lines for a run whose
     operating point it solved more than once, with no ``.step`` line (a
@@ -1597,11 +1728,13 @@ def answered_measurements(
         producer = Producer(producer.family or "ltspice", banner, producer.program)
     solves = table.get("op_solves")
     once = (
-        _printed_once(solves)
+        _printed_once(producer, solves)
         if solves is not None and producer.family in (None, "ltspice")
         else None
     )
     entries: dict[str, MeasurementEntry] = {}
+    # Why a 0 is not established, by printed form, read once per table.
+    zero_reasons: dict[str, str | None] = {}
     for name, entry in table.get("measurements", {}).items():
         form = entry.get("printed_form")
         answered: dict[str, Any] = {k: v for k, v in entry.items() if k != "printed_form"}
@@ -1610,6 +1743,14 @@ def answered_measurements(
             answered["answer"] = answer.field
         else:
             answered["answer_unknown"] = answer.unknown
+        zeros = [step for step, value in enumerate(entry["values"]) if value == 0]
+        if zeros and answer.field == "value" and str(form).startswith("table"):
+            if str(form) not in zero_reasons:
+                zero_reasons[str(form)] = _zero_steps_reason(producer, str(form))
+            reason = zero_reasons[str(form)]
+            if reason is not None:
+                answered["values"] = [None if v == 0 else v for v in entry["values"]]
+                answered["not_established"] = {"steps": zeros, "reason": reason}
         if once is not None and str(form).startswith("line"):
             answered["printed_once"] = once
         entries[name] = answered  # type: ignore[assignment]
@@ -1625,13 +1766,47 @@ _RE_FOURIER_NAN = re.compile(
 )
 
 
+# LTspice 26 prints a step that failed in a stepped measurement table as
+# ``failed`` alone, even when the table's header names a FROM and a TO column
+# (the recorded log/meas_grid_dc_step_value: ``     2\tfailed`` under
+# ``  step\ttrig_targ_v\tFROM\tTO``). spicelib indexes every row to the
+# header's width and fails on the whole log.
+_RE_MEAS_TABLE = re.compile(
+    r"^Measurement: [^\r\n]*\r?\n(?P<header>[ \t]*step\t[^\r\n]*)\r?\n"
+    r"(?P<rows>(?:[ \t]*\d+\t[^\r\n]*(?:\r?\n|$))*)",
+    re.MULTILINE,
+)
+_RE_TABLE_ROW = re.compile(r"^(?P<row>[ \t]*\d+\t[^\r\n]*)(?=\r?\n|\Z)", re.MULTILINE)
+
+
+def _pad_failed_table_rows(content: str) -> str:
+    """Fill a stepped table's row that is shorter than its header with
+    ``failed``, the word the row already gives for the step's value, so the
+    bounds beside it read as failed too."""
+
+    def _table(match: re.Match[str]) -> str:
+        width = len(match["header"].split("\t"))
+
+        def _row(row: re.Match[str]) -> str:
+            cells = row["row"].split("\t")
+            if len(cells) >= width or cells[-1].strip().lower() != "failed":
+                return row["row"]
+            return "\t".join(cells + ["failed"] * (width - len(cells)))
+
+        rows = _RE_TABLE_ROW.sub(_row, match["rows"])
+        return match[0][: match.start("rows") - match.start()] + rows
+
+    return _RE_MEAS_TABLE.sub(_table, content)
+
+
 def _sanitize_log_for_reader(content: str) -> str:
-    """Replace ``-nan``/``inf`` THD/PHD lines with ``0.0%`` so spicelib parses."""
+    """Replace ``-nan``/``inf`` THD/PHD lines with ``0.0%`` and fill a failed
+    step's short table row, so spicelib parses."""
 
     def _sub(match: re.Match[str]) -> str:
         return f"{match.group(1)}: 0.0%"
 
-    return _RE_FOURIER_NAN.sub(_sub, content)
+    return _pad_failed_table_rows(_RE_FOURIER_NAN.sub(_sub, content))
 
 
 def _preprocess_ngspice_log(content: str) -> str | None:
@@ -1656,8 +1831,10 @@ def make_log_reader(log_path: Path, *, scratch_dir: Path | None = None) -> LTSpi
     """Build an LTSpiceLogReader, sanitizing known crash patterns on retry.
 
     Spicelib's Fourier-block parser crashes on ``-nan``/``inf`` THD values
-    — common when the analysed signal is identically zero. We retry once
-    with a sanitized copy in a temp file before giving up.
+    — common when the analysed signal is identically zero — and its
+    stepped-table reader on a failed step's row that is shorter than the
+    table's header. We retry with a sanitized copy in a temp file before
+    giving up.
 
     Also preprocesses ngspice logs whose preamble trips up spicelib's
     start-of-file regex.
@@ -1685,7 +1862,8 @@ def make_log_reader(log_path: Path, *, scratch_dir: Path | None = None) -> LTSpi
             candidates.append(sanitized)
         # Last, the log as it is, re-encoded: spicelib tries a fixed list of
         # codecs and gives up on an 8-bit log holding a byte none of them
-        # defines.
+        # defines. LTspice XVII writes one when the deck's title holds text
+        # in a double-byte code page.
         if has_circuit_line(content):
             candidates.append(content)
 
@@ -1709,6 +1887,28 @@ _REAL_ANGLE_TOLERANCE = 1e-9
 _RE_PRINTED_WITH_UNIT = re.compile(
     r"(?P<number>[-+]?(?:inf|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?))(?:°|dB)", re.IGNORECASE
 )
+
+# LTspice XVII prints a number that is not finite as its C runtime spells
+# one: ``-1.#INF`` and ``-1.#IND``. An AC result keeps its
+# ``(<magnitude>dB,<angle>°)`` form, which spicelib then leaves as text: a
+# result of 0 is ``(-1.#INFdB,0°)``, one that is not a number
+# ``(-1.#INDdB,-1.#IND°)`` (the recorded log/meas_grid_ac_step_step_outcomes;
+# LTspice 26 prints the first as ``(-infdB,0°)``, which spicelib reads).
+_RUNTIME_NOT_FINITE = {"#INF": math.inf, "#IND": math.nan}
+_PRINTED_REAL = PRINTED_REAL
+_RE_PRINTED_POLAR = re.compile(
+    rf"\((?P<db>{_PRINTED_REAL})dB,(?P<angle>{_PRINTED_REAL})°?\)", re.IGNORECASE
+)
+
+
+def _printed_real(text: str) -> float:
+    """A real number as LTspice printed it, its C runtime's spellings of a
+    number that is not finite included."""
+    _, hash_, kind = text.partition("#")
+    if not hash_:
+        return float(text)
+    value = _RUNTIME_NOT_FINITE["#" + kind.upper()]
+    return -value if text.startswith("-") else value
 
 
 #: The line LTspice 26 prints at the end of an unstepped frequency response
@@ -1791,9 +1991,18 @@ def printed_fra_margins(text: str) -> list[dict[str, Any]]:
 
 def printed_measurement(value: str) -> float | None:
     """A measurement LTspice printed as a number with its unit, read as the
-    number (``90.6295°`` is 90.6295, ``infdB`` infinite); None for any other
-    text."""
-    match = _RE_PRINTED_WITH_UNIT.fullmatch(value.strip())
+    number (``90.6295°`` is 90.6295, ``infdB`` infinite), or as an AC result
+    spicelib left as text, read as :func:`_complex_measurement` reads one
+    (``(-1.#INFdB,0°)`` is 0, ``(-1.#INDdB,-1.#IND°)`` not a number); None
+    for any other text."""
+    text = value.strip()
+    if match := _RE_PRINTED_POLAR.fullmatch(text):
+        magnitude = 10 ** (_printed_real(match["db"]) / 20)
+        angle = _printed_real(match["angle"])
+        if not (math.isfinite(magnitude) and math.isfinite(angle)):
+            return magnitude if math.isinf(magnitude) and math.isfinite(angle) else math.nan
+        return _complex_measurement(cmath.rect(magnitude, math.radians(angle)))
+    match = _RE_PRINTED_WITH_UNIT.fullmatch(text)
     return float(match["number"]) if match else None
 
 
@@ -1922,7 +2131,18 @@ def parse_measurements(
         # mode" is a *warning*-class diagnostic; without carrying it, callers
         # (e.g. measurement_stats) report "no diagnostics" while every other
         # tool surfaces the reason.
-        return empty_measurements(extract_log_diagnostics(log_path), failed_names)
+        table = empty_measurements(extract_log_diagnostics(log_path), failed_names)
+        # A stepped run whose every measurement failed at every step prints
+        # one FAIL'ed line for each and no table (log/meas_grid_tran_step_failed),
+        # so its '.step' lines are the only count of its steps. Each failed
+        # measurement holds one null per step, so every step reads as failed
+        # instead of being out of range.
+        steps = reader.step_count or 0
+        if failed_names and steps > 1:
+            table["step_count"] = steps
+            for entry in table["measurements"].values():
+                entry["values"] = [None] * steps
+        return table
 
     # A value LTspice printed that is not a number fails its own entry, not
     # the table: a WHEN's threshold written as a parameter, an expression or a

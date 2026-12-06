@@ -28,6 +28,7 @@ def _ids(
     simulator: str = "LTspice",
     suppress=(),
     codec: str = "cp1252",
+    cp1252_reader: str | None = None,
     reader: Producer | None = None,
     ngbehavior: str | None = None,
 ) -> set[str]:
@@ -40,6 +41,7 @@ def _ids(
         simulator,
         suppress=suppress,
         codec=codec,
+        cp1252_reader=cp1252_reader,
         reader=reader,
         ngbehavior=ngbehavior,
     )
@@ -89,25 +91,6 @@ _SEED_CASES = [
         "LTspice",
     ),
     (
-        "meas-db-complex",
-        "V1 in 0 AC 1\n.meas ac g FIND db(V(in)) AT 1k\n.ac dec 10 1 1Meg\n.end\n",
-        None,
-        "LTspice",
-    ),
-    (
-        "meas-ac-reduce-sign",
-        "V1 in 0 AC 1\n.meas ac g MAX db(mag(V(in)))\n.ac dec 10 1 1Meg\n.end\n",
-        None,
-        "LTspice",
-    ),
-    (
-        "op-step-last-only",
-        "V1 in 0 1\nR1 in 0 {R}\n.param R=1k\n.step param R 1k 2k 1k\n.step temp 0 50 50\n"
-        ".op\n.end\n",
-        None,
-        "LTspice",
-    ),
-    (
         "lib-section-ngspice",
         '* t\n.lib "models.lib" TT\n.op\n.end\n',
         "ngspice",
@@ -134,18 +117,6 @@ _SEED_CASES = [
     (
         "step-without-values-ltspice",
         "* t\n.param r=1k\nI1 0 a 1\nR1 a 0 {r}\n.step param r\n.op\n.end\n",
-        None,
-        "LTspice",
-    ),
-    (
-        "step-one-value-ltspice",
-        "* t\n.param r=1k\nI1 0 a 1\nR1 a 0 {r}\n.step param r list 2k\n.op\n.end\n",
-        None,
-        "LTspice",
-    ),
-    (
-        "meas-crossing-window-ltspice",
-        "V1 a 0 SIN(0 1 1k)\nR1 a 0 1k\n.tran 5m\n.meas tran t WHEN V(a)=0.5 FROM 1m\n.end\n",
         None,
         "LTspice",
     ),
@@ -268,9 +239,8 @@ _SEED_CASES = [
     ),
     (
         "save-meas-spelling-unestablished",
-        # A dotted path in an LTspice deck: its reading is not recorded.
         "V1 in 0 1\nXamp in div\n.subckt div top\nR1 top mid 1k\nR2 mid 0 1k\n.ends\n"
-        ".save V(in) V(xamp.mid)\n.tran 1m\n.end\n",
+        ".save V(in) V(xamp:mid)\n.tran 1m\n.end\n",
         None,
         "LTspice",
     ),
@@ -295,17 +265,15 @@ _SEED_CASES = [
     ),
     (
         "subckt-defined-twice-unrecorded",
-        # Two definitions inside one subcircuit: LTspice's reading is not recorded.
-        "* t\n.subckt outer p\n.subckt amp a b\nR1 a b 1k\n.ends\n"
-        ".subckt amp a b\nR1 a b 2k\n.ends\nX1 p 0 amp\n.ends\nI1 0 in 1\nX0 in outer\n"
-        ".op\n.end\n",
+        _DEFINED_TWICE,
         None,
         "LTspice",
     ),
 ]
 _CASE_IDS = [case[0] for case in _SEED_CASES]
 #: Who reads a seed rule's deck, where a rule turns on the build: LTspice 26
-#: refuses a subcircuit defined twice at the top level.
+#: refuses a subcircuit defined twice, and an LTspice whose build is not known
+#: (no reader given) has nothing recorded.
 _SEED_READERS = {
     "subckt-defined-twice": Producer("ltspice", "LTspice 26.1.1 for Windows", None),
     # The node is kept only on a setting, and its spelling is the build's.
@@ -372,9 +340,54 @@ def test_each_seed_rule_stays_quiet_on_clean_deck(
 
 
 def test_save_meas_coverage_accepts_saved_signal(tmp_path: Path):
-    deck = "V1 in 0 1\n.save V(out)\n.meas tran peak MAX V(out)\n.tran 1u 1m\n.end\n"
+    deck = "V1 in 0 1\nR1 in out 1k\n.save V(out)\n.meas tran peak MAX V(out)\n.tran 1u 1m\n.end\n"
 
     assert "save-meas-coverage" not in _ids(deck, tmp_path)
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["in_deck", "in_staged_include"])
+def test_save_of_a_node_in_a_live_include_is_not_read_as_absent(tmp_path: Path, nested: bool):
+    """A live include is never a staged snapshot, so the nodes it connects
+    are not among the staged cards; a deck that also stages an include must
+    not have a node of the live file read as one the circuit lacks, which
+    would refuse a valid deck."""
+    live = tmp_path / "stage.inc"
+    live.write_text("R1 in out 1k\n")
+    staged = tmp_path / "staged" / "models.inc"
+    staged_text = f'.include "{live}"\n' if nested else "* models\n"
+    deck = (
+        f'.include "{staged}"\n'
+        + ("" if nested else f'.include "{live}"\n')
+        + "V1 in 0 1\n.save V(out)\n.meas op x find V(out)\n.op\n.end\n"
+    )
+
+    found = lint_deck(
+        deck,
+        tmp_path / "staged" / "deck.cir",
+        "ltspice",
+        "LTspice",
+        includes=[(staged, staged_text, "utf-8")],
+    )
+
+    ids = {finding["rule_id"] for finding in found}
+    assert not ids & {"save-meas-coverage", "save-name-not-stored"}
+
+
+def test_save_of_a_node_no_staged_file_connects_is_read_as_absent(tmp_path: Path):
+    """When every file the deck reaches is staged, a node none of them
+    connects is one the circuit lacks, and LTspice stores nothing for it."""
+    staged = tmp_path / "staged" / "stage.inc"
+    deck = f'.include "{staged}"\nV1 in 0 1\n.save V(gone)\n.meas op x find V(gone)\n.op\n.end\n'
+
+    found = lint_deck(
+        deck,
+        tmp_path / "staged" / "deck.cir",
+        "ltspice",
+        "LTspice",
+        includes=[(staged, "R1 in out 1k\n", "utf-8")],
+    )
+
+    assert "save-meas-coverage" in {finding["rule_id"] for finding in found}
 
 
 #: Two measured nodes, out and vr, and a current, for the .save under test.
@@ -889,86 +902,13 @@ class TestMeasTrigDegrees:
         )
 
 
-@pytest.mark.parametrize(
-    ("card", "fires"),
-    [
-        (".meas ac g MAX db(mag(V(out)))", True),
-        (".meas ac g MIN 20*log10(mag(V(out))) FROM 1k TO 10k", True),
-        (".meas ac g AVG ph(V(out))", True),
-        (".meas ac g PP -mag(V(out))", True),
-        (".meas ac g MAX mag(V(out))-mag(V(in))", True),
-        (".meas ac g MAX mag(V(out))", False),
-        (".meas ac g MIN abs(V(out)/V(in)) FROM 1k TO 10k", False),
-        (".meas ac g MAX V(out)", False),
-        (".meas ac g FIND db(mag(V(out))) AT 1k", False),
-        (".meas ac g MAX db(V(out))", False),
-        (".meas tran g MAX -V(out)", False),
-    ],
-)
-def test_a_reduction_of_a_signed_ac_expression_is_a_warning(
-    tmp_path: Path, card: str, fires: bool
-):
-    """LTspice reduces an AC sweep by the length of each value
-    (recorded: log/meas_ac_reduce). A db() of a complex value is
-    meas-db-complex's, so this rule leaves it."""
-    deck = f"* t\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n{card}\n.ac dec 10 1 1Meg\n.end\n"
-
-    assert ("meas-ac-reduce-sign" in _ids(deck, tmp_path)) is fires
-    assert RULES_BY_ID["meas-ac-reduce-sign"].disposition == "warning"
-
-
-@pytest.mark.parametrize(
-    ("cards", "fires"),
-    [
-        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.op", 1),
-        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.step param C 1 2 1\n.op", 2),
-        (".step param R 1k 2k 1k\n.op", 0),
-        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.tran 1m", 0),
-        (".step param R 1k 2k 1k\n.step temp 0 50 50\n.op\n.tran 1m", 0),
-    ],
-)
-def test_two_steps_beside_a_lone_op_are_a_warning(tmp_path: Path, cards: str, fires: int):
-    """LTspice 26 steps only the last .step of an .op deck (recorded:
-    log/op_step_two). Every line it drops is named."""
-    deck = f"* t\nV1 in 0 1\nR1 in 0 {{R}}\n.param R=1k C=1\n{cards}\n.end\n"
-    findings = lint_deck(deck, tmp_path / "t.cir", None, "LTspice")
-    said = [f for f in findings if f["rule_id"] == "op-step-last-only"]
-    assert len(said) == fires
-    assert RULES_BY_ID["op-step-last-only"].disposition == "warning"
-
-
-@pytest.mark.parametrize(
-    ("card", "fires"),
-    [
-        (".meas ac g FIND db(V(out)) AT 1k", True),
-        (".meas ac g MAX db(V(out)/V(in))", True),
-        (".meas ac g MIN db ( V(out) ) FROM 1k TO 10k", True),
-        (".meas ac g FIND db(V(out)) WHEN mag(V(out))=0.5", True),
-        (".meas ac g FIND db(mag(V(out))) AT 1k", False),
-        (".meas ac g FIND re(db(V(out))) AT 1k", False),
-        (".meas ac g MAX db(abs(V(out)/V(in)))", False),
-        (".meas ac f WHEN db(V(out))=-3", False),
-        (".meas ac f TRIG db(V(out))=-3 RISE=1 TARG db(V(out))=-3 FALL=1", False),
-        (".meas ac g PARAM db(x)", False),
-        (".meas tran g MAX db(V(out))", False),
-    ],
-)
-def test_a_db_of_a_complex_value_in_an_ac_meas_is_a_warning(
-    tmp_path: Path, card: str, fires: bool
-):
-    """LTspice prints db(V(out)) as a complex number (recorded: log/meas_db)."""
-    deck = f"* t\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n{card}\n.ac dec 10 1 1Meg\n.end\n"
-
-    assert ("meas-db-complex" in _ids(deck, tmp_path)) is fires
-    assert RULES_BY_ID["meas-db-complex"].disposition == "warning"
-
-
 class TestValueSuffixRule:
     """A non-ASCII character where a scale suffix goes.
 
-    LTspice writes the micro sign as UTF-8 (bytes C2 B5). A deck decoded as
-    cp1252 shows 'Âµ', neither character a scale, and runs 23µ as 23 without a
-    word: a factor of 1e6. That damage shows as a cp1252 reading of a UTF-8 lead byte ('Â', 'Î', 'Ã') and blocks.
+    LTspice 24 and later write the micro sign as UTF-8 (bytes C2 B5). LTspice
+    XVII decodes a deck as cp1252, sees 'Âµ', recognises neither character as
+    a scale, and runs 23µ as 23 without a word: a factor of 1e6. That damage
+    shows as a cp1252 reading of a UTF-8 lead byte ('Â', 'Î', 'Ã') and blocks.
     Any other symbol ('10Ω', '25°C') is also read as the bare number, which is
     usually what was meant, so it is a warning. A micro sign itself is not
     flagged: staging spells it 'u' before the deck is linted.
@@ -1159,6 +1099,10 @@ def test_an_ellipsis_in_a_utf8_deck_is_no_byte_85(tmp_path: Path):
     assert "byte-85-ltspice" not in _ids(_BYTE_85_DECK, tmp_path, codec="utf-8")
 
 
+def test_byte_85_is_one_line_to_a_known_xvii(tmp_path: Path):
+    assert "byte-85-ltspice" not in _ids(_BYTE_85_DECK, tmp_path, cp1252_reader="XVIIx64.exe")
+
+
 def test_byte_85_before_a_comment_or_the_line_end_changes_no_card(tmp_path: Path):
     deck = "* t\nV1 a 0 1\nR1 a 0 1k ; ten\u2026\n* one\u2026* two\n.op\n.end\n"
     assert "byte-85-ltspice" not in _ids(deck, tmp_path)
@@ -1241,8 +1185,8 @@ def test_a_card_that_cannot_be_read_in_a_staged_include_is_reported_there(tmp_pa
 
 
 def test_a_measurement_with_a_parenthesis_left_open_blocks_an_ltspice_run(tmp_path):
-    """LTspice 26 refuses the recorded deck at that .meas and runs nothing
-    (log/meas_bad_syntax). What ngspice
+    """LTspice 26 refuses the recorded deck at that .meas and runs nothing;
+    XVII runs it without the measurement (log/meas_bad_syntax). What ngspice
     does with it is not recorded, so there it is the warning any card no rule
     can read is."""
     source = FIXTURES_DIR / "ltspice_recorded" / "inputs" / "log" / "meas_bad_syntax.cir"

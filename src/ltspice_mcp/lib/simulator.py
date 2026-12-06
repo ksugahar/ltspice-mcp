@@ -174,7 +174,7 @@ _EXECUTABLE_NAME_RE = re.compile(_EXECUTABLE_NAME_PATTERN)
 
 def selector_pattern(families: Iterable[str]) -> str:
     """A selector of one of ``families``: a family, or a family and the name of
-    one of its executables (``ngspice:44``)."""
+    one of its executables (``ltspice:xvii``)."""
     return rf"^(?:{'|'.join(families)})(?::{_EXECUTABLE_NAME_PATTERN})?$"
 
 
@@ -349,8 +349,6 @@ def _bind_entry(key: str, exe_path: Path, enabled: list[str]) -> tuple[str, type
         )
     if family not in enabled:
         raise ValueError(f"{family!r} is excluded by {SIM_SECTION}.{SIM_ENABLED_KEY}.")
-    if family == "ltspice":
-        _refuse_legacy(str(exe_path))
     if not exe_path.is_file():
         wsl = (
             " On WSL, write a Windows path in its /mnt/<drive>/ form."
@@ -367,7 +365,7 @@ def detect_named_simulators(
     diagnostics: list[str] | None = None,
 ) -> dict[str, type]:
     """Bind each ``[simulator.executables]`` entry to a simulator class of its own,
-    keyed by the selector a run names (``"ngspice:44"``). An entry that cannot
+    keyed by the selector a run names (``"ltspice:xvii"``). An entry that cannot
     be bound is left out with a diagnostic saying why."""
     if config is None or not config.simulator_executables or _detection_disabled():
         return {}
@@ -388,20 +386,6 @@ def detect_named_simulators(
         named[selector] = cls
         logger.info("Named executable %s: %s", selector, exe_path)
     return named
-
-
-class LegacyLtspiceError(ValueError):
-    """An LTspice before 24 (XVII or IV), which the server does not run."""
-
-
-def _refuse_legacy(program: str | None) -> None:
-    """Raise :class:`LegacyLtspiceError` when ``program`` is an LTspice
-    before 24 (``simulator_build.legacy_ltspice``)."""
-    from ltspice_mcp.lib.simulator_build import LEGACY_REFUSAL, legacy_ltspice
-
-    shown = legacy_ltspice(program)
-    if shown is not None:
-        raise LegacyLtspiceError(f"{shown} is an LTspice before 24: {LEGACY_REFUSAL}.")
 
 
 def _note(diagnostics: list[str] | None, message: str) -> None:
@@ -489,6 +473,47 @@ It leaves the installation's ``spinit``, which loads ngspice's code models.
 """
 
 
+def generation_of(simulator_class: type | None) -> str | None:
+    """Which LTspice a class launches, as ``simulator_build.which_ltspice``
+    answers it from the program itself: ``"xvii"``, ``"iv"`` or ``"current"``
+    (LTspice 24 and later), None for a class that is not LTspice or a program
+    nothing shows to be one (a wrapper script, a copy without its version
+    resource). The builds keep their model libraries in different places, so
+    a run's library roots are the ones of the build it runs on
+    (``simulator_library_roots``). Blocking: it may read the program file.
+
+    It asks without the build a run reported, which only a session's records
+    hold: the library is chosen where there is none (the symbol library built
+    at startup, a library search), so an LTspice the program itself does not
+    show keeps every build's library even after a run on it named its build
+    (pinned by ``test_an_xvii_is_known_by_what_it_is_or_what_its_runs_report``).
+    """
+    from ltspice_mcp.lib.simulator_build import executable_path, which_ltspice
+
+    if not is_ltspice(simulator_class):
+        return None
+    found = which_ltspice(executable_path(simulator_class), None)
+    return found.generation if found is not None else None
+
+
+def _in_generation(path: Path, generation: str | None) -> bool:
+    """Whether one of spicelib's default library directories belongs to the
+    build ``generation`` (``generation_of``) names.
+
+    Not a second answer to which build an executable is: it takes that answer
+    and says which library folders go with it. spicelib lists every LTspice's
+    library directory for every LTspice class and keeps whichever exist, so
+    with XVII and a later build both installed a class would report both.
+    XVII's are the ``LTspiceXVII`` folders. With the generation not
+    established, or LTspice IV, whose library layout is not recorded, every
+    folder is kept.
+    """
+    if generation not in ("xvii", "current"):
+        return True
+    xvii = any(part.casefold() == "ltspicexvii" for part in PureWindowsPath(str(path)).parts)
+    return xvii if generation == "xvii" else not xvii
+
+
 def simulator_library_roots(simulator_class: type | None) -> list[Path]:
     """Directories holding the detected simulator's own shipped model library.
 
@@ -502,25 +527,32 @@ def simulator_library_roots(simulator_class: type | None) -> list[Path]:
     leaves the install out no transistor schematic could otherwise be staged.
 
     Resolution mirrors the symbol path's: on WSL the install lives behind
-    ``%LOCALAPPDATA%`` and only the interop probe finds it, because spicelib's
-    own derivation expands ``~`` against the Linux home. spicelib's default
-    folders of LTspice XVII (``LTspiceXVII``) are left out: the server does not
-    run it, and its library is not the current LTspice's. Nonexistent directories and
+    ``%LOCALAPPDATA%`` (``%USERPROFILE%\\Documents`` for XVII) and only the
+    interop probe finds it, because spicelib's own derivation expands ``~``
+    against the Linux home. The roots are the library of the build the class
+    launches (``generation_of``), not of every LTspice on the machine: a
+    server running XVII beside a later build, one per named executable, stages
+    each run against its own simulator's library. Nonexistent directories and
     any root already contained in an earlier one are dropped, so the result is
     a minimal list of real directories.
     """
     if simulator_class is None:
         return []
     candidates: list[Path] = []
+    generation = generation_of(simulator_class)
     if is_ltspice(simulator_class):
         from ltspice_mcp.lib.wsl import get_ltspice_lib_paths
 
-        candidates += [Path(p) for p in get_ltspice_lib_paths()]
+        # IV's library layout is not recorded: probed as when the build is
+        # not established.
+        candidates += [
+            Path(p) for p in get_ltspice_lib_paths(generation if generation != "iv" else None)
+        ]
     try:
         candidates += [
             Path(p)
             for p in simulator_class.get_default_library_paths()
-            if not any(part.casefold() == "ltspicexvii" for part in PureWindowsPath(str(p)).parts)
+            if _in_generation(Path(p), generation)
         ]
     except Exception as exc:
         # spicelib derives these from spice_exe and the platform; a simulator
@@ -550,8 +582,9 @@ def symbol_library_for(symbol_paths: Sequence[Path], ltspice: type | None) -> Sy
     """The symbol library a session reads: the configured folders that exist,
     then the library of the LTspice build ``ltspice`` launches.
 
-    The build's ``lib`` folders come from ``simulator_library_roots``, as its
-    model libraries do.
+    The build's ``lib`` folders come from ``simulator_library_roots``, so a
+    session running LTspice XVII reads XVII's symbols even when a later LTspice
+    is installed beside it, as its model libraries already are.
     """
     configured = [Path(path) for path in symbol_paths if Path(path).is_dir()]
     return SymbolLibrary(configured, simulator_library_roots(ltspice))
@@ -685,18 +718,11 @@ def detect_simulators(
     for name in names:
         cls = SIMULATORS[name]
         try:
-            if not cls.is_available():
+            if cls.is_available():
+                logger.info(f"Detected simulator: {name}")
+                available[name] = cls
+            else:
                 logger.debug(f"Simulator not available: {name}")
-                continue
-            if name == "ltspice":
-                from ltspice_mcp.lib.simulator_build import executable_path
-
-                program = executable_path(cls)
-                _refuse_legacy(program)
-            logger.info(f"Detected simulator: {name}")
-            available[name] = cls
-        except LegacyLtspiceError as e:
-            _note(diagnostics, f"LTspice not offered: {e}")
         except Exception as e:
             # spicelib may raise on import if platform incompatible
             logger.debug(f"Error checking {name} availability: {e}")

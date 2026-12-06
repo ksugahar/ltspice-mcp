@@ -21,9 +21,10 @@ from ltspice_mcp.lib.simulator_build import (
     SimulatorExecutable,
     executable_identity,
     executable_path,
-    legacy_ltspice,
+    is_cp1252_ltspice_build,
     reported_build,
     same_executable,
+    which_ltspice,
 )
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools.jobs import JobsInput, handle_jobs
@@ -203,7 +204,7 @@ class TestReportedBuild:
             == "ngspice-46, Build Mar 29 2026 15:02:07"
         )
 
-    def test_a_utf16_raw_header_names_its_writer(self, tmp_path: Path):
+    def test_ltspice_xvii_names_itself_only_in_its_utf16_raw_header(self, tmp_path: Path):
         log = tmp_path / "run.log"
         log.write_bytes("Circuit: * run.net\r\n\r\n".encode("utf-16-le"))
         raw = tmp_path / "run.raw"
@@ -215,14 +216,14 @@ class TestReportedBuild:
             "No. Variables: 1\n"
             "No. Points: 1\n"
             "Offset:   0.0000000000000000e+000\n"
-            "Command: Linear Technology Corporation LTspice\n"
+            "Command: Linear Technology Corporation LTspice XVII\n"
             "Variables:\n"
             "\t0\tV(out)\tvoltage\n"
             "Binary:\n"
         )
         raw.write_bytes(header.encode("utf-16-le") + b"\x00" * 8)
 
-        assert reported_build(log, raw) == "Linear Technology Corporation LTspice"
+        assert reported_build(log, raw) == "Linear Technology Corporation LTspice XVII"
 
     def test_output_that_names_no_build_reports_none(self, tmp_path: Path):
         log = tmp_path / "run.log"
@@ -258,21 +259,21 @@ class TestReportedBuild:
 # ---------------------------------------------------------------------------
 
 
-class TestLegacyLtspice:
-    """An LTspice before 24 (XVII or IV), which the server refuses, is known by
-    its version resource or its stock file name; every other LTspice is taken
-    to be the current one."""
+class TestLtspiceGeneration:
+    """Which LTspice a program is, from evidence about it, never from a name an
+    XVII can also carry."""
 
     @pytest.mark.parametrize(
-        "program",
+        ("program", "generation"),
         [
-            "C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe",
-            "/mnt/c/Program Files (x86)/LTC/LTspiceXVII/XVIIx86.exe",
-            "/home/user/.wine/drive_c/Program Files/LTC/LTspiceIV/scad3.exe",
+            ("C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe", "xvii"),
+            ("/mnt/c/Program Files (x86)/LTC/LTspiceXVII/XVIIx86.exe", "xvii"),
+            ("/home/user/.wine/drive_c/Program Files/LTC/LTspiceIV/scad3.exe", "iv"),
         ],
     )
-    def test_the_stock_names_of_the_builds_before_24(self, program: str):
-        assert legacy_ltspice(program) == program
+    def test_the_stock_names_of_the_builds_before_24(self, program: str, generation: str):
+        found = which_ltspice(program, None)
+        assert found is not None and found.generation == generation and found.before_24
 
     @pytest.mark.parametrize(
         "program",
@@ -283,51 +284,64 @@ class TestLegacyLtspice:
             "/opt/tools/spice17.exe",
         ],
     )
-    def test_any_other_name_alone_is_the_current_ltspice(self, program: str):
-        assert legacy_ltspice(program) is None
+    def test_any_other_name_alone_establishes_nothing(self, program: str):
+        assert which_ltspice(program, None) is None
 
     @pytest.mark.parametrize(
-        ("version", "legacy"), [("17.0.37.0", True), ("4.23.0.0", True), ("24.0.12.0", False)]
+        ("build", "generation"), [(build, rec.generation(build)) for build in rec.BUILDS]
     )
-    def test_the_version_resource_shows_a_build_before_24(
-        self, version: str, legacy: bool, tmp_path: Path
+    def test_the_recorded_version_resource_names_the_build(
+        self, build: str, generation: str, tmp_path: Path
     ):
-        program = stand_in_windows_program(tmp_path / "LTspice.exe", version)
-        found = legacy_ltspice(str(program))
-        assert (found is not None) is legacy
-        if legacy:
-            assert version in found
-
-    @pytest.mark.parametrize("build", rec.BUILDS)
-    def test_a_recorded_build_is_not_legacy(self, build: str, tmp_path: Path):
         version = rec.manifest(build)["executable"]["file_version"]
         program = stand_in_windows_program(tmp_path / "spice.exe", version)
-        assert legacy_ltspice(str(program)) is None
+        found = which_ltspice(str(program), None)
+        assert found is not None and found.generation == generation
+        assert version in found.evidence
 
-    def test_a_program_without_a_version_resource_is_taken_as_current(self, tmp_path: Path):
-        assert legacy_ltspice(str(stand_in_windows_program(tmp_path / "a.exe", None))) is None
+    def test_a_program_without_a_version_resource_establishes_nothing(self, tmp_path: Path):
+        assert which_ltspice(str(stand_in_windows_program(tmp_path / "a.exe", None)), None) is None
         script = stand_in_program(tmp_path / "LTspice.exe", b"#!/bin/sh\nexec wine x.exe")
-        assert legacy_ltspice(str(script)) is None
-        assert legacy_ltspice(None) is None
+        assert which_ltspice(str(script), None) is None
+        empty = stand_in_program(tmp_path / "empty.exe", b"")
+        assert which_ltspice(str(empty), None) is None
 
-    @pytest.mark.parametrize(("version", "legacy"), [("24.1.9", False), ("17.0.36", True)])
-    def test_a_macos_bundle_shows_its_version(self, version: str, legacy: bool, tmp_path: Path):
+    @pytest.mark.parametrize(
+        ("version", "generation"), [("24.1.9", "current"), ("17.0.36", "xvii"), (None, None)]
+    )
+    def test_a_macos_bundle_shows_its_version(
+        self, version: str | None, generation: str | None, tmp_path: Path
+    ):
         """The macOS app's program carries no version resource; its bundle's
-        Info.plist names the version."""
+        Info.plist names the version. Without one, nothing is established."""
         import plistlib
 
         contents = tmp_path / "LTspice.app" / "Contents"
         program = stand_in_program(contents / "MacOS" / "LTspice", b"\xcf\xfa\xed\xfe")
-        (contents / "Info.plist").write_bytes(
-            plistlib.dumps({"CFBundleShortVersionString": version})
-        )
-        assert (legacy_ltspice(str(program)) is not None) is legacy
+        if version is not None:
+            (contents / "Info.plist").write_bytes(
+                plistlib.dumps({"CFBundleShortVersionString": version})
+            )
+        found = which_ltspice(str(program), None)
+        assert (found.generation if found else None) == generation
 
     def test_a_damaged_bundle_plist_shows_nothing(self, tmp_path: Path):
         contents = tmp_path / "LTspice.app" / "Contents"
         program = stand_in_program(contents / "MacOS" / "LTspice", b"\xcf\xfa\xed\xfe")
         (contents / "Info.plist").write_bytes(b'<?xml version="1.0"?><plist><dict><key>a</key>')
-        assert legacy_ltspice(str(program)) is None
+        assert which_ltspice(str(program), None) is None
+
+    def test_a_reported_build_answers_first(self, tmp_path: Path):
+        lt26 = stand_in_windows_program(tmp_path / "LTspice.exe", "26.1.1.0")
+        found = which_ltspice(str(lt26), "Linear Technology Corporation LTspice XVII")
+        assert found is not None and found.generation == "xvii"
+        found = which_ltspice("/opt/spice17.exe", LTSPICE_26)
+        assert found is not None and found.generation == "current" and not found.before_24
+
+    def test_reported_builds(self):
+        assert is_cp1252_ltspice_build("Linear Technology Corporation LTspice XVII")
+        assert not is_cp1252_ltspice_build(LTSPICE_26)
+        assert not is_cp1252_ltspice_build(NGSPICE_42)
 
 
 class TestExecutableIdentity:

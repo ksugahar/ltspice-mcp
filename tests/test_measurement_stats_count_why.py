@@ -7,18 +7,21 @@ decoder answers it (``log_types.no_number_reasons``, from the one list
 recipe ask it: ``failure_count`` counts the steps LTspice printed failed
 (``Measurement "name" FAIL'ed``, or ``failed`` in a row of a stepped table),
 and ``no_number`` counts every other step with no number under the name the
-row gives its reason under (``unreadable``, ``answer_unknown``).
-``total_count`` is ``valid_count`` plus
+row gives its reason under (``unreadable``, ``answer_unknown``,
+``not_established``). ``total_count`` is ``valid_count`` plus
 ``failure_count`` plus the counts in ``no_number``.
 
 The expected values are read from the recordings: the log text, and the
 printed-measurement grid's declared outcome for each recorded cell.
 
-Evidence, all recorded on LTspice 26. A printed failure (``log/meas_failed``),
-and in a stepped table's row (``log/meas_step``, ``log/meas_when_step_fails``).
-A value that is not finite (``raw/fra_step``, a gain margin of ``infdB``). A
-value printed once for a run of several steps (``log/meas_step_op``); it is a
-number, so it is counted as one. No recording gives a result printed as text where a number
+Evidence by build. A printed failure: both builds (``log/meas_failed``),
+and in a stepped table's row LTspice 26 alone (``log/meas_step``,
+``log/meas_when_step_fails``). A step not established: XVII alone, which
+prints 0 there (the same logs). A value that is not finite: LTspice 26 alone
+(``raw/fra_step``, a gain margin of ``infdB``; XVII has no ``.fra``). A value
+printed once for a run of several steps: LTspice 26 alone
+(``log/meas_step_op``); it is a number, so it is counted as one. No
+recording, on either build, gives a result printed as text where a number
 belongs (every recorded threshold printed as text is a WHEN's level, whose
 result is the crossing) or a result whose answer is unknown; those are
 counted by the same rule, shown here with written inputs.
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import json
 import re
 import shutil
@@ -37,6 +41,7 @@ from typing import Any
 import pytest
 
 from ltspice_mcp.api import compute_measurement_stats, no_number_reasons, result_numbers
+from ltspice_mcp.config import ServerConfig
 from ltspice_mcp.lib.log_parser import printed_measurements, read_log_text
 from ltspice_mcp.lib.log_types import FAILED, NO_NUMBER_REASONS
 from ltspice_mcp.lib.signal_analysis import NO_REASON_GIVEN
@@ -47,6 +52,15 @@ from tests import _source_scan
 from tests._recorded_grids import grid
 from tests.conftest import FIXTURES_DIR, LIVENESS_S, SyncApi, dispatched, replaying_simulator
 from tests.ltspice_recorder import INPUTS
+
+
+@pytest.fixture
+def config(config: ServerConfig) -> ServerConfig:
+    """The log is staged beside the raw of another recording. The log then names another
+    run than the raw beside it, so the pairing check (covered in
+    ``tests/test_log_pairing.py``) is off here."""
+    return dataclasses.replace(config, check_log_pairing=False)
+
 
 GRID = grid("printed-measurement")
 
@@ -174,13 +188,18 @@ def _grid_item(case: str, item: str) -> Any:
 
 def _meas_step_expected(build: str) -> Counts:
     """``log/meas_step``'s ``s_when``: the grid declares it fails in one step
-    (``step_fails``, its third). LTspice 26 prints ``failed`` in that row."""
+    (``step_fails``, its third). LTspice 26 prints ``failed`` in that row;
+    XVII prints 0, which the log cannot tell from a crossing at 0 s, so the
+    step is not established, and no failure is counted for it."""
     cell = _grid_item("log/meas_step", "s_when")
     at = cell.at(build)
     assert at["outcome"] == "step_fails"
-    (step,) = cell.extra["steps"]
+    (step,) = cell.extra_on("steps", build)
     cells = _table_cells(read_log_text(rec.recorded(build, "log/meas_step.log")))["s_when"]
     total = len(cells)
+    if rec.generation(build) == "xvii":
+        assert float(cells[step - 1]) == 0.0
+        return _expect(total, total - 1, not_established=1)
     assert cells[step - 1].lower() == "failed"
     return _expect(total, total - 1, failed=1)
 
@@ -208,7 +227,8 @@ async def test_a_stepped_measurement_counts_each_step_by_why_on_every_route(
     wait return it, the Python API's ``analyze_results`` and its
     ``compute_measurement_stats`` given ``no_number_reasons`` over
     ``measurements()``, and ``run_code``.
-    LTspice 26 counts one failure."""
+    LTspice 26 counts one failure; XVII none, and one step not
+    established."""
     expected = _meas_step_expected(build)
     deck = work_dir / "meas_step.cir"
     shutil.copyfile(INPUTS / "log/meas_step.cir", deck)
@@ -290,7 +310,7 @@ async def test_a_measurement_printed_failed_is_counted_as_a_failure(
     build: str, state_no_sim: SessionState, work_dir: Path
 ):
     """``log/meas_failed``: the grid declares ``never`` and ``depends``
-    failed whole, and LTspice prints them FAIL'ed. Each is one failure,
+    failed whole, and both builds print them FAIL'ed. Each is one failure,
     by path and through the Python API."""
     log = _staged_log(build, "log/meas_failed", work_dir)
     text = read_log_text(log)
@@ -331,7 +351,7 @@ async def test_a_value_printed_as_not_finite_is_counted_as_unreadable(
 ):
     """``raw/fra_step``: LTspice 26 prints a stepped ``.fra`` run's gain
     margin ``infdB`` in both steps (the grid's ``not_a_number``). They are
-    counted under ``unreadable``, not as failures."""
+    counted under ``unreadable``, not as failures. XVII has no ``.fra``."""
     if not rec.has(build, "raw/fra_step.log"):
         pytest.skip(f"no recording of a stepped .fra run on {build}")
     cell = _grid_item("raw/fra_step", "GainMargin_1")
@@ -351,7 +371,8 @@ async def test_a_value_printed_once_for_several_steps_is_a_number_not_a_failure(
 ):
     """``log/meas_step_op``: LTspice 26 prints one line for each measurement
     of a run of three steps (the grid's ``printed_once``). The line holds a
-    number, so it is counted as one, and no failure is."""
+    number, so it is counted as one, and no failure is. XVII prints no
+    measurement of a stepped .op."""
     cell = _grid_item("log/meas_step_op", "vout")
     if build in cell.refused:
         pytest.skip(cell.refused[build])
@@ -398,12 +419,12 @@ def test_a_null_with_no_reason_is_not_a_failure():
     under its name, and only the simulator's printed failure as a failure."""
     (entry,) = compute_measurement_stats({"m": [1.0, None, 3.0]}).values()
     assert _counts(dict(entry)) == _expect(3, 2, reason_not_given=1)
-    reasons = {"m": [None, "failed_measurements", "answer_unknown", "unreadable", None]}
+    reasons = {"m": [None, "failed_measurements", "not_established", "unreadable", None]}
     (entry,) = compute_measurement_stats(
         {"m": [1.0, None, None, None, None]}, reasons=reasons
     ).values()
     assert _counts(dict(entry)) == _expect(
-        5, 1, failed=1, answer_unknown=1, unreadable=1, reason_not_given=1
+        5, 1, failed=1, not_established=1, unreadable=1, reason_not_given=1
     )
 
 
@@ -553,7 +574,6 @@ async def test_an_ngspice_run_with_a_failed_measurement_counts_no_null_as_a_fail
     a row (in batch mode ngspice measures nothing, and the log decoder reads
     no ngspice measurement line), so there this checks the refusal alone; a
     build that prints measurements the decoder reads is checked in full."""
-    from ltspice_mcp.config import ServerConfig
     from ltspice_mcp.lib.simulator import detect_simulators
     from tests.conftest import terminal_experiment
 

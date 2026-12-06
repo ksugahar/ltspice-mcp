@@ -595,7 +595,8 @@ class TestSimulatorLibraryRoots:
 class TestMicroSuffixStaging:
     """Every staged SPICE file is read by the simulator, and a file whose
     references were rewritten is re-emitted as UTF-8, so a cp1252 0xB5 reaches
-    the simulator as C2 B5. Staging spells a micro-sign suffix 'u' in every file it
+    the simulator as C2 B5 — which LTspice XVII decodes as 'Âµ' and runs as no
+    scale at all. Staging spells a micro-sign suffix 'u' in every file it
     writes, and leaves the schematic it snapshots alone."""
 
     @pytest.mark.parametrize("codec", ["cp1252", "utf-8"])
@@ -626,13 +627,40 @@ class TestMicroSuffixStaging:
         origin = next(item for item in staged.manifest if item.path == schematic.resolve())
         assert origin.staged_path is not None
         assert origin.staged_path.read_bytes() == schematic.read_bytes()
-        # Spelled 'u', a value means the same to every simulator.
+        # Spelled 'u', a value means the same to every simulator, so the fold
+        # is reported only for one that decodes decks as cp1252.
+        assert not [item for item in staged.observations if item["code"] == "micro_sign_folded"]
+
+    def test_the_fold_is_reported_for_a_simulator_that_decodes_decks_as_cp1252(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "source"
+        root.mkdir()
+        (root / "core.inc").write_bytes("C1 out 0 23µ\n".encode())
+        deck = root / "bench.cir"
+        deck.write_bytes('* bench\n.include "core.inc"\n.param tau=4.7µ\n.end\n'.encode())
+        reader = "C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe"
+
+        staged = stage_deck(
+            deck, tmp_path / "stage", [root], origin=deck, dialect=None, cp1252_reader=reader
+        )
+
+        folded = [item for item in staged.observations if item["code"] == "micro_sign_folded"]
+        assert {Path(item["evidence"]["file"]).name for item in folded} == {
+            "bench.cir",
+            "core.inc",
+        }
+        assert {token for item in folded for token in item["evidence"]["tokens"]} == {
+            "23µ",
+            "4.7µ",
+        }
+        assert {item["evidence"]["reader"] for item in folded} == {reader}
 
     @pytest.mark.parametrize("codec", ["cp1252", "utf-8", "utf-8-sig"])
     def test_a_rewritten_file_keeps_its_codec(self, tmp_path: Path, codec: str):
-        """A copy staging rewrote keeps every byte it did not change: a reader
-        of a cp1252 '§' as the one byte A7 would read the two bytes of a UTF-8
-        re-encode as 'Â§', renaming the instance."""
+        """A copy staging rewrote keeps every byte it did not change: LTspice
+        XVII reads a cp1252 '§' as the one byte A7, and would read the two
+        bytes of a UTF-8 re-encode as 'Â§', renaming the instance."""
         root = tmp_path / "source"
         root.mkdir()
         (root / "core.inc").write_text("C1 out 0 1n\n")
@@ -656,9 +684,9 @@ class TestMicroSuffixStaging:
         self, tmp_path: Path, code_page: str, words: str
     ):
         """A deck saved on a Japanese or Chinese Windows is 8-bit text holding
-        bytes cp1252 gives no character. The copy staging rewrites must hold
-        the same bytes: once they were replaced, in the comment and in
-        anything else on the line."""
+        bytes cp1252 gives no character. LTspice XVII reads it a byte at a
+        time, so the copy staging rewrites must hold the same bytes: once they
+        were replaced, in the comment and in anything else on the line."""
         root = tmp_path / "source"
         root.mkdir()
         (root / "core.inc").write_text("C1 out 0 1n\n")
@@ -698,6 +726,7 @@ class TestMicroSuffixStaging:
 
         (staged_core,) = staged.includes
         assert staged_core.staged_path.read_bytes() == core.read_bytes()
+        assert not [item for item in staged.observations if item["code"] == "micro_sign_folded"]
 
 
 @pytest.mark.parametrize("rewrite", [False, True])
@@ -781,65 +810,3 @@ def test_compact_filename_collision_refuses_overwrite(tmp_path, monkeypatch):
         )
     assert caught.value.code == "staging_collision"
     assert destination.read_bytes() == first.read_bytes()
-
-
-@pytest.mark.parametrize("head", [".lib", ".include"])
-@pytest.mark.parametrize("folder", ["sub", "cmp"])
-def test_a_bare_name_is_found_in_ltspices_own_library(tmp_path: Path, head: str, folder: str):
-    """LTspice reads ``.lib LTC.lib`` from its own lib folders."""
-    root = tmp_path / "root"
-    install = tmp_path / "LTspice" / "lib"
-    models = _write(install / folder / "Parts.lib", ".model DX D\n")
-    deck = _write(root / "deck.cir", f"* deck\n{head} Parts.lib\n.op\n.end\n")
-
-    staged = stage_deck(
-        deck,
-        tmp_path / "stage",
-        [root],
-        origin=deck,
-        dialect="ltspice",
-        simulator_roots=[install],
-    )
-
-    entry = next(item for item in staged.manifest if item.path == models.resolve())
-    assert entry.staged and str(entry.staged_path) in staged.text
-
-
-def test_a_file_beside_the_deck_comes_before_the_shipped_library(tmp_path: Path):
-    root = tmp_path / "root"
-    install = tmp_path / "LTspice" / "lib"
-    _write(install / "sub" / "Parts.lib", ".model DX D\n")
-    own = _write(root / "Parts.lib", ".model DX D(Is=1p)\n")
-    deck = _write(root / "deck.cir", "* deck\n.lib Parts.lib\n.op\n.end\n")
-
-    staged = stage_deck(
-        deck,
-        tmp_path / "stage",
-        [root],
-        origin=deck,
-        dialect="ltspice",
-        simulator_roots=[install],
-    )
-
-    assert own.resolve() in {item.path for item in staged.manifest}
-    assert (install / "sub" / "Parts.lib").resolve() not in {i.path for i in staged.manifest}
-
-
-@pytest.mark.parametrize(
-    ("name", "dialect"), [("sub/Parts.lib", "ltspice"), ("Parts.lib", "ngspice")]
-)
-def test_only_a_bare_name_read_by_ltspice_is_searched(tmp_path: Path, name: str, dialect: str):
-    root = tmp_path / "root"
-    install = tmp_path / "LTspice" / "lib"
-    _write(install / "sub" / "Parts.lib", ".model DX D\n")
-    deck = _write(root / "deck.cir", f"* deck\n.include {name}\n.op\n.end\n")
-
-    with pytest.raises(DeckStagingError):
-        stage_deck(
-            deck,
-            tmp_path / "stage",
-            [root],
-            origin=deck,
-            dialect=dialect,
-            simulator_roots=[install],
-        )

@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -69,20 +69,21 @@ from ltspice_mcp.lib.deck_staging import (
 )
 from ltspice_mcp.lib.device_names import (
     DevicePath,
-    path_text,
     spelled_name,
     split_path,
     trace_keys,  # noqa: TID251 - a deck's own .save names and cards, one reading each
 )
-from ltspice_mcp.lib.encoding import read_spice_text
+from ltspice_mcp.lib.encoding import eight_bit_reading_note, read_spice_text
 from ltspice_mcp.lib.format import parse_spice_value
 from ltspice_mcp.lib.log_conditions import said_lines
+from ltspice_mcp.lib.log_pairing import NOT_CHECKED_BECAUSE, LogPairing
 from ltspice_mcp.lib.log_types import (
     MEASUREMENTS_UNREAD,
     given_no_value,
     measurement_named,
     run_measurement_facts,
 )
+from ltspice_mcp.lib.netlist_graph import inner_net_prefix
 from ltspice_mcp.lib.ngspice_driver import interp_option, read_option_cards
 from ltspice_mcp.lib.spice_lex import (
     EditCards,
@@ -101,6 +102,7 @@ if TYPE_CHECKING:
     from ltspice_mcp.lib.device_names import Naming
     from ltspice_mcp.lib.lint_rules import SaveList
     from ltspice_mcp.lib.netlist_graph import FlatNetlist
+    from ltspice_mcp.lib.raw_header import RawPlotHeader
     from ltspice_mcp.lib.result_kinds import Analysis
 
 # Salience threshold for lifting a node value into view. The gmin/floating-node
@@ -526,6 +528,71 @@ def coarse_compressed_waveform(
     return None
 
 
+#: What the recordings show of LTspice's own ``.meas`` on a compressed
+#: transient, by build (``raw/compress_1mv`` and ``raw/compress_1mv_off``).
+_XVII_MEAS = (
+    "LTspice XVII's own .meas results read points its raw does not hold: in a recorded "
+    "RC charge they came within 0.25% of the uncompressed run's, while a trapezoid "
+    "average over the 13 stored points was 0.41%, and interpolation at 1 ms 1.15%, "
+    "below them. LTspice 26 stored every point of the same run."
+)
+
+
+def eight_bit_names_observation(
+    plots: Sequence[tuple[str, RawPlotHeader]], *, run_cap: int
+) -> Observation | None:
+    """The observation for the plots, each with its run's label, whose header
+    was read as 8-bit text (``raw_header.header_text_codec``) and whose
+    variable names hold a byte above 0x7F, which a name shown here reads as
+    Windows-1252: the first such run's names, up to ``run_cap`` of them, and
+    up to ``run_cap`` labels. None when no plot is one. A title alone that
+    needed the 8-bit reading says nothing, as a deck of the same bytes says
+    nothing (``encoding.eight_bit_reading_note``)."""
+    found: list[tuple[str, list[str], str]] = []
+    for label, header in plots:
+        names = [v.name for v in header.variables if not v.name.isascii()]
+        note = eight_bit_reading_note(
+            "".join(names).encode(), header.text_codec, of="results file's header"
+        )
+        if note is not None:
+            found.append((label, names, note))
+    if not found:
+        return None
+    label, names, note = found[0]
+    labels = [run for run, _, _ in found]
+    return Observation(
+        code="eight_bit_names",
+        kind="provenance",
+        detail=note,
+        evidence={
+            "run": label,
+            "names": names[:run_cap],
+            "name_count": len(names),
+            "runs": labels[:run_cap],
+            "run_count": len(labels),
+        },
+    )
+
+
+def compressed_xvii_observation(labels: Sequence[str], *, run_cap: int) -> Observation:
+    """The observation for LTspice XVII transient runs, each by its label,
+    whose samples a read took from a raw saved with waveform compression on
+    (``services.compression_drops_points``) and not already said to be coarse
+    (``coarse_waveform_observation``)."""
+    return Observation(
+        code="compressed_transient",
+        kind="value",
+        detail=(
+            f"{len(labels)} LTspice XVII transient run(s) read here were saved with "
+            "waveform compression on, which in every recorded XVII run stored fewer "
+            "points than it computed, so a value read from the samples is interpolated "
+            f"across points the raw does not hold. {_XVII_MEAS} '.options plotwinsize=0' stores every "
+            "point."
+        ),
+        evidence={"runs": list(labels[:run_cap]), "run_count": len(labels)},
+    )
+
+
 def coarse_waveform_observation(
     coarse: Sequence[tuple[str, Mapping[str, float]]], *, run_cap: int
 ) -> Observation:
@@ -545,7 +612,7 @@ def coarse_waveform_observation(
             f"{first['points']:.0f} points span {span:.3g} s, and the widest gap "
             f"between two, from {first['gap_from_s']:.3g} s to "
             f"{first['gap_to_s']:.3g} s, is {gap / span:.0%} of that time. A value "
-            "read between stored points is interpolated across the gap. "
+            f"read between stored points is interpolated across the gap. {_XVII_MEAS} "
             "'.options plotwinsize=0' stores every point."
         ),
         evidence={
@@ -664,7 +731,9 @@ def relay_observations(summary: dict, said: Sequence[Mapping[str, Any]] = ()) ->
 #: raw holds, or how its names are spelled, which a read of one signal would
 #: otherwise not see. ``partial_raw`` (a stopped run's kept raw) is added to
 #: the read by ``services.partial_raw_observation`` itself.
-READ_BY_JOB = frozenset({"subcircuit_nodes_not_saved", "saves_not_stored"})
+READ_BY_JOB = frozenset(
+    {"subcircuit_nodes_not_saved", "raw_names_disagree", "saves_not_stored"}
+)
 
 #: Every other code a run's case can carry, and why a read of the run by job
 #: does not repeat it. A case's observations are on the job's receipt
@@ -679,6 +748,10 @@ NOT_READ_BY_JOB: Mapping[str, str] = {
     "partial_progress": "how far a stopped run got; partial_raw says it of the raw a read takes",
     "run_progress": "how far a running case has got, said only while it runs",
     # What the run's log says; a read of the raw does not read the log.
+    "logopinfo_withheld": (
+        "the log's device table, not the raw: every read of that table by job "
+        "gives it with an empty table (services.device_table_unread), and no other read"
+    ),
     "native_log_output": "a run that wrote no raw, so no read of a raw by job is made",
     "missing_required_raw": "a run that wrote no raw, so no read of a raw by job is made",
     "ngspice_mode_unverified": (
@@ -687,10 +760,10 @@ NOT_READ_BY_JOB: Mapping[str, str] = {
     ),
     # Where the deck came from; the staged copy is what ran.
     "circuit_id_derived": "how the circuit was named, not what its run wrote",
+    "micro_sign_folded": "how the staged deck spells a suffix, not what its run wrote",
     "value_read_otherwise": "how another build reads the source, not what its run wrote",
     "live_include": "which input the run read live, not what its run wrote",
     "live_data_file": "which input the run read live, not what its run wrote",
-    "data_path_unrecorded": "how the staged deck names a data file, not what its run wrote",
     "source_unavailable_after_staging": "the source after staging; the staged copy ran",
     "source_modified_after_staging": "the source after staging; the staged copy ran",
 }
@@ -718,16 +791,20 @@ def saves_not_stored(
     reading is not established, and a pattern (``V(x1:*)``) are not checked:
     which name the run would store is not established, so none is guessed."""
     # Read as a deck's run names them, each instance its card, as the .save
-    # entries are the deck's own names: a sheet's export is a deck too
-    # (export/sheet_part_names).
-    stored = {key for name, _ in traces for key in trace_keys(name, schematic=False)}
+    # entries are the deck's own names: a sheet's export is a deck too, whose
+    # card XMB1 XVII writes mb1 (export/sheet_part_names).
+    stored = {
+        key for name, _ in traces for key in trace_keys(name, xvii=naming.xvii, schematic=False)
+    }
     missing: list[dict[str, str]] = []
     unchecked: list[dict[str, str]] = []
     if naming.family not in ("ltspice", "ngspice"):
         # No recording or live run shows what this simulator's .save stores
         # (Xyce's .SAVE writes an initial-condition file), so nothing is
         # said to be missing.
-        reason = f"what {naming.family or 'this simulator'}'s .save stores is not recorded"
+        reason = (
+            f"what {naming.family or 'this simulator'}'s .save stores is not recorded"
+        )
         entries = [text for text, _ in saves.entries] + list(saves.patterns)
         if saves.unreadable:
             entries.append(".save")
@@ -830,25 +907,30 @@ def subcircuit_nodes_not_saved(
     The causes are the recorded ones: what the deck's ``.save`` cards name
     (``saves``), and, on LTspice, the "Save subcircuit node voltages"
     setting, off by default (``raw/subckt_names_tran`` and its ``_saved``
-    recording). Whether a deck can turn the setting
+    recording, on LTspice 26 and XVII). Whether a deck can turn the setting
     on, or a ``.save`` with a wildcard saves one instance's nodes, is not
     recorded, and the detail claims neither."""
-    calls = [split_path(call.ref) for call in flat.calls]
     inner: list[tuple[DevicePath, str]] = []
-    for path in calls:
-        prefix = f"{path_text(path)}/"
-        inner.extend(
-            (path, net[len(prefix) :]) for net in sorted(flat.nets) if net.startswith(prefix)
-        )
+    holding: set[str] = set()
+    for call in flat.calls:
+        # The nets by the prefix flattening gives them, and the instances
+        # counted so (``XA`` and ``X§A`` are two); each instance by its path
+        # as a raw names it, without the ``§`` (``device_names``).
+        prefix = inner_net_prefix(call.written)
+        path = split_path(call.ref)
+        nets = [(path, net[len(prefix) :]) for net in sorted(flat.nets) if net.startswith(prefix)]
+        if nets:
+            holding.add(prefix)
+        inner.extend(nets)
     if not inner:
         return None
-    instances = set(calls)
+    instances = {split_path(call.ref) for call in flat.calls}
     for name, declared in traces:
         if not is_node_voltage(name, declared or None):
             continue
         # As a deck's run names it, each instance its card: ``calls`` are the
         # deck's own cards (see saves_not_stored).
-        ((_, path),) = trace_keys(name, schematic=False)
+        ((_, path),) = trace_keys(name, xvii=naming.xvii, schematic=False)
         if len(path) > 1 and path[:-1] in instances:
             return None
     scope, net = inner[0]
@@ -876,57 +958,11 @@ def subcircuit_nodes_not_saved(
         evidence={
             "circuit": circuit,
             "example": example,
-            "instances": len({path for path, _ in inner}),
+            "instances": len(holding),
             "inner_nets": len(inner),
             "saves": saves,
         },
     )
-
-
-def one_note_per_cause(
-    observations: Iterable[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """The observations with the ``subcircuit_nodes_not_saved`` notes of
-    several circuits that share their causes told once.
-
-    The note is some 500 characters, and a batch of decks around one design
-    says it of each. The first stays as it is and takes the others' evidence
-    under ``also`` (``circuit``, ``example`` and the counts); a note that
-    repeats one already there is dropped. Every other observation is kept, in
-    its order."""
-    kept: list[dict[str, Any]] = []
-    told: dict[str, dict[str, Any]] = {}
-    for item in observations:
-        observation = dict(item)
-        kept.append(observation)
-        if observation.get("code") != "subcircuit_nodes_not_saved":
-            continue
-        evidence = observation.get("evidence")
-        if not isinstance(evidence, Mapping):
-            continue
-        detail = str(observation.get("detail", ""))
-        first = told.get(detail.partition(" What decides it: ")[2])
-        if first is None:
-            told[detail.partition(" What decides it: ")[2]] = observation
-            continue
-        kept.pop()
-        own = {key: value for key, value in evidence.items() if key != "saves"}
-        also = list(first["evidence"].get("also", ()))
-        stated = {key: value for key, value in first["evidence"].items() if key in own}
-        if own != stated and own not in also:
-            also.append(own)
-            first["evidence"] = {**first["evidence"], "also": also}
-    for observation in told.values():
-        also = observation["evidence"].get("also", ())
-        circuits = {item.get("circuit") for item in also} - {
-            observation["evidence"].get("circuit")
-        }
-        if circuits:
-            others = "circuit" if len(circuits) == 1 else "circuits"
-            observation["detail"] += (
-                f" The same holds for {len(circuits)} other {others}, named in evidence.also."
-            )
-    return kept
 
 
 def measurements_failed_in_every_run(
@@ -991,7 +1027,9 @@ def measurements_failed_in_every_run(
     )
 
 
-def measurements_not_read_observation(reason: str, requested: Sequence[str] | None) -> Observation:
+def measurements_not_read_observation(
+    reason: str, requested: Sequence[str] | None
+) -> Observation:
     """Say that the run's measurements have no value here because they were
     not read, and why (``reason``, from ``services.measurements_unread``, the
     run row's ``measurements_coverage``); ``requested`` is the ``.meas`` the
@@ -1210,7 +1248,8 @@ _FAILED_MEAS_ESTABLISHED: dict[str, str] = {
 #: others unmeasured where none is established.
 _FAILED_MEAS_UNSETTLED = (
     "Whether the other .meas go unmeasured because one failed is not established: "
-    "no recording shows LTspice leaving them unmeasured; a recording of a deck with a failing .meas beside "
+    "LTspice XVII takes the others in log/meas_bad_syntax, and no recording shows a "
+    "build leaving them unmeasured; a recording of a deck with a failing .meas beside "
     "ones that would measure, whose log holds no measurement, would settle it"
 )
 
@@ -1249,7 +1288,8 @@ def meas_batch_abort_observation(
     wrote it (``reading``, the rules its log was read with).
 
     It fires only when the log holds no measurement (``measured`` false): a
-    log that holds one shows the ``.meas`` were evaluated. A failed
+    log that holds one shows the ``.meas`` were evaluated, as LTspice XVII's
+    log/meas_bad_syntax does around the one it cannot take. A failed
     directive's own miss is explained by its own error and is not counted.
     Correlates across families, so it runs over the assembled list.
     """
@@ -1332,9 +1372,10 @@ def surface_observations(
         requested.get("meas")
         if requested is not None
         # A summary of a raw by path has no deck to say what it requests: it
-        # still says a simulator's measurements are not read. A log that was
-        # not read is said by the summary's diagnostics_coverage.
-        else measurements_unread == "simulator_unsupported"
+        # still says a simulator's measurements are not read, and that a log
+        # of another run was not read. A log that was not read is said by the
+        # summary's diagnostics_coverage.
+        else measurements_unread in ("simulator_unsupported", "log_of_another_run")
     ):
         asked = None if requested is None else requested["meas"]
         obs.append(measurements_not_read_observation(measurements_unread, asked))
@@ -1361,3 +1402,42 @@ def surface_observations(
             )
         )
     return obs
+
+
+def log_pairing_observation(
+    pairing: LogPairing, log: Path | None, *, reads_log: bool, trusted: bool
+) -> Observation | None:
+    """What a read says of whether ``log``, read beside a raw, is that raw's
+    run's (``DecodedLog.pairing``, decided by ``log_pairing.pair_log``).
+
+    A log of another run is said wherever it lies, a job's included
+    (``log_of_another_run``): nothing was read from it. A pairing that was not
+    checked is said only by a read that takes something from the log
+    (``reads_log``), and never of a job's own files (``trusted``), whose log is
+    its run's by how they were written. The one wording of both."""
+    name = log.name if log is not None else "the log"
+    if pairing.other_run is not None:
+        raw_names, log_names = pairing.other_run
+        return {
+            "code": "log_of_another_run",
+            "kind": "provenance",
+            "detail": (
+                f"{name} is another run's log: the raw names {raw_names!r}, the log "
+                f"{log_names!r}. Nothing was read from it, so no measurement, step "
+                "value, condition, error or build is given from it: put this run's "
+                "log beside the raw, under the raw's name."
+            ),
+            "evidence": {"log": name, "raw_names": raw_names, "log_names": log_names},
+        }
+    if pairing.status != "not_checked" or not reads_log or trusted:
+        return None
+    reason = pairing.reason or "raw_names_no_run"
+    return {
+        "code": "log_pairing_not_checked",
+        "kind": "coverage",
+        "detail": (
+            f"Whether {name} is this run's log was not checked: "
+            f"{NOT_CHECKED_BECAUSE[reason]}. What is read from it is given as its own."
+        ),
+        "evidence": {"log": name, "reason": reason},
+    }

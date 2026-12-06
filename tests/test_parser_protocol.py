@@ -219,6 +219,7 @@ def test_nested_raw_cannot_override_shared_artifact_envelope(
         dialect=None,
         producing_dialect=None,
         limits=request["limits"],
+        check_log_pairing=True,
     )
     raw = {
         key: value
@@ -267,7 +268,7 @@ def test_invalid_offset_is_refused_before_resident_reads(tmp_path, monkeypatch, 
             plot="Transient Analysis",
             flags="real double",
             variables=(("time", "time"), ("V(out)", "voltage")),
-            command="LTspice 26.1.1 for Windows",
+            command="Linear Technology Corporation LTspice XVII",
             extra=f"Offset: {offset}\n",
         )
     )

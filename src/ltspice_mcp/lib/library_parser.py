@@ -4,7 +4,6 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from ltspice_mcp.lib.encoding import is_encrypted_library
 from ltspice_mcp.lib.encoding import read_spice_text as _read_library_text
 
 logger = logging.getLogger(__name__)
@@ -16,6 +15,9 @@ logger = logging.getLogger(__name__)
 # are unknown — but the part is still surfaced so search can report that it
 # exists rather than returning unrelated near-neighbours.
 ENCRYPTED_MODEL_TYPE = ".ENCRYPTED"
+
+# Leading-comment marker LTspice writes at the top of an encrypted library.
+_ENCRYPTED_MARKER = "ltspice encrypted file"
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,21 @@ def _encrypted_stub(path: Path) -> ModelEntry:
     )
 
 
+def _is_encrypted_library(content: str) -> bool:
+    """True if the file opens with the LTspice encrypted-library marker.
+
+    LTspice writes ``* LTspice Encrypted File`` as the first comment line
+    of an encrypted ``.lib``; the rest of the body is an encrypted blob
+    that carries no plaintext model definitions.
+    """
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        return stripped.lstrip("*").strip().lower().startswith(_ENCRYPTED_MARKER)
+    return False
+
+
 def parse_library_file(path: Path) -> LibraryIndex:
     """Parse SPICE library file and extract .MODEL and .SUBCKT definitions.
 
@@ -124,7 +141,7 @@ def parse_library_file(path: Path) -> LibraryIndex:
         logger.error(f"Failed to read library file {path}: {e}")
         raise
 
-    if is_encrypted_library(content):
+    if _is_encrypted_library(content):
         logger.info(f"Encrypted library {path}: surfacing name-only stub for {path.stem}")
         return LibraryIndex(path=path, models=[_encrypted_stub(path)])
 

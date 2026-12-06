@@ -1,7 +1,7 @@
 """A job names the simulator it ran with in the words a caller can pass back.
 
 The question: which simulator did this job run with, as the selector
-``execution.simulator`` takes (``ltspice``, or ``ltspice:lt25`` for an entry of
+``execution.simulator`` takes (``ltspice``, or ``ltspice:xvii`` for an entry of
 ``[simulator.executables]``). A job records the selector its run resolved to,
 the default's when the request named none, and every reply that names the job
 gives it once, as ``simulator``: the receipt, ``jobs`` status, wait, resume and
@@ -57,7 +57,7 @@ recording_families = named_executables.recording_families
 REQUESTS: list[tuple[str | None, str]] = [
     (None, "ltspice"),
     ("ltspice", "ltspice"),
-    ("ltspice:lt25", "ltspice:lt25"),
+    ("ltspice:xvii", "ltspice:xvii"),
 ]
 
 
@@ -126,7 +126,7 @@ class TestOneAnswer:
 
         state = _state(config, builds)
         offered = state.offered_simulators
-        assert set(offered) == {"ltspice", "ltspice:lt25", "ltspice:lt24"}
+        assert set(offered) == {"ltspice", "ltspice:xvii", "ltspice:lt24"}
 
         for selector in offered:
             resolved = resolve_run_simulator(selector, state)
@@ -142,9 +142,9 @@ class TestOneAnswer:
         the same configuration names it the same way on each."""
         from ltspice_mcp.lib.simulator import bind_named_executable, simulator_selector
 
-        bound = bind_named_executable(base, "ltspice:lt25", builds["lt25"])
+        bound = bind_named_executable(base, "ltspice:xvii", builds["xvii"])
         assert bound.__name__ == base.__name__
-        assert simulator_selector(bound) == "ltspice:lt25"
+        assert simulator_selector(bound) == "ltspice:xvii"
         assert simulator_selector(base) == "ltspice"
         assert simulator_selector(base, {"ltspice": base}) == "ltspice"
 
@@ -204,7 +204,7 @@ class TestEveryRoute:
         """A record holds the platform's class name (``LTspice``,
         ``LTspiceWSL``); the reply holds the selector, whichever it is."""
         state = _state(config, builds)
-        receipt = await terminal_experiment(state, _payload(deck, "platform", "ltspice:lt25"))
+        receipt = await terminal_experiment(state, _payload(deck, "platform", "ltspice:xvii"))
         path = store.Store(state.working_dir).job_record(receipt["job_id"])
         for class_name in ("LTspice", "LTspiceWSL"):
             data = json.loads(path.read_text())
@@ -212,7 +212,7 @@ class TestEveryRoute:
             path.write_text(json.dumps(data))
             fresh = _state(config, builds)
             status = await _jobs(fresh, action="status", job_id=receipt["job_id"])
-            assert status["simulator"] == "ltspice:lt25", (class_name, status)
+            assert status["simulator"] == "ltspice:xvii", (class_name, status)
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +278,7 @@ def _forget_selector(state: SessionState, job_id: str, **changes: Any) -> None:
 
 @pytest.mark.asyncio
 class TestEarlierRecords:
-    @pytest.mark.parametrize("simulator", ["ltspice", "ltspice:lt25"])
+    @pytest.mark.parametrize("simulator", ["ltspice", "ltspice:xvii"])
     async def test_a_record_whose_executable_is_a_configured_build_is_named_by_it(
         self,
         config: ServerConfig,
@@ -309,9 +309,9 @@ class TestEarlierRecords:
         recording_families: None,
     ):
         state = _state(config, builds)
-        receipt = await terminal_experiment(state, _payload(deck, "elsewhere", "ltspice:lt25"))
+        receipt = await terminal_experiment(state, _payload(deck, "elsewhere", "ltspice:xvii"))
         await state.job_registry.drain_pending()
-        gone = str(builds["lt25"].parent / "moved" / "ltspice25.exe")
+        gone = str(builds["xvii"].parent / "moved" / "XVIIx64.exe")
         _forget_selector(state, receipt["job_id"], path=gone)
 
         fresh = _state(config, builds)
@@ -342,7 +342,7 @@ class TestSelectorNotInSession:
         recording_families: None,
     ):
         state = _state(config, builds)
-        receipt = await terminal_experiment(state, _payload(deck, "dropped", "ltspice:lt25"))
+        receipt = await terminal_experiment(state, _payload(deck, "dropped", "ltspice:xvii"))
         await state.job_registry.drain_pending()
 
         # A later session whose configuration no longer names that build.
@@ -356,10 +356,10 @@ class TestSelectorNotInSession:
             deck,
         )
         for route, reply in [*tool.items(), *api.items()]:
-            _names_once(reply, "ltspice:lt25")
+            _names_once(reply, "ltspice:xvii")
             (note,) = reply["simulator_notes"]
             assert note["code"] == "simulator_not_in_session", (route, note)
-            assert "ltspice:lt25" in note["detail"]
+            assert "ltspice:xvii" in note["detail"]
 
 
 # ---------------------------------------------------------------------------
@@ -477,7 +477,7 @@ async def test_an_earlier_record_is_named_the_same_whatever_its_platform_class(
 
     assert OffDesktop.__name__ == "LTspice" and LTspiceWSL.__name__ == "LTspiceWSL"
     state = _state(config, builds)
-    receipt = await terminal_experiment(state, _payload(deck, "earlier-class", "ltspice:lt25"))
+    receipt = await terminal_experiment(state, _payload(deck, "earlier-class", "ltspice:xvii"))
     await state.job_registry.drain_pending()
     _forget_selector(state, receipt["job_id"])
     path = store.Store(state.working_dir).job_record(receipt["job_id"])
@@ -486,7 +486,7 @@ async def test_an_earlier_record_is_named_the_same_whatever_its_platform_class(
     path.write_text(json.dumps(data))
 
     status = await _jobs(_state(config, builds), action="status", job_id=receipt["job_id"])
-    assert status["simulator"] == "ltspice:lt25", status
+    assert status["simulator"] == "ltspice:xvii", status
     assert "simulator_notes" not in status, status["simulator_notes"]
 
 
@@ -505,10 +505,10 @@ async def test_an_earlier_record_matches_its_build_as_the_platform_compares_path
     import ltspice_mcp.lib.job_simulator as job_simulator_mod
 
     state = _state(config, builds)
-    receipt = await terminal_experiment(state, _payload(deck, "earlier-case", "ltspice:lt25"))
+    receipt = await terminal_experiment(state, _payload(deck, "earlier-case", "ltspice:xvii"))
     await state.job_registry.drain_pending()
-    _forget_selector(state, receipt["job_id"], path=str(builds["lt25"]).upper())
+    _forget_selector(state, receipt["job_id"], path=str(builds["xvii"]).upper())
     monkeypatch.setattr(job_simulator_mod.os.path, "normcase", lambda p: os.fspath(p).lower())
 
     status = await _jobs(_state(config, builds), action="status", job_id=receipt["job_id"])
-    assert status["simulator"] == "ltspice:lt25", status
+    assert status["simulator"] == "ltspice:xvii", status

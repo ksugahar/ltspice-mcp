@@ -19,7 +19,7 @@ first, then bare names:
 | `"M1@model"`, glob `"M*@model"` | swap the instance's model card — the corner idiom, `{"M*@model": ["NTT", "NSS", "NFF"]}`. A swapped-in name is letters, digits and `_ . : -`, starting with a letter, digit or `_` (`2N5486` is fine), and is not a number with at most a scale suffix (`2222`, `1k`; `1k5` is fine) |
 | `"X1:delvto"`, `"X1:mulu0"` | per-instance mismatch delta on the FET inside subckt instance X1 (ngspice BSIM3/4; LTspice `delvto` on a level 54 BSIM4 model only; through exactly one X→M level; a multi-FET body needs the qualified `"X1.M0:delvto"`; refused on QSPICE and Xyce) |
 | a declared `.param` name | substitute that parameter |
-| a component reference (`R1`, `C2`) | substitute that component's value |
+| a component reference (`R1`, `C2`) | substitute that component's value; a BJT's or diode's value may give an area factor after the model (`"Q1": ["2N2222 2"]`) |
 
 A name that matches neither a declared parameter nor a component is an
 `ambiguous_target` error. A schematic part named `Load` that LTspice exports
@@ -71,7 +71,7 @@ takes four kinds of rule:
 
 The first three take `{target, tolerance, scale: "relative"|"absolute",
 distribution: "normal"|"uniform"}`; `model` adds `param`.
-`inspect(kind="reference", query="monte carlo")` returns the full field tables.
+`inspect(queries=[{"kind": "reference", "query": "monte carlo"}])` returns the full field tables.
 These coefficients are your own assumptions; for a PDK's own statistical
 models, see guide section 'sky130'.
 
@@ -152,7 +152,7 @@ applies to the model card's `VTO`/`KP`:
  "rules": [{"rule": "mismatch", "prefix": "M", "AVT": 2.24e-2, "AK": 0.01}]}
 ```
 
-- `prefix` matches leading characters, so `"M1"` also matches M10 and M11. To
+- `prefix` matches the leading characters of each instance name, so `"M1"` also matches M10 and M11. To
   select exact devices, use one rule per device with `instance`, such as
   `instance: ["XA", "M1"]`; a wrapper path selects all its descendant MOS
   devices. `instance` and `prefix` are mutually exclusive.
@@ -166,7 +166,7 @@ applies to the model card's `VTO`/`KP`:
   BSIM3 or BSIM4 model. LTspice takes neither `mulu0` nor `delvto` on BSIM3, so
   there the device gets its own copy of its model card with `vth_param` and
   `k_param` changed, which needs a model with one definition (not binned).
-  List the physical MOS instances with `inspect(kind="hierarchy")` (guide
+  List the physical MOS instances with `inspect(queries=[{"kind": "hierarchy", "path": ..., "simulator": ...}])` (guide
   section 'hierarchy'). Sampling uses each device's final W/L, after any
   `assign` variation has set it.
 - On QSPICE and Xyce a rule whose `prefix` names an `X` instance, an
@@ -193,9 +193,9 @@ When you choose the offsets yourself (worst-case corners, a measured die), use
 multi-FET body needs the qualified form `X1.M0:delvto`. These targets work
 only in `assign`. In `random` rules, mismatch uses the Pelgrom rule above.
 
-On LTspice, `X1:delvto` runs only on a level 54 (BSIM4) model, where LTspice
-is recorded to take it. LTspice stops on `delvto` on BSIM3 and on `mulu0` on
-BSIM3 and BSIM4, so those are refused with
+On LTspice, `X1:delvto` runs only on a level 54 (BSIM4) model, where both
+builds are recorded to take it. LTspice 26 stops on `delvto` on BSIM3 and on
+`mulu0` on BSIM3 and BSIM4, and XVII ignores them, so those are refused with
 `instance_parameter_not_taken`; on any other level whether LTspice applies
 them is not recorded, and they are refused with
 `instance_parameter_unestablished`. A `mismatch` rule with an `instance` list

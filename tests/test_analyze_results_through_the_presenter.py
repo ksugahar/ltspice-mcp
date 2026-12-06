@@ -1,12 +1,12 @@
 """``analyze_results`` replies go through the presenter.
 
-Design principle "A short reply, the data behind an id" (``docs/DESIGN.md``):
+Design principle "Jobs and results are stored on disk and requests are repeatable" (``docs/DESIGN.md``):
 one call evaluates every recipe it is asked for, and the answer is sent whole
 when it fits its target; a longer one is stored whole and its lists cut, each
 cut named in ``cut`` with the cursor that reads the rest from the stored
 answer. A page evaluates nothing, so it is never refused or emptied because a
 source moved: it carries the snapshot of the sources its answer was computed
-from. "A check says what it did not look at": a row left out that carries a
+from. "Every check reports what's not covered": a row left out that carries a
 fact is named, with a cursor that starts at it.
 """
 
@@ -20,7 +20,6 @@ from typing import Any
 import jsonschema
 import pytest
 
-from ltspice_mcp.lib import parser_service
 from ltspice_mcp.lib.presenter import resolve_pointer
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools import analyze as analyze_mod
@@ -49,6 +48,9 @@ _SWEEP_LOGS = [FIXTURES_DIR / f"ltspice_sweep_meas_run{index}.log" for index in 
 _SWEEP_DECK = (
     ".tran 1m\n.meas tran vfinal FIND V(out) AT=0.9m\n.meas tran tcross WHEN V(out)=0.5\n.end\n"
 )
+#: LTspice XVII's log of the sweep's FIND with V(out) missing from .save,
+#: which it reports as FAIL'ed.
+_FAILED_VFINAL = recorded_ltspice.recorded("ltspice17", "deck/save_omits_meas.log")
 
 
 async def _analyze(state: SessionState, request: dict[str, Any]) -> dict[str, Any]:
@@ -73,24 +75,13 @@ def _request(job_id: str, **include: Any) -> dict[str, Any]:
     }
 
 
-def _failed_vfinal_log_text() -> str:
-    """A sweep run's log whose vfinal LTspice printed FAIL'ed, as LTspice 26
-    prints a measurement that failed whole (``log/meas_failed``), and whose
-    tcross it never printed."""
-    text = _SWEEP_LOGS[2].read_text(encoding="utf-8")
-    head, _measured = text.split("\nvfinal:", 1)
-    return f'{head}\nMeasurement "vfinal" FAIL\'ed\n'
-
-
 def _meas_job(state: SessionState, count: int, failed_at: int) -> str:
     """A finished sweep of ``count`` cases; the one at ``failed_at`` FAIL'ed vfinal."""
     job = make_experiment_job(state, job_id="exp_meas_many", count=count)
     for index, case in enumerate(job.cases):
         assert case.log_file is not None
-        if index == failed_at:
-            case.log_file.write_text(_failed_vfinal_log_text(), encoding="utf-8")
-        else:
-            shutil.copy(_SWEEP_LOGS[index % len(_SWEEP_LOGS)], case.log_file)
+        log = _FAILED_VFINAL if index == failed_at else _SWEEP_LOGS[index % len(_SWEEP_LOGS)]
+        shutil.copy(log, case.log_file)
     job.sources[0].path.write_text(_SWEEP_DECK, encoding="utf-8")
     return job.job_id
 
@@ -304,35 +295,6 @@ async def test_a_row_left_out_with_a_failed_measurement_is_named_with_a_cursor_a
 
 
 @pytest.mark.asyncio
-async def test_a_job_case_with_no_raw_starts_no_parser(
-    state_no_sim: SessionState, monkeypatch: pytest.MonkeyPatch
-):
-    """A failed parser call ends the kept process, so a sweep whose cases kept
-    no raw started one a case and ran past its analysis budget on Windows."""
-    asked: list[str] = []
-    call = parser_service.run_parser_sync
-
-    def counted(request, **kwargs):
-        asked.append(request["op"])
-        return call(request, **kwargs)
-
-    monkeypatch.setattr(parser_service, "run_parser_sync", counted)
-    job_id = _meas_job(state_no_sim, 3, failed_at=1)
-    data = await _analyze(
-        state_no_sim,
-        {
-            "sources": [{"job_id": job_id, "label": "sweep"}],
-            "recipes": [
-                {"key": "m", "metric": "measurements"},
-                {"key": "s", "metric": "signal_stats", "signal": "V(out)"},
-            ],
-        },
-    )
-    assert "load_logs" in asked and "load_raw" not in asked
-    assert "Requested RAW file is unavailable" in str(data["failures"])
-
-
-@pytest.mark.asyncio
 async def test_a_reply_under_a_budget_keeps_the_outliers_asked_for(
     state_no_sim: SessionState, work_dir: Path
 ):
@@ -354,7 +316,7 @@ async def test_a_reply_under_a_budget_keeps_the_outliers_asked_for(
 
 @pytest.mark.asyncio
 async def test_a_summarys_default_row_keeps_the_measurements_its_log_printed_failed(
-    state_no_sim: SessionState, work_dir: Path
+    unpaired_state_no_sim: SessionState, work_dir: Path
 ):
     """A field of a row's value that states a fact survives the lean row."""
     raw = stage_recorded_fixture(work_dir, "ltspice_tran_rc")
@@ -365,13 +327,13 @@ async def test_a_summarys_default_row_keeps_the_measurements_its_log_printed_fai
         "sources": [{"path": str(raw), "label": "dut"}],
         "recipes": [{"key": "s", "metric": "summary"}],
     }
-    (whole,) = (await _analyze(state_no_sim, {**request, "include": {"fields": ["value"]}}))[
+    (whole,) = (await _analyze(unpaired_state_no_sim, {**request, "include": {"fields": ["value"]}}))[
         "results"
     ]["s"]["values"]
     assert whole["value"]["failed_measurements"] == ["never", "depends"]
     # The default row and a projection that names another field keep it.
     for include in ({}, {"fields": ["value.sim_type"]}):
-        (row,) = (await _analyze(state_no_sim, {**request, "include": include}))["results"]["s"][
+        (row,) = (await _analyze(unpaired_state_no_sim, {**request, "include": include}))["results"]["s"][
             "values"
         ]
         assert row["value"].get("failed_measurements") == ["never", "depends"], include
@@ -475,8 +437,8 @@ def test_rows_not_shown_holds_its_bound_and_gives_a_kind_every_row_carries_by_it
     value = {
         "diagnostics": diagnostics,
         "diagnostics_coverage": "log_unread",
-        **{key: ["m"] for key in ("failed_measurements", "not_finite")},
-        **{key: {"m": "x"} for key in ("unreadable", "answer_unknown")},
+        "failed_measurements": ["m"],
+        **{key: {"m": "x"} for key in ("unreadable", "answer_unknown", "not_established")},
         "printed_once": {"m": {}},
     }
     rows = [

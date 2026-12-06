@@ -100,7 +100,7 @@ def imaginary_not_data(imaginary: ArrayLike) -> bool:
     Hz, whose first point has a real part of 0. The bits are those of a heap
     address (``0x0000_55xx_xxxx_x104``), read as a double; an address of a
     64-bit process is below 2**52, so it always reads as a subnormal. Every
-    recorded LTspice 26 AC and FRA axis holds an imaginary part of
+    recorded LTspice 26 and XVII AC and FRA axis holds an imaginary part of
     exactly 0 (``tests/test_ngspice_ac_axis.py``). Setting a subnormal aside
     moves a coordinate by less than 2.3e-308, so no reply shows a different
     number. A normal, infinite or NaN imaginary part can be a coordinate,
@@ -180,7 +180,7 @@ STEPPED_OP = SteppedKind(
     frozenset({"op"}),
     "point_a_step",
     None,
-    ("raw/step_op", "raw/step_temp_op"),
+    ("raw/step_op", "raw/step_temp_op", "ltspice17:raw/step_tran_op_raw.op"),
 )
 #: A stepped .tf.
 STEPPED_TF = SteppedKind("stepped_tf", frozenset({"tf"}), "point_a_step", None, ("raw/tf_step",))

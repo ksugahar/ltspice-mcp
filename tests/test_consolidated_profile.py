@@ -36,7 +36,6 @@ ANNOTATIONS_TABLE: dict[str, tuple[bool, bool, bool, bool]] = {
     "plot_waveform": (False, False, False, True),
     # Runs whatever the snippet does, in a process of its own; a retry would
     # run it again.
-    "knowhow": (False, False, False, False),
     "run_code": (False, True, False, True),
 }
 

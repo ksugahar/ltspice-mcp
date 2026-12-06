@@ -793,7 +793,7 @@ class TestScopedKill:
         class FakeLaunchedLTspice:
             # A launcher script whose running simulator goes by another name.
             spice_exe: ClassVar[list[str]] = ["C:/Tools/run-ltspice.cmd"]
-            process_name = "LTspice.exe"
+            process_name = "XVIIx64.exe"
 
         class Bare:
             pass
@@ -801,6 +801,6 @@ class TestScopedKill:
         assert simulator_executable_names(FakeLTspice) == frozenset({"ltspice.exe"})
         assert simulator_executable_names(FakeWineLTspice) == frozenset({"wine", "ltspice.exe"})
         assert simulator_executable_names(FakeLaunchedLTspice) == frozenset(
-            {"run-ltspice.cmd", "ltspice.exe"}
+            {"run-ltspice.cmd", "xviix64.exe"}
         )
         assert simulator_executable_names(Bare) == frozenset()

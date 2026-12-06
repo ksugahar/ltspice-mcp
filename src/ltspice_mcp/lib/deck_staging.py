@@ -13,10 +13,8 @@ from typing import Any
 from ltspice_mcp.errors import PathSecurityError
 from ltspice_mcp.lib import atomic_write_bytes, wsl
 from ltspice_mcp.lib.encoding import (
-    ENCRYPTED_TEXT,
-    decode_spice_bytes_with_encoding,
+    decode_circuit_bytes,
     encode_spice_text,
-    is_encrypted_library,
     rewrite_codec,
 )
 from ltspice_mcp.lib.experiment_types import ManifestEntry
@@ -35,10 +33,13 @@ from ltspice_mcp.lib.spice_lex import (
     unreadable_cards,
 )
 from ltspice_mcp.lib.spice_lex_ops import (
+    MICRO_SIGN_READERS,
+    ValueSuffixSite,
     fold_micro_suffix_cards,
 )
 from ltspice_mcp.lib.spice_lex_views import WAVEFILE
 from ltspice_mcp.lib.stored_values import (
+    CP1252_BUILD,
     SHEET_UNREAD,
     OtherReading,
     SessionBuilds,
@@ -148,6 +149,32 @@ class IncludeReference:
     first_word: str | None = None
 
 
+def _micro_fold_observation(
+    path: Path, folded: Sequence[ValueSuffixSite], reader: str
+) -> dict[str, Any]:
+    """The fact that a staged copy spells a source's micro-sign suffixes ``u``.
+
+    Reported only for a simulator that decodes decks as cp1252 (``reader``),
+    the one reader for which the staged copy and its source mean different
+    things.
+    """
+    return {
+        "code": "micro_sign_folded",
+        "kind": "provenance",
+        "detail": (
+            f"The staged copy of {path.name} spells {len(folded)} micro-sign "
+            f"suffix(es) as 'u'. {MICRO_SIGN_READERS} This job's simulator decodes "
+            "decks as cp1252, so there the source and its staged copy can differ."
+        ),
+        "evidence": {
+            "file": str(path),
+            "tokens": [site.token for site in folded],
+            "lines": [site.line for site in folded],
+            "reader": reader,
+        },
+    }
+
+
 def _read_otherwise_observations(
     readings: Sequence[OtherReading], builds: SessionBuilds | None
 ) -> list[dict[str, Any]]:
@@ -235,6 +262,7 @@ def stage_deck(
     windows_paths: bool = False,
     simulator_roots: Sequence[Path] = (),
     compact_digests: Collection[str] = (),
+    cp1252_reader: str | None = None,
     stated_builds: SessionBuilds | None = None,
 ) -> StagedDeck:
     """Copy a primary deck, its include/lib closure and the data files it
@@ -295,7 +323,12 @@ def stage_deck(
 
     Every staged copy spells a micro-sign scale suffix ``u``, and a copy that
     had to be rewritten is written in its source's encoding, so the characters
-    it did not rewrite keep their bytes. ``stated_builds`` are the LTspice
+    it did not rewrite keep their bytes. ``cp1252_reader`` names the target
+    simulator when it decodes decks as cp1252 (``services.cp1252_ltspice``):
+    only then, and only for a file whose signs that build reads otherwise
+    (``stored_values``: UTF-8, not cp1252 or UTF-16), does the fold change what
+    a value means to the simulator, and only then is it reported, as a
+    ``micro_sign_folded`` observation. ``stated_builds`` are the LTspice
     builds the session runs (``services.session_ltspice_builds``): a value of
     a source that one of them reads as another number is reported as a
     ``value_read_otherwise`` observation.
@@ -310,8 +343,7 @@ def stage_deck(
     stands_at = authored.parent / source.name if exported else source
     confined = allowed_roots is not None
     allowed = _resolved_roots(allowed_roots) if confined else [stands_at.parent]
-    shipped = _resolved_roots(simulator_roots)
-    roots = allowed + shipped
+    roots = allowed + _resolved_roots(simulator_roots)
     # Authored files are checked against ``allowed`` alone — a prefix of
     # ``roots``, so the index means the same thing in both — which is what
     # keeps the simulator's library a place references may POINT, never a
@@ -350,8 +382,6 @@ def stage_deck(
     stated: list[OtherReading] = []
     # The data files read in place, each reported once.
     live_data: set[Path] = set()
-    # The data references rewritten to an absolute path, for the LTspice note.
-    absolute_data: list[str] = []
 
     primary_destination = _destination_for(stands_at, staging_root, roots, root_index)
 
@@ -409,10 +439,9 @@ def stage_deck(
             return destination
         processing.add(resolved)
         try:
-            text, encoding = decode_spice_bytes_with_encoding(data)
-            if depth > 0 and is_encrypted_library(text):
-                # Nothing in it is a card; it is copied as it is.
-                text = ENCRYPTED_TEXT
+            text, encoding = decode_circuit_bytes(
+                data, "deck" if depth == 0 else "include", resolved
+            )
             # The deck's references and values are the cards LTspice reads: an
             # include named in its title or after its .END is not staged, and
             # those cards are copied as they are.
@@ -432,8 +461,6 @@ def stage_deck(
             ):
                 target = resolve_reference(anchor.parent, reference.raw_path)
                 target_resolved = resolve_existing(target)
-                if target_resolved is None and dialect == "ltspice":
-                    target_resolved = _shipped_library(reference.raw_path, shipped)
                 target_root = None
                 if target_resolved is not None:
                     target_root = _containing_root(target_resolved, roots)
@@ -573,7 +600,8 @@ def stage_deck(
             destination.parent.mkdir(parents=True, exist_ok=True)
             # Every staged SPICE file is a simulator input. A micro-sign suffix
             # is spelled 'u', which every simulator in every encoding reads as
-            # micro.
+            # micro: a UTF-8 µ reaches LTspice XVII as the two cp1252
+            # characters 'Âµ' and silently loses its scale.
             # Read before the fold, which spells the signs the readings name.
             # A sheet's export is the server's file, not one the caller stored:
             # how a build reads its bytes says nothing of how it reads the sheet.
@@ -588,8 +616,15 @@ def stage_deck(
                     stated.extend(of_sheet)
             else:
                 stated.extend(readings)
-            if fold_micro_suffix_cards(parsed.read):
+            folded = fold_micro_suffix_cards(parsed.read)
+            if folded:
                 changed = True
+                # The fold changes what a value means only where the cp1252
+                # reader reads the file's sign otherwise (stored_values).
+                if cp1252_reader is not None and any(
+                    reading.build == CP1252_BUILD for reading in readings
+                ):
+                    observations.append(_micro_fold_observation(resolved, folded, cp1252_reader))
             codec = rewrite_codec(encoding)
             staged_text = emit(parsed.cards) if changed else text
             staged_bytes = encode_spice_text(staged_text, codec) if changed else data
@@ -610,10 +645,11 @@ def stage_deck(
         if not absolute and not relative_data_path_established(dialect, in_deck=depth == 0):
             raise DeckStagingError(
                 "data_file_unestablished",
-                f"Cannot stage {where}: which folder LTspice reads a relative data "
-                "path on a card in an included file from is not recorded (on a card "
-                "in the deck it is the deck's folder). Name the file by an absolute "
-                "path, or move the card into the deck.",
+                f"Cannot stage {where}: LTspice builds read a relative data path on "
+                "a card in an included file from different folders (LTspice 26 from "
+                "the included file's folder, LTspice XVII from the deck's folder; on "
+                "a card in the deck both read the deck's folder). Name the file by an "
+                "absolute path, or move the card into the deck.",
                 reference=data.raw_path,
             )
         target = resolve_reference(stands_at.parent, data.raw_path)
@@ -677,10 +713,7 @@ def stage_deck(
         copied = snapshot_file(
             located, _destination_for(located, staging_root, roots, root), depth + 1, walk=False
         )
-        rendered = _render_absolute(copied)
-        if rendered not in absolute_data:
-            absolute_data.append(rendered)
-        return _render_data_path(rendered, data.quoted)
+        return _render_data_path(_render_absolute(copied), data.quoted)
 
     def _snapshot_origin(resolved: Path) -> str:
         """Snapshot the file the primary deck was generated from; return its digest.
@@ -716,22 +749,6 @@ def stage_deck(
         entry.sha256 for entry in manifest if entry.path == source and entry.section is None
     )
     origin_sha = _snapshot_origin(authored)
-    if absolute_data and dialect == "ltspice":
-        observations.append(
-            {
-                "code": "data_path_unrecorded",
-                "kind": "provenance",
-                "detail": (
-                    "The staged deck names the staged copy of each data file it reads "
-                    "by an absolute path, in quotes when it holds a space. That LTspice "
-                    "reads an absolute wavefile= or PWL file= path, and a quoted one, "
-                    "is not recorded (data-file-absolute-path in the LTspice "
-                    "recordings, pending): if a case reports the file missing, this is "
-                    "why."
-                ),
-                "evidence": {"paths": absolute_data},
-            }
-        )
     return StagedDeck(
         source_path=source,
         staged_deck=staged_primary,
@@ -1139,15 +1156,17 @@ def _value_reference(
 
 
 def relative_data_path_established(dialect: str | None, *, in_deck: bool) -> bool:
-    """Whether it is established which folder the simulator of ``dialect``
-    reads a relative data path from: for both simulators here, when
-    established, it is the deck's folder.
+    """Whether every build of the simulator of ``dialect`` reads a relative
+    data path from one folder, the deck's, so staging can copy the file from
+    there.
 
     LTspice reads a relative path on a card in the deck from the deck's
     folder, never from the folder it was started in (the
     ``data-file-relative-path`` recordings, both builds). For a card in an
-    included file no recording shows which folder it is read from
-    (``data-file-relative-path-in-include``, pending). ngspice-42 reads it
+    included file the builds differ (``data-file-relative-path-in-include``):
+    LTspice 26 reads it from the included file's folder, LTspice XVII from
+    the deck's folder, and staging does not know which build runs the deck,
+    so no folder is established. ngspice-42 reads it
     from the deck's folder for a card in the deck and in an included file
     alike, and only then from the folder it was started in, which the server
     does not choose for a run (``tests/test_staged_data_files.py``).
@@ -1307,9 +1326,12 @@ def library_read(
 
     - LTspice reads the rest of the line as one path
       (``scan_include_references``) and a file by that name whole. No such
-      file brings in nothing. What LTspice makes of a file that declares
-      sections, named by a ``.lib`` with no section, is not recorded: it is
-      read whole, as before (to record: ``lib-whole-sectioned`` in ``inputs/cases.toml``).
+      file brings in nothing, and neither does a ``.lib`` of a file that
+      declares sections: LTspice 26 and XVII read the file's own ``.lib tt``
+      as a library file ``tt`` that does not exist and run nothing
+      (``lib-whole-sectioned`` in ``inputs/cases.toml``). What an
+      ``.include`` of such a file brings in is not recorded: it is read
+      whole, as before.
     - ngspice, measured on ngspice-42 and, where it differs, ngspice-45
       (``tests/test_library_card_read.py``):
       with a section named, only that section's cards, not the cards outside
@@ -1337,6 +1359,18 @@ def library_read(
     if reader.family != "ngspice":
         if sections is None:
             return missing
+        if reader.family == "ltspice" and reference.head == ".lib":
+            named = sorted({owner for owner in sections if owner is not None}, key=str.casefold)
+            if named:
+                return LibraryRead(
+                    unread=(
+                        f"LTspice has no library sections: it reads {reference.raw_path} "
+                        f"whole, and the file's own section line (.lib {named[0]}) as a "
+                        f"library file {named[0]!r} that does not exist, so it runs nothing. "
+                        "Include a file that holds only the section's cards"
+                    ),
+                    rule_id="lib-section-ltspice",
+                )
         if reference.head != ".lib" or reader.family == "ltspice":
             return WHOLE_FILE
         return LibraryRead(selected=reference.section) if reference.section else WHOLE_FILE
@@ -1538,23 +1572,6 @@ def resolve_reference(parent: Path, raw_path: str) -> Path:
             return Path("/") / Path(*windows.parts)
     normalized = _portable_relative(raw_path)
     return normalized if normalized.is_absolute() else parent / normalized
-
-
-def _shipped_library(raw_path: str, roots: Sequence[Path]) -> Path | None:
-    """The file of LTspice's own library a bare file name finds, if any.
-
-    Measured on LTspice 26.1.1: a name with no folder that is not beside the
-    deck is read from ``lib/sub`` or ``lib/cmp`` (``.lib LTC.lib``,
-    ``.include standard.bjt``); a name with a folder (``sub/LTC.lib``) is not.
-    """
-    if not raw_path or raw_path != PureWindowsPath(raw_path).name:
-        return None
-    for root in roots:
-        for folder in ("sub", "cmp"):
-            found = resolve_existing(root / folder / raw_path)
-            if found is not None and found.is_file() and found.is_relative_to(root):
-                return found
-    return None
 
 
 def resolve_existing(path: Path) -> Path | None:

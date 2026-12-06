@@ -54,7 +54,7 @@ from ltspice_mcp.lib import (
     result_store,
     services,
 )
-from ltspice_mcp.lib.continuation import Unfilled, call_to_continue
+from ltspice_mcp.lib.continuation import Unfilled, call_to_continue, inspect_call
 from ltspice_mcp.lib.decoded_log import DecodedLog
 from ltspice_mcp.lib.decoded_raw import DecodedRaw, PlotDescriptor
 from ltspice_mcp.lib.format import cap_note, format_spice_value, held_to_cap, unique_name
@@ -72,12 +72,14 @@ from ltspice_mcp.lib.presenter import (
     Answer,
     ListCut,
     Series,
+    SourceStamp,
     StoredAnswer,
     cuttable_lists,
     join_pointer,
     not_sent,
     resolve_pointer,
     split_pointer,
+    stamp_sources,
     stored_cursor,
 )
 from ltspice_mcp.lib.projection import (
@@ -86,6 +88,7 @@ from ltspice_mcp.lib.projection import (
     project_row,
     resolve_field_paths,
 )
+from ltspice_mcp.lib.raw_header import RawPlotHeader
 from ltspice_mcp.lib.raw_parser import (
     get_step_count,
     may_hold_compressed_transient,
@@ -111,9 +114,11 @@ from ltspice_mcp.lib.response_budget import estimate_tokens
 from ltspice_mcp.lib.result_kinds import AC_SHAPED
 from ltspice_mcp.lib.result_observations import (
     coarse_waveform_observation,
+    compressed_xvii_observation,
     deck_observation_inputs,
+    eight_bit_names_observation,
+    log_pairing_observation,
     measurements_failed_in_every_run,
-    one_note_per_cause,
 )
 from ltspice_mcp.lib.signal_analysis import downsample_minmax_traces
 from ltspice_mcp.lib.simulator_build import Producer
@@ -124,10 +129,13 @@ from ltspice_mcp.tools._base import (
     DIAGNOSTICS_COVERAGE_SCHEMA,
     HINT_SCHEMA,
     MEASUREMENT_STATS_SCHEMA,
+    NOT_ESTABLISHED_SCHEMA,
     PAGE_OF_SCHEMA,
     PRINTED_ONCE_SCHEMA,
     ROWS_WITHOUT_TARGET,
     RUN_DIAGNOSTICS_SCHEMA,
+    SOURCE_CHANGED_SCHEMA,
+    SOURCE_NOT_CHECKED_SCHEMA,
     STORED_ANSWER_SCHEMA,
     UNREADABLE_SCHEMA,
     CaseSelection,
@@ -139,16 +147,18 @@ from ltspice_mcp.tools._base import (
     ToolInput,
     check_runs,
     format_response,
-    open_stored_page,
     outcome_of,
+    page_answer,
     page_schema,
+    present_pages,
     presented,
+    read_page,
     recovery_hint,
+    register_page_reader,
     registry,
     resolve_response_budget,
     sanitize_payload,
     say_over_target,
-    stored_page,
 )
 from ltspice_mcp.tools.reference_index import validation_error_detail
 
@@ -826,11 +836,10 @@ def _pick(source: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
 
 #: The fields of a row's value that state a fact a row left out is named by
 #: (``rows_not_shown``): why a step has no number, read from the one list of
-#: those reasons (``log_types.NO_NUMBER_REASONS``), and this tool's own kinds,
-#: a value that is not a finite number and one printed once for several steps.
+#: those reasons (``log_types.NO_NUMBER_REASONS``), and this tool's own kind,
+#: a value printed once for several steps.
 _ROW_FACT_KINDS: tuple[str, ...] = (
     *(reason.field for reason in NO_NUMBER_REASONS),
-    "not_finite",
     "printed_once",
 )
 
@@ -956,6 +965,7 @@ def _serialize_run(run: _ResolvedRun) -> dict[str, Any]:
         "trusted_job_artifact": run.source.trusted_job_artifact,
         "job_id": run.job_id,
         "producer": asdict(run.source.producer) if run.source.producer is not None else None,
+        "device_table_withheld": run.source.device_table_withheld,
     }
 
 
@@ -989,6 +999,7 @@ def _deserialize_runs(item: result_store.ResultSet, state: SessionState) -> list
                     identity=dict(data.get("identity") or {}),
                     trusted_job_artifact=bool(data.get("trusted_job_artifact")),
                     producer=_stored_producer(data.get("producer")),
+                    device_table_withheld=data.get("device_table_withheld"),
                 ),
                 job_id=data.get("job_id"),
             )
@@ -1020,6 +1031,21 @@ def _unresolved_source(
     return row
 
 
+def _resolve_imported(
+    source: AnalyzeSourceInput, state: SessionState
+) -> services.AnalysisSource:
+    """The files a ``path`` source names and is read with: the one
+    resolution that both the evaluation reads and the answer's pages stamp."""
+    assert source.path is not None
+    return services.resolve_analysis_source(
+        state,
+        raw_file=None if source.is_log else source.path,
+        log_file=source.path if source.is_log else None,
+        plot_index=source.plot_index or 0,
+        dialect=source.dialect,
+    )
+
+
 async def _resolve_sources(
     inputs: list[AnalyzeSourceInput], state: SessionState, *, summary_only: bool = False
 ) -> tuple[list[_ResolvedRun], list[dict[str, Any]], dict[str, str | None], list[Observation]]:
@@ -1044,14 +1070,7 @@ async def _resolve_sources(
             if 0 not in requested_indices:
                 continue
             try:
-                resolved = await asyncio.to_thread(
-                    services.resolve_analysis_source,
-                    state,
-                    raw_file=None if source_input.is_log else imported_path,
-                    log_file=imported_path if source_input.is_log else None,
-                    plot_index=source_input.plot_index or 0,
-                    dialect=source_input.dialect,
-                )
+                resolved = await asyncio.to_thread(_resolve_imported, source_input, state)
             except (LTSpiceMCPError, OSError) as exc:
                 missing.append(_unresolved_source(source_input.label, 0, exc, state))
                 continue
@@ -1179,7 +1198,11 @@ async def _capture_ltspice_raws(
 ) -> None:
     """Read the raw of each run that may be LTspice's compressed transient,
     for a recipe that reads only the log, so the reply can say the run was
-    left coarse. Read before the log is, the capture serves both. A raw whose header says it is no compressed
+    left coarse. LTspice XVII computes its own .meas results from points its
+    compressed raw does not hold (``raw/compress_1mv``: within 0.25% of the
+    uncompressed run's, where values read from the stored points were up to
+    1.15% off), and the observation says so by build. Read before the log
+    is, the capture serves both. A raw whose header says it is no compressed
     transient is not read, and one that is absent or cannot be read is not
     this recipe's failure."""
     for run in runs:
@@ -1197,28 +1220,47 @@ async def _may_be_coarse(source: services.AnalysisSource) -> bool:
     return source.plot_index != 0 or await asyncio.to_thread(may_hold_compressed_transient, raw)
 
 
-def _coarse_waveform_observations(
+def _raw_observations(
     runs: list[_ResolvedRun],
     captures: Mapping[_CaptureKey, ParsedArtifacts],
+    *,
+    samples: bool = True,
 ) -> list[Observation]:
-    """The transient runs a unit read that waveform compression left coarse.
+    """The transient runs a unit read that waveform compression left coarse,
+    the LTspice XVII ones it saved compressed that are not coarse
+    (``services.compression_drops_points``), and the runs whose names were
+    read as 8-bit text (``eight_bit_names_observation``).
 
-    Every value read from such a run is interpolated across its gaps; the
-    evidence is the first such run's.
+    Every value read from a coarse run is interpolated across its gaps. Only a
+    run whose samples were read has them to look at; the evidence is the first
+    such run's. A unit that read only the log (the measurements recipe) took
+    no samples, so it is told only of a coarse run.
     """
     coarse: list[tuple[str, dict[str, float]]] = []
+    dropped: list[str] = []
+    eight_bit: list[tuple[str, RawPlotHeader]] = []
+    observations = []
     for run in runs:
         artifacts = captures.get(_capture_key(run.source))
         if artifacts is None or artifacts.raw is None:
             continue
         with contextlib.suppress(ResultError):
             raw = services.select_raw(artifacts, run.source.plot_index)
+            eight_bit.append((run.label, raw.header))
             if (found := services.coarse_waveform(run.source, raw)) is not None:
                 coarse.append((run.label, found))
-    observations = []
+            elif samples and services.compression_drops_points(run.source, raw):
+                dropped.append(run.label)
+    names = eight_bit_names_observation(eight_bit, run_cap=_SOLVE_FAILURE_RUN_CAP)
+    if names is not None:
+        observations.append(Observation.of(names))
     if coarse:
         observations.append(
             Observation.of(coarse_waveform_observation(coarse, run_cap=_SOLVE_FAILURE_RUN_CAP))
+        )
+    if dropped:
+        observations.append(
+            Observation.of(compressed_xvii_observation(dropped, run_cap=_SOLVE_FAILURE_RUN_CAP))
         )
     return observations
 
@@ -1286,14 +1328,11 @@ def _relay_solve_failures(
             if logs is None:
                 unread.append(run.label)
                 continue
-            section = logs.section("diagnostics")
-            if section["status"] == "error":
-                raise ResultError(section["error"]["message"])
-            diagnostics = section["value"]
+            lines = _solve_failures_to_relay(logs)
         except ResultError:
             unread.append(run.label)
             continue
-        for line in services.solve_failure_lines(diagnostics):
+        for line in lines:
             grouped.setdefault(diagnostic_collapse_key(line), (line, []))[1].append(run.label)
 
     relayed: list[Observation] = [
@@ -1441,6 +1480,17 @@ async def _create_result_set(args: AnalyzeResultsInput, state: SessionState, dea
             manifest = _manifest_for(run, artifacts)
             manifests.append(manifest)
             captured_logs[run.manifest_id] = artifacts.logs
+            # A log of another run is said here; a pairing not checked is said
+            # by what takes something from the log: a relayed solve failure
+            # here, a recipe's rows in ``_evaluate_unit``.
+            paired = log_pairing_observation(
+                artifacts.logs.pairing,
+                run.source.log,
+                reads_log=_relays_solve_failures(artifacts.logs),
+                trusted=run.source.trusted_job_artifact,
+            )
+            if paired is not None and Observation.of(paired) not in observations:
+                observations.append(Observation.of(paired))
             runs[index] = replace(
                 run,
                 source=replace(
@@ -1486,7 +1536,7 @@ async def _create_result_set(args: AnalyzeResultsInput, state: SessionState, dea
         "request_hash": _request_digest(args),
         "resolved_runs": [_serialize_run(run) for run in runs],
         "missing": missing,
-        "observations": one_note_per_cause(observation.wire() for observation in observations),
+        "observations": [observation.wire() for observation in observations],
     }
     if loop.time() >= initialization_deadline:
         raise AnalysisDeadlineExceeded(
@@ -1503,6 +1553,55 @@ async def _create_result_set(args: AnalyzeResultsInput, state: SessionState, dea
         source_jobs=source_jobs,
         ttl_hours=state.config.result_set_ttl_hours,
     )
+
+
+def _solve_failures_to_relay(logs: DecodedLog) -> list[str]:
+    """The solve-failure lines ``_relay_solve_failures`` relays from this log:
+    none from another run's log, which ``log_of_another_run`` names instead.
+    Raises ``ResultError`` when the log's diagnostics could not be read."""
+    if logs.pairing.status == "other_run":
+        return []
+    section = logs.section("diagnostics")
+    if section["status"] == "error":
+        raise ResultError(section["error"]["message"])
+    return services.solve_failure_lines(section["value"])
+
+
+def _relays_solve_failures(logs: DecodedLog) -> bool:
+    """Whether ``_relay_solve_failures`` relays a line of this log."""
+    try:
+        return bool(_solve_failures_to_relay(logs))
+    except ResultError:
+        return False
+
+
+async def _log_pairing_of_rows(
+    runs: list[_ResolvedRun],
+    records: list[Record],
+    captures: Mapping[_CaptureKey, ParsedArtifacts],
+    state: SessionState,
+) -> list[Observation]:
+    """Whether the log of each run a recipe gave rows for is that run's: a
+    row takes the run's log warnings, and its steps' values, from the log. A
+    run the recipe gave no row for says nothing of a log it did not use."""
+    with_rows = {record.manifest_id for record in records}
+    observations: list[Observation] = []
+    for run in runs:
+        if run.manifest_id not in with_rows:
+            continue
+        artifacts = captures.get(_capture_key(run.source))
+        if artifacts is not None:
+            logs = artifacts.logs
+        else:
+            try:
+                logs = await services.load_logs(run.source, state)
+            except (LTSpiceMCPError, OSError):
+                continue
+        for found in services.pairing_observations(run.source, logs, reads_log=True):
+            observation = Observation.of(found)
+            if observation not in observations:
+                observations.append(observation)
+    return observations
 
 
 async def _initial_capture(
@@ -1612,9 +1711,12 @@ class StepSelection(NamedTuple):
             "all_steps": self.all_steps,
         }
 
-    def plan(self, count: int, step_values: Sequence[Mapping[str, Any]]) -> StepPlan:
+    def plan(
+        self, count: int, step_values: Sequence[Mapping[str, Any]], *, unvalued: str | None = None
+    ) -> StepPlan:
         """The steps this choice reads of a run of ``count`` steps, each with
-        its stepped values: every step, the one ``step`` picks, or the first."""
+        its stepped values: every step, the one ``step`` picks, or the first.
+        ``unvalued`` is why the steps carry no values (``StepSelector.pick``)."""
         if self.all_steps:
             return [
                 (index, dict(step_values[index]) if index < len(step_values) else {})
@@ -1622,7 +1724,7 @@ class StepSelection(NamedTuple):
             ]
         if self.step is None:
             return [(0, dict(step_values[0]) if step_values else {})]
-        index = self.step.pick(step_values)
+        index = self.step.pick(step_values, unvalued=unvalued)
         return [(index, dict(step_values[index]))]
 
 
@@ -1634,6 +1736,8 @@ StepPlan = list[tuple[int, dict[str, Any]]]
 class _RawStepPlan:
     steps: StepPlan
     descriptor: PlotDescriptor
+    #: How many steps the results file holds.
+    count: int
 
 
 async def _step_plan(
@@ -1664,15 +1768,11 @@ async def _build_step_plan(
 ) -> _RawStepPlan:
     raw = await services.load_raw(source, state)
     step_values = [dict(step.parameters) for step in raw.descriptor.steps]
-    return _RawStepPlan(steps.plan(get_step_count(raw), step_values), raw.descriptor)
-
-
-def _first_step_only(count: int) -> str:
-    """What a request that chose no step is told about a run of several."""
-    return (
-        f"The run has {count} steps and this reads the first one only. "
-        "Give all_steps=true for a row per step, or step for another one, beside "
-        "'recipes' (in run_experiments: in its analyze block), not inside a recipe."
+    count = get_step_count(raw)
+    return _RawStepPlan(
+        steps.plan(count, step_values, unvalued=services.steps_unvalued(raw)),
+        raw.descriptor,
+        count,
     )
 
 
@@ -1767,7 +1867,7 @@ def _log_precision_observations(records: list[Record]) -> list[Observation]:
 #: ``coverage`` (a check that did not run, or a part not read) and a ``value``
 #: (a fact about the data the number was read from: constant over the window,
 #: not finite, corners merged at this sweep density).
-_LIFTED_KINDS = frozenset({"reconciliation", "coverage", "value"})
+_LIFTED_KINDS = frozenset({"reconciliation", "coverage", "value", "provenance"})
 
 #: The kinds that stay in the row's value, and why: what a reply leaves out
 #: with the value does not change what its numbers mean.
@@ -2247,8 +2347,9 @@ def _measurements_compact(value: dict[str, Any]) -> dict[str, Any]:
     ``failed_measurements`` (LTspice printed it failed), ``unreadable``
     (LTspice printed something other than a finite number, quoted: LTspice 26
     prints a stepped FRA's gain margin ``infdB``, recorded as
-    ``raw/fra_step``) and ``answer_unknown`` (which field holds the result is
-    not known). A stepped run's per-name spread is its answer, so it gets
+    ``raw/fra_step``), ``answer_unknown`` (which field holds the result is not
+    known) and ``not_established`` (the printed value is not established as
+    the result). A stepped run's per-name spread is its answer, so it gets
     none of this, and neither does an empty selection.
     """
     stats = value.get("stats")
@@ -2327,18 +2428,6 @@ def _whole(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
-def _leaves_and(*names: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """The scalar leaves with the blocks ``names``, for a metric whose answer is
-    in them. The value's other lists (warnings, observations) stay out: the
-    reply states them on the recipe's entry."""
-
-    def lean(value: dict[str, Any]) -> dict[str, Any]:
-        kept = {name: value[name] for name in names if name in value}
-        return {**_scalar_leaves(value), **kept}
-
-    return lean
-
-
 def _without_row_identity(value: dict[str, Any]) -> dict[str, Any]:
     """A waveform or plot value without the run identity it carries.
 
@@ -2359,19 +2448,12 @@ def _without_row_identity(value: dict[str, Any]) -> dict[str, Any]:
 # bookkeeping and drops every number: a bias-point read that answers "complete"
 # and carries nothing. Derived from _KEYED_EXTRACTORS rather than listed, so a
 # new keyed metric cannot be added without this rule following it. A
-# measurements value sheds the stats block its 'measured' map restates. A
-# resonance's answer is its list of peaks, and an ac_structure's its list of
-# corners; both lists are short, so the row carries them. A summary keeps its
-# axis range, its .four tables and its AC bandwidth, which are what it is read
-# for; its trace list, which can run to thousands of names, stays out.
+# measurements value sheds the stats block its 'measured' map restates.
 _LEAN_VALUES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "waveform": _without_row_identity,
     "plot": lambda value: _scalar_leaves(_without_row_identity(value)),
     **dict.fromkeys(_KEYED_EXTRACTORS, _whole),
     "measurements": _measurements_lean,
-    "resonance": _leaves_and("peaks"),
-    "ac_structure": _leaves_and("corners"),
-    "summary": _leaves_and("range", "fourier", "ac_bandwidth_metrics"),
 }
 
 
@@ -2735,14 +2817,6 @@ async def _evaluate_item(
                     records.append(_artifact_record(run, value))
                     pending.extend(artifacts)
                     continue
-                first_step_note = (
-                    None
-                    if steps.step is not None
-                    or steps.all_steps
-                    or isinstance(recipe, SummaryRecipe)
-                    or len(planned.descriptor.steps) < 2
-                    else _first_step_only(len(planned.descriptor.steps))
-                )
                 for step, step_values in step_plan:
                     if isinstance(recipe, WaveformRecipe):
                         value, artifacts = await _waveform(
@@ -2761,11 +2835,6 @@ async def _evaluate_item(
                             await _adapter_value(recipe, run.source, step, state),
                         )
                         artifacts = []
-                    if first_step_note is not None:
-                        value = {
-                            **value,
-                            "warnings": [*(value.get("warnings") or []), first_step_note],
-                        }
                     records.append(
                         Record(
                             manifest_id=run.manifest_id,
@@ -3057,9 +3126,10 @@ _ATTRIBUTED_VALUE_SCHEMA: dict[str, Any] = {
                 "printed beside a result that is its value}. A null in 'measured' is "
                 "named once by why: 'failed_measurements' (LTspice printed it failed), "
                 "'unreadable' {name: {line, reason, steps}} (it printed something "
-                "other than a finite number for the result, quoted in reason) or "
+                "other than a finite number for the result, quoted in reason), "
                 "'answer_unknown' {name: reason} (which field holds the result is not "
-                "known). 'printed_once' {name: "
+                "known) or 'not_established' {name: {steps, reason}} (what it printed "
+                "is not established as the result). 'printed_once' {name: "
                 "{step_count, step, reason}} names a value the log printed once for a "
                 "run of several steps (a stepped .op), with the step whose value it is "
                 "where that is established. Its 'stats' block is left off the default "
@@ -3109,6 +3179,15 @@ _ATTRIBUTED_VALUE_SCHEMA: dict[str, Any] = {
                         "The measurements whose 'measured' is null because which "
                         "field of what the log printed holds the result is not "
                         "known, with why."
+                    ),
+                },
+                "not_established": {
+                    "type": "object",
+                    "additionalProperties": NOT_ESTABLISHED_SCHEMA,
+                    "description": (
+                        "The measurements with a step whose printed value is not "
+                        "established as the result, such as a 0 LTspice XVII prints "
+                        "for a failed step: no number is given for those steps."
                     ),
                 },
                 # An inline waveform's samples: the axis and each signal's
@@ -3390,6 +3469,8 @@ OUTPUT_SCHEMA: dict[str, Any] = {
         "cut": CUT_SCHEMA,
         "stored_answer": STORED_ANSWER_SCHEMA,
         "page_of": PAGE_OF_SCHEMA,
+        "source_changed": SOURCE_CHANGED_SCHEMA,
+        "source_not_checked": SOURCE_NOT_CHECKED_SCHEMA,
         "cursor": {"type": ["string", "null"]},
         "next": {
             "type": ["object", "null"],
@@ -4211,11 +4292,19 @@ async def _evaluate_unit(
         captures,
     )
     failures.extend(item_failures)
+    observations.extend(await _log_pairing_of_rows(eligible_runs, records, captures, state))
     observations.extend(_absence_observations(recipe, key, records))
     observations.extend(_value_observations(key, records))
     observations.extend(_log_precision_observations(records))
     observations.extend(
-        await asyncio.to_thread(_coarse_waveform_observations, eligible_runs, captures)
+        await asyncio.to_thread(
+            functools.partial(
+                _raw_observations,
+                samples=not isinstance(recipe, MeasurementsRecipe),
+            ),
+            eligible_runs,
+            captures,
+        )
     )
     return WorkUnit(
         key=key,
@@ -4460,6 +4549,10 @@ async def evaluate_analysis(args: AnalyzeResultsInput, state: SessionState) -> A
     ]
     if not_rechecked:
         observations.append(_not_rechecked(runs, not_rechecked))
+    if steps.step is None and not steps.all_steps:
+        first_only = _first_step_read(runs, step_plans)
+        if first_only is not None:
+            observations.append(first_only)
     if postcheck:
         failed_ids = set(postcheck)
         await asyncio.to_thread(
@@ -4547,6 +4640,34 @@ def _not_rechecked(runs: Sequence[_ResolvedRun], manifest_ids: Sequence[str]) ->
             "rows are as read, not confirmed unchanged since. Ask again for those sources, "
             "or with a larger analysis_budget_s, to check them."
         ),
+    )
+
+
+def _first_step_read(
+    runs: Sequence[_ResolvedRun],
+    step_plans: Mapping[tuple[_CaptureKey, int], _RawStepPlan],
+) -> Observation | None:
+    """The observation that a call naming no step read only the first step
+    of each stepped results file, with how many steps each holds; ``None``
+    when no recipe read a file of more than one step. A row's
+    ``step_index`` says which step it is; only this says there are others."""
+    counts: dict[str, int] = {}
+    for run in runs:
+        plan = step_plans.get((_capture_key(run.source), run.source.plot_index))
+        if plan is not None and plan.count > 1:
+            counts.setdefault(run.label, plan.count)
+    if not counts:
+        return None
+    named = ", ".join(f"{label} {count}" for label, count in counts.items())
+    return Observation(
+        code="first_step_read",
+        kind="coverage",
+        detail=(
+            f"The request named no step, so each recipe that read a waveform read only "
+            f"step 0 of a stepped run (steps per source: {named}); measurements read "
+            "every step. Name one with step, or set all_steps, to read the others."
+        ),
+        evidence={"step_index": 0, "step_counts": counts},
     )
 
 
@@ -4701,18 +4822,28 @@ _GONE = "Send the request again without the cursor to evaluate it again."
 
 async def _read_on(args: AnalyzeResultsInput, state: SessionState) -> types.CallToolResult:
     """A page of a stored answer: the list a cursor names, from its entry on,
-    sliced from the stored answer. Nothing is evaluated and no source is
-    read, so a page is never refused or emptied because a source moved: it
-    carries the snapshot of the sources its answer was computed from."""
-    by_page = args.continuation is None
+    sliced from the stored answer. Nothing is evaluated, so a page is never
+    refused or emptied because a source moved: it carries the snapshot of the
+    sources its answer was computed from and says whether they changed since."""
     if args.continuation is not None:
         cursor = args.continuation.cursor
     else:
         assert args.include.per_run is not None and args.include.per_run.cursor is not None
         cursor = args.include.per_run.cursor
-    stored, pointer, offset = await open_stored_page(
-        cursor, tool=TOOL, schema=OUTPUT_SCHEMA, state=state, gone=_GONE
+    target = resolve_response_budget(args.budget, state).tokens
+    page = page_answer(await read_page(cursor, state, target=target), cursor, tool=TOOL)
+    assert page.page is not None
+    _refuse_another_request(args, page.page.stored)
+    return format_response(
+        await present_pages([page], target=target, over=say_over_target, series=SERIES)
     )
+
+
+def _refuse_another_request(args: AnalyzeResultsInput, stored: StoredAnswer) -> None:
+    """Refuse a cursor that reads the answer to another request than ``args``:
+    a ``continue`` call's ``result_set_id`` or the request it echoes, or the
+    whole request a ``per_run`` cursor is sent with, against the stored one."""
+    by_page = args.continuation is None
     if args.continuation is not None and (
         args.continuation.result_set_id != stored.answer.get("result_set_id")
     ):
@@ -4735,28 +4866,20 @@ async def _read_on(args: AnalyzeResultsInput, state: SessionState) -> types.Call
                 "included) differ from it. Send the request that gave the cursor, "
                 "or send this one without a cursor to evaluate it."
             )
-    target = resolve_response_budget(args.budget, state).tokens
-    # Read over the whole stored answer, off the loop.
-    (annotate, apart), caps = await asyncio.to_thread(
-        lambda: (
-            say_what_was_cut(stored.answer),
-            answer_caps(stored.answer, stored.snapshot, target=target),
-        )
-    )
-    reply = await stored_page(
-        stored,
-        pointer,
-        offset,
-        schema=OUTPUT_SCHEMA,
-        state=state,
-        annotate=annotate,
-        cap=caps.get(pointer),
-        target=target,
-        over=say_over_target,
-        apart=apart,
-        series=SERIES,
-    )
-    return format_response(reply)
+
+
+register_page_reader(
+    TOOL,
+    schema=OUTPUT_SCHEMA,
+    gone=_GONE,
+    again=lambda stored: (
+        "The request that gave this cursor, sent again without its cursor, gives the "
+        "current answer."
+    ),
+    # Read over the whole stored answer, off the loop (``read_page``).
+    annotate=lambda stored: say_what_was_cut(stored.answer),
+    caps=lambda stored, target: answer_caps(stored.answer, stored.snapshot, target=target),
+)
 
 
 #: The request fields a ``continue`` call may echo: the request that gave
@@ -4790,7 +4913,7 @@ _REQUEST_ECHO = frozenset({"sources", "recipes", "include", "group_by", "step", 
         "(propagation delay), periodic (duty cycle), transient_response (overshoot, settling, "
         "load step), time_steps (smallest time step, where), operating_point (bias point, gm/gds/vth), measurements "
         "(.meas), value (one trace at one axis point), summary, waveform "
-        "(samples, CSV), plot (chart). inspect(kind='reference', query=...) "
+        f"(samples, CSV), plot (chart). {inspect_call('reference', query=Unfilled('words'))} "
         "searches these by plain words and returns a recipe's fields. A signal is "
         "one trace or V(a,b), not an expression; other trace math is numpy "
         "(guide section 'signals')."
@@ -4811,6 +4934,9 @@ async def handle_analyze_results(
         args.include.per_run is not None and args.include.per_run.cursor is not None
     ):
         return await _read_on(args, state)
+    # Taken before the sources are read, so a change made while the answer is
+    # computed is seen by its pages.
+    stamps = await asyncio.to_thread(_source_stamps, args, state)
     evaluation = await evaluate_analysis(args, state)
     held = args.include.per_run.limit_note() if args.include.per_run else None
     if held:
@@ -4839,5 +4965,25 @@ async def handle_analyze_results(
         over=say_over_target,
         apart=apart,
         series=SERIES,
+        stamps=stamps,
     )
     return format_response(reply)
+
+
+def _source_stamps(args: AnalyzeResultsInput, state: SessionState) -> tuple[SourceStamp, ...]:
+    """The stamps of the files the ``path`` sources of ``args`` name and are
+    read with, which the answer's pages check for a change. A job's results
+    are kept by the server and not stamped; a source that does not resolve is
+    reported by the evaluation and not stamped."""
+    files: list[Path] = []
+    for source in args.sources or []:
+        if source.path is None:
+            continue
+        try:
+            resolved = _resolve_imported(source, state)
+        except (LTSpiceMCPError, OSError):
+            continue
+        files.extend(
+            file for file in (resolved.raw, resolved.log, resolved.console) if file is not None
+        )
+    return stamp_sources(files)

@@ -108,9 +108,9 @@ def test_a_dc_sweeps_own_variable_is_no_node_voltage_to_any_reader(tmp_path: Pat
 
 @pytest.mark.parametrize("build", rec.BUILDS)
 def test_ltspices_dc_sweep_variable_is_no_node_voltage(build: str, tmp_path: Path):
-    """``raw/dc``: LTspice writes a ``.dc V1`` sweep's variable as a trace
-    named for the source (``V1`` on LTspice 26), typed voltage, ahead of the
-    node voltages."""
+    """``raw/dc``: both builds write a ``.dc V1`` sweep's variable as a trace
+    named for the source (``V1`` on LTspice 26, ``v1`` on XVII), typed
+    voltage, ahead of the node voltages."""
     raw = rec.decode(build, "raw/dc", tmp_path).raw
     axis = raw.get_trace_names()[0]
     assert axis.lower() == "v1"

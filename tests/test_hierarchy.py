@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ltspice_mcp.lib.device_names import raw_name, trace_keys
+from tests import _ltspice_recorded as rec
 from tests.test_inspect_tools import _run
 
 
@@ -511,17 +512,17 @@ async def test_changed_after_read_cursor_binds_old_bytes(state_no_sim, work_dir,
     path = work_dir / "interleaving.cir"
     old = b"* interleaving\nR1 a 0 1k\nR2 a 0 2k\n.end\n"
     path.write_bytes(old)
-    decode = hierarchy.decode_spice_bytes
+    decode = hierarchy.decode_circuit_bytes
     rewritten = False
 
-    def rewrite_after_read(content):
+    def rewrite_after_read(content, part, path_read=None):
         nonlocal rewritten
         if not rewritten:
             rewritten = True
             path.write_bytes(old.replace(b"R1", b"R9"))
-        return decode(content)
+        return decode(content, part, path_read)
 
-    monkeypatch.setattr(hierarchy, "decode_spice_bytes", rewrite_after_read)
+    monkeypatch.setattr(hierarchy, "decode_circuit_bytes", rewrite_after_read)
     monkeypatch.setattr(inspect_tools, "_PAGE_SIZE", 1)
     first = await _inspect(state_no_sim, path)
     assert first["ok"], first
@@ -769,7 +770,7 @@ async def test_sibling_override_is_unresolved_but_self_reference_survives(
     assert rows[("X2", "R2")]["value"]["value"] == 2000
 
 
-@pytest.mark.parametrize("directive", [".option", ".options"])
+@pytest.mark.parametrize("directive", [".option", ".options", ".opt", ".OPT"])
 async def test_ltspice_explicit_scale_is_refused(state_no_sim, work_dir, directive):
     path = work_dir / "scale.cir"
     path.write_text(
@@ -781,8 +782,9 @@ async def test_ltspice_explicit_scale_is_refused(state_no_sim, work_dir, directi
 
 
 async def test_ltspice_mos_needs_no_directive(state_no_sim, work_dir):
-    """The server asks LTspice for the device table on every .op run, so a
-    MOSFET's address names no directive to add."""
+    """The server asks LTspice 24 and later for the device table on every .op
+    run, and XVII prints it unasked and ends a run on .options logopinfo, so
+    a MOSFET's address names no directive to add on either build."""
     path = work_dir / "mos.cir"
     path.write_text("* mos\nM1 d g 0 0 n w=20u l=2u\n.end\n", encoding="utf-8")
     result = await _inspect(state_no_sim, path)
@@ -794,25 +796,41 @@ _NESTED_R = "* nested\nV1 a 0 1\nXa a stage\n.subckt stage p\nXin p inner\n.ends
 
 
 async def test_a_nested_name_is_spelled_for_the_sessions_ltspice(state_no_sim, work_dir):
-    """LTspice's .save takes a name inside a subcircuit with each instance's
-    X, and its raw names it so (recorded: raw/save_subckt_names*)."""
+    """XVII's .save takes a name inside a subcircuit only without each
+    instance's X, and its raw names it so (recorded: raw/save_subckt_names*)."""
     path = work_dir / "nested.cir"
     path.write_text(_NESTED_R, encoding="utf-8")
-    result = await _inspect(state_no_sim, path)
-    rows = {"/".join(row["instance"]).casefold(): row for row in result["data"]["instances"]}
-    assert rows["xa/xin/rin"]["address"]["save"] == ".save I(xa:xin:rin)"
+
+    def spelled(result):
+        rows = {"/".join(row["instance"]).casefold(): row for row in result["data"]["instances"]}
+        # An absent flag reads as false.
+        return rows["xa/xin/rin"]["address"]["save"], result["data"]["profile"].get(
+            "xvii_names", False
+        )
+
+    assert spelled(await _inspect(state_no_sim, path)) == (".save I(xa:xin:rin)", False)
+    state_no_sim.available_simulators["ltspice"] = rec.launcher("ltspice17")
+    assert spelled(await _inspect(state_no_sim, path)) == (".save I(a:in:rin)", True)
 
 
-def test_a_name_spelled_for_ltspice_reads_back_as_its_path():
-    """What an address writes is what LTspice's raw is read by."""
-    spelled = raw_name(("Xa", "Xin"), "Mid")
-    assert spelled == "xa:xin:mid"
-    assert trace_keys(f"V({spelled})", schematic=False) == (("v", ("xa", "xin", "mid")),)
+@pytest.mark.parametrize("xvii", [False, True])
+def test_a_name_spelled_for_a_build_reads_back_as_its_path(xvii):
+    """What an address writes for a build is what that build's raw is read by."""
+    spelled = raw_name(("Xa", "Xin"), "Mid", xvii=xvii)
+    assert spelled == ("a:in:mid" if xvii else "xa:xin:mid")
+    assert trace_keys(f"V({spelled})", xvii=xvii, schematic=False) == (
+        ("v", ("xa", "xin", "mid")),
+    )
 
 
-async def test_a_build_no_executable_is_named_is_refused(state_no_sim, work_dir):
+async def test_a_named_build_spells_for_itself(state_no_sim, work_dir):
     path = work_dir / "nested.cir"
     path.write_text(_NESTED_R, encoding="utf-8")
+    state_no_sim.named_simulators["ltspice:xvii"] = rec.launcher("ltspice17")
+
+    result = await _inspect(state_no_sim, path, simulator="ltspice:xvii")
+    assert result["data"]["profile"]["xvii_names"] is True
+
     missing = await _inspect(state_no_sim, path, simulator="ltspice:old")
     assert not missing["ok"]
     assert "no executable is named 'ltspice:old'" in missing["error"]["message"]

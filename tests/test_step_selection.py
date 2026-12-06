@@ -12,6 +12,7 @@ names whether the run kept its step values in its log or in its raw.
 from __future__ import annotations
 
 import math
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ from ltspice_mcp.errors import ResultError
 from ltspice_mcp.lib.format import parse_spice_value, same_value
 from ltspice_mcp.lib.log_parser import parse_step_iterations
 from ltspice_mcp.lib.metrics import AT_SNAP_RTOL, snap_match
+from ltspice_mcp.lib.raw_header import RawHeaderError
 from ltspice_mcp.lib.recipes import StepSelector
 from ltspice_mcp.lib.step_values import (
     STEP_VALUE_DIGITS,
@@ -76,24 +78,40 @@ def in_kilo(value: float) -> str:
 
 
 def stepped_runs() -> list[tuple[str, str]]:
-    """Every recorded run that ended by itself and whose raw says it is stepped."""
+    """Every recorded run that ended by itself and whose raw says it is
+    stepped, less those of a grid cell the build refused (``rec.refused_raws``)."""
     runs = []
     for build in rec.BUILDS:
         for case_id, entry in sorted(rec.manifest(build)["cases"].items()):
             output = entry["outputs"].get(f"{case_id}.raw")
             if output is None or output["bytes"] == 0 or entry["stopped"]:
                 continue
+            if case_id in rec.refused_raws(build):
+                continue
             if "stepped" in header_fields(build, case_id)["Flags"][0].split():
                 runs.append((build, case_id))
     return runs
 
 
-STEPPED = stepped_runs()
+#: The stepped runs whose steps are read: every one but those whose raw the
+#: header check refuses (``rec.HEADER_REFUSED``), which have no steps to select.
+STEPPED = [run for run in stepped_runs() if run not in rec.HEADER_REFUSED]
 
 
 def test_the_corpus_has_stepped_runs_on_every_build():
     assert {build for build, _ in STEPPED} == set(rec.BUILDS)
-    assert len(STEPPED) >= 17
+    assert len(STEPPED) >= 20
+
+
+@pytest.mark.parametrize(("build", "case_id"), sorted(rec.HEADER_REFUSED))
+def test_a_stepped_run_whose_raw_header_is_refused_is_still_refused(
+    build: str, case_id: str, tmp_path: Path
+):
+    """Each is a stepped run, and its raw is still refused, so a fix fails here
+    until the run leaves ``rec.HEADER_REFUSED`` and its steps are selected."""
+    assert (build, case_id) in stepped_runs()
+    with pytest.raises(RawHeaderError):
+        rec.decode(build, case_id, tmp_path)
 
 
 @pytest.mark.parametrize(("build", "case_id"), STEPPED)
@@ -128,7 +146,9 @@ def test_a_text_value_no_step_has_is_refused_with_the_values_it_has(
     if not steps or not steps[0]:
         pytest.skip(f"{build} {case_id}: the run names no step values")
     axis = next(iter(steps[0]))
-    with pytest.raises(ResultError, match=rf"no step has {axis} = 'fast': its values are"):
+    with pytest.raises(
+        ResultError, match=rf"no step has {re.escape(axis)} = 'fast': its values are"
+    ):
         StepSelector(axis=axis, value="fast").pick(steps)
 
 
@@ -219,9 +239,9 @@ def test_each_value_a_deck_steps_selects_its_step_from_what_its_log_printed(
     least the six digits a step value is matched to, and the deck's own value
     selects its step.
 
-    LTspice runs a ``list`` in ascending order, not in the order the deck
+    Both builds run a ``list`` in ascending order, not in the order the deck
     writes it, so a step's index is its place in the log, never in the deck.
-    LTspice 26 prints a value to fifteen significant digits."""
+    LTspice 26 prints a value to fifteen significant digits and XVII to six."""
     deck = (rec.INPUTS / "raw/step_digits.cir").read_text(encoding="utf-8")
     (line,) = [card for card in deck.splitlines() if card.startswith(".step ")]
     written = [parse_spice_value(token) for token in line.partition(" list ")[2].split()]
@@ -233,7 +253,7 @@ def test_each_value_a_deck_steps_selects_its_step_from_what_its_log_printed(
     printed_values = [step["r"] for step in steps]
     assert printed_values == sorted(printed_values)
     assert written != sorted(written)
-    digits = {"ltspice26": "2154.43469003188"}[build]
+    digits = {"ltspice26": "2154.43469003188", "ltspice17": "2154.43"}[build]
     assert float(digits) in printed_values
     for value in written:
         index = StepSelector(axis="r", value=value).pick(steps)
@@ -737,8 +757,8 @@ def test_the_python_api_reads_a_step_value_as_the_tools_do(
     assert decoded.get_steps(r="2154.436") == []
 
     stepped = api.load_raw(path=raw)
-    # Another run of the same deck, staged apart.
-    across = api.load_raw(path=rec.stage_run(build, "raw/step_tran", work_dir / "other_run"))
+    other_build = next(other for other in rec.BUILDS if other != build)
+    across = api.load_raw(path=rec.stage_run(other_build, "raw/step_tran", work_dir / other_build))
     assert stepped.compare(across, step=2) == stepped.compare(across, step=2, other_step=2)
     dc = api.load_raw(path=rec.stage_run(build, "raw/step_dc", work_dir / build))
     assert dc.steps == [{"r": 1000.0}, {"r": 3000.0}]

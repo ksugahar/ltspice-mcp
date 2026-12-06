@@ -54,9 +54,10 @@ def test_every_results_file_a_recorded_run_writes_is_paired_with_the_log_it_writ
             if log.name.removeprefix("case") not in written:
                 wrong.append(f"{case_id}: {suffix} -> {log.name}, written {written}")
     assert not wrong, wrong
-    # Every kind of other raw the code models is among what the runs wrote.
+    # Every kind of other raw the code models is among what the runs wrote,
+    # but the frequency response XVII does not run.
     kinds = {f".{kind}.raw" for kind in OTHER_RAW_KINDS}
-    assert kinds <= seen, seen
+    assert kinds - seen <= ({".fra_1.raw"} if build == "ltspice17" else set()), seen
 
 
 @pytest.mark.parametrize("build", rec.BUILDS)

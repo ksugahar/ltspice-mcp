@@ -26,13 +26,12 @@ from typing import TYPE_CHECKING, Literal
 
 from ltspice_mcp.lib.deck_nodes import settled_node_kind
 from ltspice_mcp.lib.device_names import fold_name
-from ltspice_mcp.lib.format import parse_spice_value, plain_number
+from ltspice_mcp.lib.format import parse_spice_value
 from ltspice_mcp.lib.spice_lex import (
     SpiceCard,
     SpiceLexError,
     SpiceLexErrorCategory,
     SubcktDefinitions,
-    TokenKind,
     directive_head,
     lex,
     subckt_definitions,
@@ -138,9 +137,10 @@ _RULES: tuple[_Rule, ...] = (
 
 
 #: The constants of LTspice's expression evaluator (its help lists E, pi, K and
-#: Q), which LTspice does not take as a .meas name: LTspice 26 refuses the deck
-#: ("Expected a name that is not a reserved name here."). time, temp and boltz
-#: are accepted.
+#: Q), which neither build takes as a .meas name: LTspice 26 refuses the deck
+#: ("Expected a name that is not a reserved name here.") and XVII skips the
+#: measurement ('"k" is a reserved constant name.'). time, temp and boltz are
+#: accepted.
 MEAS_RESERVED_NAMES = frozenset({"e", "k", "pi", "q"})
 
 
@@ -154,8 +154,9 @@ def meas_name_refused(card: SpiceCard, simulator: str = "LTspice") -> Validation
         rule_name="meas_reserved_name",
         message=(
             f'"{name}" is one of the constants LTspice\'s expression evaluator '
-            f"defines ({names}), so a .meas cannot take it as a name: LTspice "
-            "refuses the deck and runs nothing."
+            f"defines ({names}), so a .meas cannot take it as a name: LTspice 26 "
+            "refuses the deck and runs nothing, and LTspice XVII skips the "
+            "measurement."
         ),
         suggestion=f"Rename the measurement, for example to {name}_meas.",
     )
@@ -169,9 +170,10 @@ def meas_unclosed_paren_refused(
 
     Recorded for one card (log/meas_bad_syntax, ``FIND V(out AT 0.5m``):
     LTspice 26 stopped at it before the run ('Expected ")" here.') and ran
-    nothing. Any ``.meas`` with a parenthesis left open is taken the same way,
-    since LTspice 26's error names the missing parenthesis, not the form
-    around it.
+    nothing, and XVII ran the deck without that measurement. Any ``.meas``
+    with a parenthesis left open is taken the same way, since LTspice 26's
+    error names the missing parenthesis, not the form around it; what XVII
+    makes of another form is not recorded.
     """
     if simulator != "LTspice" or card.kind != "meas":
         return None
@@ -183,8 +185,9 @@ def meas_unclosed_paren_refused(
         return ValidationError(
             rule_name="meas_unclosed_paren",
             message=(
-                "A parenthesis is left open in this .meas. LTspice refuses such "
-                "a deck before the run ('Expected \")\" here.') and runs nothing."
+                "A parenthesis is left open in this .meas. LTspice 26 refuses such "
+                "a deck before the run ('Expected \")\" here.') and runs nothing, "
+                "and LTspice XVII has run one without the measurement."
             ),
             suggestion="Add the ) that closes the ( it opens.",
         )
@@ -273,10 +276,10 @@ def step_refused(directive: str, simulator: str = "LTspice") -> ValidationError 
     """Refuse a ``.step`` with nothing to step: the line alone, or a parameter
     named with no values after it.
 
-    LTspice 26 reads neither as a directive and stops before the run ("Expected
-    device instantiation or directive here."), recorded as ``deck/step_bare``
-    and ``deck/step_param_bare`` (``step-without-values``). What LTspice does
-    with another short form is not recorded. ngspice ignores
+    LTspice 26 reads neither as a directive and XVII ends the run ("Empty .step
+    command", "Missing step range in .STEP command"), recorded as
+    ``deck/step_bare`` and ``deck/step_param_bare`` (``step-without-values``).
+    What a build does with another short form is not recorded. ngspice ignores
     every ``.step`` (the ``step-ngspice`` lint rule), so this is LTspice's.
     """
     words = directive.split()
@@ -290,109 +293,10 @@ def step_refused(directive: str, simulator: str = "LTspice") -> ValidationError 
         return None
     return ValidationError(
         rule_name="step_without_values",
-        message=f"LTspice refuses {what}: it stops before the run.",
+        message=f"LTspice refuses {what}: both builds stop before the run.",
         suggestion=(
             "Give the values to step: '.step param r list 1k 2k' or "
             "'.step param r 1k 10k 1k', or remove the line."
-        ),
-    )
-
-
-#: The words that start a ``.step`` sweep of a kind other than linear.
-_STEP_SWEEP_KINDS = frozenset({"lin", "dec", "oct"})
-
-
-def step_one_value_refused(directive: str, simulator: str = "LTspice") -> ValidationError | None:
-    """Refuse a ``.step`` that results in one step: a ``list`` of one value,
-    or a sweep whose start and stop are the same plain number.
-
-    LTspice 26 stops before the run ("This results in only one step."),
-    recorded for a parameter and for ``temp``, as a list and as a linear and a
-    decade sweep (``step-one-value``). A source or a model parameter swept
-    the same way is taken alike, since the message names the count of steps,
-    not the form. A linear sweep whose increment passes
-    its stop at once also makes one step, and LTspice runs it
-    (``deck/step_past_stop``), so it passes. A sweep written with an
-    expression is not read.
-    """
-    words = directive.split()
-    if simulator != "LTspice" or not words or words[0].casefold() != ".step":
-        return None
-    folded = [word.casefold() for word in words]
-    if "list" in folded:
-        values = words[folded.index("list") + 1 :]
-        if len(values) != 1:
-            return None
-        what = f"a .step list of one value ({values[0]})"
-    else:
-        rest = words[2:] if len(words) > 1 and folded[1] in _STEP_SWEEP_KINDS else words[1:]
-        if len(rest) < 4:
-            return None
-        start, stop = (plain_number(word) for word in rest[-3:-1])
-        if start is None or start != stop:
-            return None
-        what = f"a .step sweep whose start and stop are the same ({rest[-3]})"
-    return ValidationError(
-        rule_name="step_one_value",
-        message=(
-            f"LTspice refuses {what}: it stops before the run ('This results in only one step.')."
-        ),
-        suggestion=(
-            "Set the value with .param (or .temp, or the source's own value) and remove the "
-            ".step line, or give it two values or more."
-        ),
-    )
-
-
-#: The words of a ``.meas`` that search for a crossing, and the words of a
-#: range, which LTspice does not take together.
-_MEAS_CROSSING_WORDS = frozenset({"when", "trig", "targ"})
-_MEAS_RANGE_WORDS = frozenset({"from", "to"})
-
-
-def meas_crossing_window_refused(
-    card: SpiceCard, simulator: str = "LTspice"
-) -> ValidationError | None:
-    """Refuse a ``.meas`` that searches for a crossing (``WHEN``, ``FIND ...
-    WHEN``, ``TRIG ... TARG``) and gives ``FROM`` or ``TO``.
-
-    LTspice 26 stops before the run with a syntax error at the ``FROM`` or
-    ``TO``, in a transient and an AC analysis (``meas-crossing-window``);
-    ``TD=`` on the crossing runs, and so do ``FROM`` and ``TO`` on a range
-    measurement such as ``MAX`` (``deck/meas_when_td``).
-    """
-    if simulator != "LTspice" or card.kind != "meas":
-        return None
-    try:
-        meas = MeasCard.from_card(card)
-    except SpiceLexError:
-        return None
-    crossing = window = None
-    for token in meas.body_tokens:
-        if token.kind is TokenKind.BARE:
-            word = token.text.casefold()
-        elif token.kind is TokenKind.KEY_VALUE and token.key:
-            word = token.key.casefold()
-        else:
-            continue
-        if crossing is None and token.kind is TokenKind.BARE and word in _MEAS_CROSSING_WORDS:
-            crossing = token.text
-        elif window is None and word in _MEAS_RANGE_WORDS:
-            window = token.key if token.kind is TokenKind.KEY_VALUE else token.text
-    if crossing is None or window is None:
-        return None
-    return ValidationError(
-        rule_name="meas_crossing_window",
-        message=(
-            f"LTspice takes no {window.upper()} in a .meas that searches for a crossing "
-            f"({crossing.upper()}): it stops before the run with a syntax error at "
-            f"{window.upper()} and runs nothing."
-        ),
-        suggestion=(
-            "In a transient, start the search later with TD= on the crossing "
-            "(WHEN V(out)=0.5 RISE=1 TD=1m; TRIG ... TD=1m TARG ... TD=1m), or pick the "
-            "crossing with RISE=, FALL= or CROSS=. FROM and TO bound a range measurement "
-            "such as MAX or AVG."
         ),
     )
 
@@ -427,17 +331,13 @@ def validate_directive_card(card: SpiceCard, simulator: str = "LTspice") -> Vali
     its comments left out, so a ``.meas`` whose function sits on a
     continuation line is checked whole. Covers ``.MEAS`` function blocklists,
     reserved names and a parenthesis left open, the ``.tran`` zero-step
-    ngspice incompatibility, the ``.backanno`` ngspice incompatibility, a
-    ``.step`` with nothing to step (``step_refused``) or one step
-    (``step_one_value_refused``), and a ``.meas`` crossing given a range
-    (``meas_crossing_window_refused``). Any other card passes.
+    ngspice incompatibility, the ``.backanno`` ngspice incompatibility, and a
+    ``.step`` with nothing to step (``step_refused``). Any other card passes.
     """
     if card.kind == "meas":
         if (error := meas_unclosed_paren_refused(card, simulator)) is not None:
             return error
         if (error := meas_name_refused(card, simulator)) is not None:
-            return error
-        if (error := meas_crossing_window_refused(card, simulator)) is not None:
             return error
         refused = meas_functions_refused(card, simulator)
         return refused[0][1] if refused else None
@@ -449,7 +349,7 @@ def validate_directive_card(card: SpiceCard, simulator: str = "LTspice") -> Vali
     if head == ".backanno":
         return _validate_backanno(simulator)
     if head == ".step":
-        return step_refused(card.body, simulator) or step_one_value_refused(card.body, simulator)
+        return step_refused(card.body, simulator)
     return None
 
 
@@ -862,15 +762,11 @@ def validate_netlist_dangling_nodes(
             # Probed identifiers in an expression (a B/E/G body, a behavioural
             # parameter) are connections too: they feed the suppressor set,
             # never a terminal count.
-            suppressed.update(
-                fold_name(name) for probe in probe_refs(card) for name in probe.names
-            )
+            suppressed.update(fold_name(name) for probe in probe_refs(card) for name in probe.names)
         elif card.kind in ("directive", "meas"):
             # A node that exists only to be probed by a .meas/.print/.plot/.save
             # is intentional, not dangling — suppress it like instance probe refs.
-            suppressed.update(
-                fold_name(name) for probe in probe_refs(card) for name in probe.names
-            )
+            suppressed.update(fold_name(name) for probe in probe_refs(card) for name in probe.names)
 
     issues: list[dict[str, object]] = []
     for scope, nodes in occurrences.items():

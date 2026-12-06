@@ -23,6 +23,7 @@ from typing import Any, Literal, get_args
 from ltspice_mcp.errors import PathSecurityError
 from ltspice_mcp.lib import not_shown, services
 from ltspice_mcp.lib.asc_document import is_asc
+from ltspice_mcp.lib.capabilities import CAPABILITIES_CALL
 from ltspice_mcp.lib.continuation import call_to_continue
 from ltspice_mcp.lib.experiment_runner import live_run_progress
 from ltspice_mcp.lib.experiment_types import (
@@ -37,10 +38,9 @@ from ltspice_mcp.lib.experiment_types import (
     SourceRecord,
     sample_index,
 )
-from ltspice_mcp.lib.format import cap_note
 from ltspice_mcp.lib.job_simulator import NOTE_CODES, JobSimulator, job_simulator
 from ltspice_mcp.lib.job_types import NON_TERMINAL_LIVE_STATUSES, TERMINAL_STATUSES
-from ltspice_mcp.lib.log_conditions import reply_fields, said_as, said_lines
+from ltspice_mcp.lib.log_conditions import reply_fields
 from ltspice_mcp.lib.log_parser import diagnostic_collapse_key
 from ltspice_mcp.lib.log_types import given_no_value
 from ltspice_mcp.lib.native_records import NativeCaseRecord
@@ -56,10 +56,7 @@ from ltspice_mcp.lib.projection import (
 from ltspice_mcp.lib.raw_parser import other_raw_path
 from ltspice_mcp.lib.reply_cuts import CUT, ITEMS, NEVER, rows
 from ltspice_mcp.lib.response_budget import estimate_tokens
-from ltspice_mcp.lib.result_observations import (
-    measurements_failed_in_every_run,
-    one_note_per_cause,
-)
+from ltspice_mcp.lib.result_observations import measurements_failed_in_every_run
 from ltspice_mcp.lib.sheet_results import places_results, sheets_reported
 from ltspice_mcp.lib.simulator_build import SimulatorExecutable
 from ltspice_mcp.state import SessionState
@@ -111,7 +108,7 @@ SAID_BEFORE_SCHEMA: dict[str, Any] = {
     "minimum": 1,
     "description": (
         "Present in place of the note's text when this session was already sent it "
-        "in full: how many replies carried it before. jobs(action='status') sends "
+        "in full: how many replies carried it before. jobs(action='status', job_id=...) sends "
         "every note in full."
     ),
 }
@@ -209,7 +206,7 @@ _FAILURE_CODE_HINTS: dict[str, str] = {
         "names the bound and whether it was the request's or the server default; "
         "the partial_progress observation says how far the run got. If it needs "
         "longer, resubmit with a larger execution.run_timeout_s (a server default comes "
-        'from [simulation] run_timeout, limits.run_timeout_s in inspect(kind="capabilities")). '
+        f"from [simulation] run_timeout, limits.run_timeout_s in {CAPABILITIES_CALL}). "
         "If it should have been quick, read evidence.log_excerpt for a collapsing timestep."
     ),
     "job_deadline": (
@@ -295,6 +292,15 @@ RUN_RECORD_SCHEMA: dict[str, Any] = {
             "description": (
                 "For a failed_measurements name that failed at some steps of a stepped "
                 "run only: those steps, from 0. A name not here failed at every step."
+            ),
+        },
+        "measurements_not_established": {
+            "type": "object",
+            "additionalProperties": _STEPS_SCHEMA,
+            "description": (
+                "Steps, from 0, at which a .meas's printed value is not established "
+                "as its result (LTspice XVII prints 0 for a step whose measurement "
+                "failed); the measurements recipe reads them as null."
             ),
         },
         "measurements_not_printed": {
@@ -444,8 +450,9 @@ RUNS_NOT_SHOWN_SCHEMA: dict[str, Any] = {
     "description": (
         "Present when run rows were left out and some of the runs after the rows "
         "sent carry a fact about their outcome. counts: per kind "
-        "('diagnostics.<code>', 'failed_measurements', 'measurements_not_printed', "
-        "'measurements_coverage.<value>', 'diagnostics_coverage.<value>', 'status.<status>'), how many of those runs "
+        "('diagnostics.<code>', 'failed_measurements', 'measurements_not_established', "
+        "'measurements_not_printed', 'measurements_coverage.<value>', "
+        "'diagnostics_coverage.<value>', 'status.<status>'), how many of those runs "
         f"carry it. runs: the first run of each of the first {NOT_SHOWN_NAMED} kinds "
         "that not every run of the job carries, with the cursor that reads its row "
         "when the job has a record. Bounded by itself, whatever the number of kinds "
@@ -479,7 +486,7 @@ JOB_SIMULATOR_SCHEMA: dict[str, Any] = {
     "description": (
         "The simulator the job ran with, as the selector execution.simulator takes: "
         "a family ('ltspice'), or a family and the name of a configured executable "
-        "('ngspice:44'). Passed back in this session, it runs the same executable. "
+        "('ltspice:xvii'). Passed back in this session, it runs the same executable. "
         "Null only for a record that names no simulator this server knows."
     ),
 }
@@ -690,6 +697,7 @@ def row_facts(row: Mapping[str, Any]) -> list[str]:
         field
         for field in (
             "failed_measurements",
+            "measurements_not_established",
             "measurements_not_printed",
         )
         if row.get(field)
@@ -783,6 +791,7 @@ def _kind_vocabulary() -> list[str]:
     return [
         *not_shown.log_kinds(),
         "failed_measurements",
+        "measurements_not_established",
         "measurements_not_printed",
         *(f"measurements_coverage.{value}" for value in MEASUREMENTS_COVERAGE),
         *(f"status.{status}" for status in _ENDED_WITHOUT_OUTPUT),
@@ -1064,7 +1073,9 @@ def _sample_observations(cases: Sequence[ExperimentCase]) -> list[dict[str, Any]
                 "detail": (
                     f"{unread} produced sample{'s carry' if plural else ' carries'} no digest "
                     f"of what {'they' if plural else 'it'} computed (a job recorded before "
-                    "samples were compared, or a raw the reader cannot walk to its end), so "
+                    "samples were compared, a sample whose results were recovered after the "
+                    "process running it stopped, or a raw the reader cannot walk to its end "
+                    "within the limits it reads with), so "
                     f"whether {'they differ' if plural else 'it differs'} from the other "
                     "samples at the same assign point was not checked."
                 ),
@@ -1092,70 +1103,6 @@ def _measurement_observations(cases: Sequence[ExperimentCase]) -> list[dict[str,
         )
         if found is not None:
             observations.append(dict(found))
-    return observations
-
-
-#: How many runs an ``error_in_produced_run`` observation names one by one.
-_ERROR_RUNS_NAMED = 10
-#: Where the runs an ``error_in_produced_run`` observation leaves unnamed are read.
-_ERROR_RUNS_REST = 'jobs(action="runs") lists every row with its diagnostics'
-
-
-def _error_in_produced_run_observations(cases: Sequence[ExperimentCase]) -> list[dict[str, Any]]:
-    """One observation per line the simulator called an error in the log of a
-    run that still wrote its results (``log_conditions.said_as``).
-
-    LTspice goes on after some errors: with a node that has no DC path
-    (``ERROR: Node a is floating and connected to current source I1``) it
-    solves the circuit anyway and exits 0 (recorded: log/err_floating_node),
-    so the row's ``status`` is ``produced`` and the line is only one of its
-    ``diagnostics``. This says it where the whole job's facts are read."""
-    found: dict[tuple[str, str], dict[str, Any]] = {}
-    for case in cases:
-        if case.status != "produced" or not case.log_diagnostics:
-            continue
-        for condition in case.log_diagnostics.get("diagnostics") or ():
-            for line in said_lines(condition):
-                if said_as(line) != "error":
-                    continue
-                entry = found.setdefault(
-                    (str(condition.get("code")), str(line["text"])),
-                    {"severity": line.get("severity"), "runs": []},
-                )
-                run = {"case_id": case.case_id, "run_index": case.run_index}
-                if run not in entry["runs"]:
-                    entry["runs"].append(run)
-    observations: list[dict[str, Any]] = []
-    for (code, text), entry in found.items():
-        runs = entry["runs"]
-        count = len(runs)
-        evidence: dict[str, Any] = {
-            "diagnostic": code,
-            "text": text,
-            "runs": runs[:_ERROR_RUNS_NAMED],
-            "count": count,
-        }
-        if entry["severity"] is not None:
-            evidence["severity"] = entry["severity"]
-        observations.append(
-            {
-                "code": "error_in_produced_run",
-                "kind": "relay",
-                "detail": (
-                    f"{count} run{'s' if count != 1 else ''} wrote results although the "
-                    f"simulator called a line of {'their' if count != 1 else 'its'} log an "
-                    f"error ({code}): {text!r}. The simulator went on with the run, so its "
-                    "values need not mean what the deck asks; correct the cause and run "
-                    "it again."
-                    + (
-                        f" Runs named: {cap_note(_ERROR_RUNS_NAMED, count, 'runs', _ERROR_RUNS_REST)}."
-                        if count > _ERROR_RUNS_NAMED
-                        else ""
-                    )
-                ),
-                "evidence": evidence,
-            }
-        )
     return observations
 
 
@@ -1484,6 +1431,7 @@ def run_row_diagnostics(case: ExperimentCase) -> dict[str, Any]:
 _MEASUREMENT_ROW_FIELDS = {
     "failed": "failed_measurements",
     "failed_steps": "failed_measurement_steps",
+    "not_established": "measurements_not_established",
     "not_printed": "measurements_not_printed",
     "coverage": "measurements_coverage",
 }
@@ -1675,6 +1623,7 @@ def _recovery_routes(snapshot: ReceiptSnapshot) -> list[str]:
         for row in snapshot.runs_by_key.values()
         for key in (
             "failed_measurements",
+            "measurements_not_established",
             "measurements_not_printed",
         )
     ):
@@ -1722,7 +1671,7 @@ def measurements_route(job_id: str) -> str:
     (``lib/said_once.py``)."""
     return (
         "A run row names a .meas that gave no value (failed_measurements, "
-        "measurements_not_printed); read every value "
+        "measurements_not_established, measurements_not_printed); read every value "
         "with analyze_results("
         f'sources=[{{"job_id": "{job_id}"}}], recipes=[{{"metric": '
         '"measurements"}]), or api.analyze_results in Python.'
@@ -1805,7 +1754,6 @@ def snapshot_receipt(
         observations.append(_results_in_the_job_folder(job.job_id, sheets))
     observations.extend(_sample_observations(job.cases))
     observations.extend(_measurement_observations(job.cases))
-    observations.extend(_error_in_produced_run_observations(job.cases))
 
     analysis = job.analysis
     return ReceiptSnapshot(
@@ -1828,7 +1776,7 @@ def snapshot_receipt(
         native_by_key=native_by_key,
         completeness=copy.deepcopy(job.completeness),
         failures=tuple(copy.deepcopy(job.failures)),
-        observations=tuple(one_note_per_cause(observations)),
+        observations=tuple(observations),
         artifacts=tuple(copy.deepcopy(job.artifacts)),
         analysis_status=analysis.status,
         analysis_result=copy.deepcopy(analysis.result),

@@ -37,7 +37,7 @@ from spicelib.simulators.xyce_simulator import XyceSimulator
 from ltspice_mcp.config import ServerConfig
 from ltspice_mcp.errors import compact_validation_error
 from ltspice_mcp.lib import raster
-from ltspice_mcp.lib.lint_rules import MEAS_ANGLE_REASON, lint_deck
+from ltspice_mcp.lib.lint_rules import MEAS_ANGLE_REASON, UNNAMED_EXPORT_WRITER, lint_deck
 from ltspice_mcp.lib.schematic_scene import Scene
 from ltspice_mcp.lib.sheet_findings import Finding
 from ltspice_mcp.lib.store import RENDER_RETENTION_S, Store
@@ -133,7 +133,7 @@ _RES_ASC = (
 
 def _write(work_dir: Path, name: str, text: str) -> Path:
     p = work_dir / name
-    p.write_text(text, newline="\n")
+    p.write_text(text, encoding="utf-8", newline="\n")
     return p
 
 
@@ -275,7 +275,7 @@ def _assert_requested_check_outcome(data: dict, expected: str, not_run: list[str
 
 
 class TestARequestedCheckThatDidNotRunIsAShortfall:
-    """Design principle "Safe edits" (``docs/DESIGN.md``): a verdict that reads
+    """Design principle "Every check reports what's not covered" (``docs/DESIGN.md``): a verdict that reads
     as complete while it covered only part of the circuit is worse than no
     verdict. A check asked for by name in ``checks``, or the comparison asked
     for by supplying ``compare``, that could not run keeps the outcome off
@@ -361,11 +361,13 @@ async def test_syntax_finding_shape(state_no_sim, work_dir):
 
 
 @pytest.mark.parametrize("codec", ["utf-8", "cp1252"])
-async def test_micro_signs_are_one_observation_per_file(state_no_sim, work_dir, codec):
+async def test_micro_signs_are_one_observation_per_file_when_no_misreading_reader_is_known(
+    state_no_sim, work_dir, codec
+):
     """A µ is micro to a reader that decodes the file in the encoding it was
-    written in, which LTspice does for the UTF-8 it writes. A deck full of them
-    is one fact about the file, with the count and lines, and the outcome stays
-    complete."""
+    written in, which LTspice 24 and later do for the UTF-8 they write. With no
+    LTspice XVII known to the session, a deck full of them is one fact about the
+    file, with the count and lines, and the outcome stays complete."""
     deck = work_dir / "rc.net"
     deck.write_bytes("* rc\nR1 in out 1k\nC1 out 0 23µ\nC2 out 0 4.7µF\n.end\n".encode(codec))
 
@@ -382,6 +384,162 @@ async def test_micro_signs_are_one_observation_per_file(state_no_sim, work_dir, 
     assert evidence["encoding"] == codec
     assert "'u' is micro in every encoding" in evidence["reason"]
     assert data["outcome"] == "complete"
+
+
+class FakeXVII(FakeSim):
+    """An LTspice XVII install: the executable name is the build's identity.
+
+    The program does not exist, so its name is all that can show the build. At
+    a path LTspice XVII installs to, it exists on some machines, and then its
+    version resource shows the build and is part of the evidence a reply names.
+    """
+
+    spice_exe: typing.ClassVar[list[str]] = ["C:\\fake\\LTC\\LTspiceXVII\\XVIIx64.exe"]
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-8-sig"])
+async def test_micro_sign_is_a_warning_per_value_when_the_sessions_ltspice_is_xvii(
+    config, work_dir, codec
+):
+    """LTspice XVII decodes a UTF-8 deck as cp1252, so a µ reaches it as two
+    other characters and the value runs without its scale (deck/micro_utf8,
+    deck/micro_utf8_bom)."""
+    state = SessionState.create(config, available={"ltspice": FakeXVII})
+    deck = work_dir / "rc.net"
+    deck.write_bytes("* rc\nR1 in out 1k\nC1 out 0 23µ\n.end\n".encode(codec))
+
+    data = await _run(state, path=str(deck), checks=["syntax"])
+
+    (finding,) = [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"]
+    assert finding["severity"] == "warning"
+    assert finding["at"] == {"file": str(deck), "line": 3}
+    assert finding["subject"] == "23µ"
+    assert finding["evidence"]["ascii_spelling"] == "23u"
+    assert finding["evidence"]["suffix"] == "U+00B5"
+    assert finding["evidence"]["reader"] == FakeXVII.spice_exe[0]
+    assert finding["evidence"]["card"] == "C1 out 0 23µ"
+    (read,) = finding["evidence"]["read_otherwise"]
+    assert (read["build"], read["build_reads"], read["build_number"]) == (
+        "LTspice XVII",
+        "23Âµ",
+        23.0,
+    )
+    assert data["outcome"] == "partial"
+
+
+async def test_a_utf16_micro_sign_read_by_xvii_stays_an_observation(config, work_dir):
+    """LTspice XVII reads a µ stored as UTF-16, with a mark or without, as
+    micro (deck/micro_utf16le_bom, deck/micro_utf16le): nothing is misread."""
+    state = SessionState.create(config, available={"ltspice": FakeXVII})
+    deck = work_dir / "rc.net"
+    deck.write_bytes("* rc\nR1 in out 1k\nC1 out 0 23µ\n.end\n".encode("utf-16"))
+
+    data = await _run(state, path=str(deck), checks=["syntax"])
+
+    (finding,) = [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"]
+    assert finding["severity"] == "observation"
+    assert "Every recorded LTspice build reads them as micro" in finding["evidence"]["reason"]
+    assert data["outcome"] == "complete"
+
+
+async def test_a_cp1252_micro_sign_read_by_xvii_stays_an_observation(config, work_dir):
+    """In cp1252 a µ is the one byte XVII reads as micro: nothing is misread."""
+    state = SessionState.create(config, available={"ltspice": FakeXVII})
+    deck = work_dir / "rc.net"
+    deck.write_bytes("* rc\nC1 out 0 23µ\n.end\n".encode("cp1252"))
+
+    data = await _run(state, path=str(deck), checks=["syntax"])
+
+    (finding,) = [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"]
+    assert finding["severity"] == "observation"
+    assert data["outcome"] == "complete"
+
+
+async def test_an_xvii_export_stored_as_utf8_warns(state_no_sim, work_dir):
+    """An export that opens with its sheet's path and names no generator is
+    how XVII writes one, so XVII is the reader it was written for."""
+    deck = work_dir / "rc.net"
+    deck.write_bytes("* C:\\work\\rc.asc\r\nC1 out 0 23µ\r\n.end\r\n".encode())
+
+    data = await _run(state_no_sim, path=str(deck), checks=["syntax"])
+
+    (finding,) = [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"]
+    assert finding["severity"] == "warning"
+    assert finding["evidence"]["reader"] == UNNAMED_EXPORT_WRITER
+
+
+async def test_a_build_an_xvii_run_reported_is_a_known_reader(config, work_dir):
+    """An executable not named like XVII is still known to be one once a run on
+    it reported that build in its own output, as capabilities reports it."""
+    from ltspice_mcp.lib.experiment_types import Completeness, ExperimentCase, ExperimentJob
+    from ltspice_mcp.lib.simulator_build import SimulatorExecutable, executable_path
+    from ltspice_mcp.lib.store import Store
+
+    class Renamed(FakeSim):
+        spice_exe: typing.ClassVar[list[str]] = [str(work_dir / "tools" / "ltspice.exe")]
+
+    # Recorded as the server records it, in the platform's own spelling.
+    program = executable_path(Renamed)
+    assert program is not None
+    state = SessionState.create(config, available={"ltspice": Renamed})
+    deck = work_dir / "rc.net"
+    deck.write_bytes("* rc\nC1 out 0 23µ\n.end\n".encode())
+    state.add_experiment_job(
+        ExperimentJob(
+            job_id="exp_xvii_0001",
+            request_id="xvii",
+            fingerprint="f" * 64,
+            canonicalizer_version=1,
+            control_token="token",
+            store_path=Store(work_dir).job_record("exp_xvii_0001"),
+            cases=[
+                ExperimentCase(
+                    case_id="case_0000",
+                    run_index=0,
+                    circuit="rc",
+                    circuit_path=deck,
+                    staged_deck=deck,
+                    deck_sha256="deck-sha",
+                    simulator_version="Linear Technology Corporation LTspice XVII",
+                )
+            ],
+            sources=[],
+            simulator="Renamed",
+            completeness=Completeness(declared=1, expanded=1),
+            simulator_executable=SimulatorExecutable(
+                path=program, sha256=None, bytes=None, modified=None
+            ),
+        ),
+        already_persisted=True,
+    )
+
+    data = await _run(state, path=str(deck), checks=["syntax"])
+
+    (finding,) = [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"]
+    assert finding["severity"] == "warning"
+    assert finding["evidence"]["reader"] == (
+        f"Linear Technology Corporation LTspice XVII ({program})"
+    )
+
+
+async def test_micro_sign_warnings_past_the_reply_target_are_cut_like_every_finding(
+    config, work_dir
+):
+    """60 values spelled with µ are over the reply target: the reply holds the
+    findings that fit and an entry counting the rest."""
+    state = SessionState.create(config, available={"ltspice": FakeXVII})
+    cards = "".join(f"C{i} n{i} 0 {i + 1}µ\n" for i in range(60))
+    deck = work_dir / "many.net"
+    deck.write_bytes(f"* many\n{cards}.end\n".encode())
+
+    data = await _run(state, path=str(deck), checks=["syntax"])
+
+    shown = [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"]
+    assert 1 <= len(shown) == data["cut"]["/findings"]["returned"] < 60
+    omitted = data["findings_omitted"]["value_suffix_micro_sign"]
+    assert (omitted["omitted"], omitted["total"]) == (60 - len(shown), 60)
+    # The hint counts what the check found, not the cut list it shows.
+    assert "60 warning(s): value_suffix_micro_sign" in data["hint"]
 
 
 async def test_syntax_flags_greek_mu_like_the_micro_sign(state_no_sim, work_dir):
@@ -570,10 +728,10 @@ def _export_writing_a_micro_sign(_cls, asc_path, timeout=0):
 async def test_an_exports_own_micro_signs_are_not_reported(
     config, work_dir, asc_symbols, monkeypatch
 ):
-    """LTspice writes a part's u suffix as a micro sign in the export
-    whatever the sheet spells, and reads it back as micro, so the sheet's
-    every export check reported a fact the sheet could not change. Nothing
-    is reported, and the
+    """Both builds write a part's u suffix as a micro sign in the export
+    whatever the sheet spells, and the build that wrote it reads it as micro,
+    so the sheet's every export check reported a fact the sheet could not
+    change. With no reader that misreads it, nothing is reported, and the
     schematic is left exactly as it was."""
     monkeypatch.setattr(vc, "_create_netlist", _export_writing_a_micro_sign)
     state = _with_ltspice(config)
@@ -587,6 +745,25 @@ async def test_an_exports_own_micro_signs_are_not_reported(
     assert [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"] == []
     assert data["outcome"] == "complete"
     assert asc.read_bytes() == before
+
+
+async def test_an_exports_micro_signs_warn_when_the_sessions_xvii_misreads_them(
+    config, work_dir, asc_symbols, monkeypatch
+):
+    """The session's LTspice XVII decodes the UTF-8 export as cp1252, so each
+    micro sign there runs without its scale: a warning per value."""
+    monkeypatch.setattr(vc, "_create_netlist", _export_writing_a_micro_sign)
+    state = SessionState.create(config, available={"ltspice": FakeXVII})
+    asc = work_dir / "rc.asc"
+    asc.write_bytes(_RES_ASC.replace("Value 1k", "Value 23u").encode("utf-8"))
+
+    data = await _run(state, path=str(asc), checks=["export"])
+
+    (finding,) = [f for f in data.get("findings", []) if f["rule_id"] == "value_suffix_micro_sign"]
+    assert finding["severity"] == "warning"
+    assert finding["at"] == {"file": data["export"]["netlist"], "line": 3}
+    assert finding["evidence"]["reader"] == FakeXVII.spice_exe[0]
+    assert finding["evidence"]["generated_by"] == "LTspice 24.1.9 for Windows"
 
 
 async def test_managed_export_leaves_the_schematics_folder_untouched(exporting_state, project_dir):
@@ -699,6 +876,7 @@ async def test_layout_and_quality_hold_the_rules_an_edit_reports_too(
         "unjoined_crossing": 0,
         "diagonal_wire": 0,
         "floating_pin": 2,
+        "a_device_open_pins": 0,
         "dangling_wire_end": 0,
         "dangling_label": 2,
         "duplicate_wire": 1,
@@ -995,8 +1173,8 @@ async def test_a_directive_no_rule_can_read_connects_nothing(state_no_sim, work_
 async def test_a_recorded_measurement_with_an_unclosed_parenthesis_is_an_error(
     state_no_sim, work_dir
 ):
-    """LTspice 26 refused this deck at line 7 and ran nothing
-    (log/meas_bad_syntax). The directive check
+    """LTspice 26 refused this deck at line 7 and ran nothing, XVII ran it
+    without that measurement (log/meas_bad_syntax). The directive check
     refuses it, as it does a .meas named for a constant, and as the linter's
     meas-unclosed-paren-ltspice rule does."""
     source = FIXTURES_DIR / "ltspice_recorded" / "inputs" / "log" / "meas_bad_syntax.cir"
@@ -1009,7 +1187,7 @@ async def test_a_recorded_measurement_with_an_unclosed_parenthesis_is_an_error(
     assert finding["at"]["line"] == 7
     assert finding["subject"].startswith(".meas tran broken")
     detail = finding["evidence"]["detail"]
-    assert "LTspice refuses such a deck before the run" in detail
+    assert "LTspice 26 refuses such a deck before the run" in detail
     assert "Add the ) that closes the ( it opens." in detail
 
 

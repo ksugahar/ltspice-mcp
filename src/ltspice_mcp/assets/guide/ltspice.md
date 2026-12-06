@@ -10,7 +10,7 @@ description: >
 
 This section covers decks. For the LTspice program itself (a keyboard
 shortcut, a menu, the waveform viewer, the `.asc` file format), LTspice 26.1
-and later installs its own reference, which `inspect(kind="simulator_docs")`
+and later installs its own reference, which `inspect(queries=[{"kind": "simulator_docs"}])`
 lists and reads. Prefer it to memory for anything about using the LTspice
 window.
 
@@ -77,7 +77,7 @@ Boolean: >0.5 is True, ≤0.5 is False.
 **Math functions:**
 - Trig: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y,x)`, `hypot(y,x)`.
   In a B source an angle is in radians. Inside a `.meas` it is in degrees with
-  LTspice's default settings. There `atan2(1,1)` is 45 and
+  the default settings of LTspice 26 and XVII. There `atan2(1,1)` is 45 and
   `cos(pi)` is 0.998497, the cosine of 3.14 degrees, so
   `INTEG V(out)*cos(2*pi*f*time)` integrates against a waveform 57 times
   slower than intended. `ph()` in a `.meas` gives degrees too. The `.meas`
@@ -188,13 +188,19 @@ branch) instead of trusting `status: completed`.
 | `baudrate=<rate>` | Enable eye diagram plotting |
 | `plotwinsize=0` | Store every computed point of a transient (no waveform compression) |
 
-A transient's raw flags say whether waveform compression was on. The flag
-shows the setting, not that points were dropped: LTspice stored every point of
-a recorded 1 mV RC charge over 5 ms with compression on.
-`coarse_compressed_waveform` says when the widest gap between stored points
-spans more than 5% of the transient's duration and is wider than the maximum
-step a job's deck gives `.tran`. Add `.options plotwinsize=0` before measuring
-a small or slow signal.
+LTspice XVII compresses a transient's waveform by default. It stored a 1 mV
+RC charge over 5 ms in 13 points, even with a 50 us maximum step. Its own
+`.meas` results read points that raw does not hold: they came within 0.25% of
+the uncompressed run's, while a trapezoid over the 13 stored points was 0.41%
+below its `AVG` and interpolation at 1 ms 1.15% below its `FIND`. In that
+recording, XVII's `.meas` was the closer value. LTspice 26
+stored every point of the same run with compression on, though its raw's flags
+also say compression was on. When a recipe or a read takes samples from a
+compressed XVII transient, the reply says so in `observations`
+(`compressed_transient`). On either build, `coarse_compressed_waveform` says
+when the widest gap between stored points spans more than 5% of the
+transient's duration and is wider than the maximum step a job's deck gives
+`.tran`. Add `.options plotwinsize=0` before measuring a small or slow signal.
 
 ## Subcircuits
 
@@ -210,7 +216,10 @@ C1 out 0 {C}
   the path, quoted or not: `.lib my models/amp.lib` reads `my models/amp.lib`.
   LTspice has no library sections, so `.lib file section` makes it look for a
   file named `file section`, and `run_experiments` refuses that deck (lint
-  `lib-section-ltspice`).
+  `lib-section-ltspice`). It refuses too a `.lib` of a file that declares
+  sections (`.lib tt` ... `.endl tt`): LTspice reads the file's own `.lib tt`
+  as a file named `tt`, finds none and runs nothing. Include a file that
+  holds only the section's cards.
 - Model aliasing: `.model 3904 ako: 2N3904` — inherit and override parameters.
 
 
@@ -219,45 +228,52 @@ C1 out 0 {C}
 ### Encodings: the micro sign and 8-bit decks
 
 - **Micro sign**: LTspice writes the `u` suffix as µ in saved files and
-  exported netlists, writes it in UTF-8 and reads it back.
+  exported netlists. LTspice 24 writes it in UTF-8 and reads it back; LTspice
+  XVII reads the file as cp1252 and drops the scale, so `23µ` runs as 23.
   `run_experiments` stages decks with `u`; write `u` in any deck you run
   elsewhere. `verify_circuit` reports µ suffixes (`value_suffix_micro_sign`)
-  in a netlist as one observation per file. An `.asc`'s exported netlist,
-  where LTspice writes µ however the sheet spells it, gets no such
-  observation. A suffix that shows the
+  in a netlist as one observation per file. It reports a warning per value
+  instead only when the file is not cp1252 and an LTspice XVII would read it,
+  because the session's LTspice is XVII or the netlist shows XVII exported
+  it. In an `.asc`'s exported netlist, where both builds write µ however the
+  sheet spells it, only that warning is reported. A suffix that shows the
   file was decoded in the wrong encoding (`value_suffix_mojibake`, such as
   `Âµ`) is an error; any other symbol (`value_suffix_nonascii`, such as `10Ω`)
   is a warning, read as the bare number. These checks run on a netlist and on
   an `.asc`'s exported netlist.
 - **8-bit decks**: LTspice reads a deck that is not UTF-8 as Latin-1. Byte
-  0x85 (an ellipsis in a Western editor) ends the line, and a node named with
-  a byte from 0x80 to 0x9F is refused. The linter warns of both
+  0x85 (an ellipsis in a Western editor) ends the line on LTspice 24 and
+  later, and a node named with a byte from 0x80 to 0x9F is refused by LTspice
+  26 and saved under a control character by XVII. The linter warns of both
   (`byte-85-ltspice`, `node-control-byte-ltspice`); save decks as UTF-8.
 
 ### `.meas` names, values and analyses
 
 - **`.meas` names**: `e`, `k`, `pi` and `q` are constants of the expression
-  evaluator and cannot name a measurement. LTspice refuses the whole deck.
-  `run_experiments` refuses them before the run
+  evaluator and cannot name a measurement. LTspice 26 refuses the whole deck and
+  XVII skips that measurement. `run_experiments` refuses them before the run
   (`meas-name-ltspice`), as do `verify_circuit`'s `syntax` check and
   `edit_schematic`'s directives (`meas_reserved_name`). `time`, `temp` and
   `boltz` are accepted.
-- **`.meas` syntax**: LTspice refused a `.meas` with a parenthesis left
-  open and ran nothing.
+- **`.meas` syntax**: LTspice 26 refused a `.meas` with a parenthesis left
+  open and ran nothing; XVII ran that deck without the measurement.
   `run_experiments` refuses such a `.meas` before the run
   (`meas-unclosed-paren-ltspice`), `verify_circuit`'s `syntax` check reports
   it as a `directive_syntax` error, and `edit_schematic` will not write it.
 - **Values**: digits after a scale letter or `R` are the fraction (`1k5` is
   1500, `4R7` is 4.7, `2M2` is 2.2m), and any other letters after the number
   are ignored (`2Hz` is 2, `9V1` is 9). `M` is milli wherever it stands, so
-  `1MHz` is a millihertz. `8%` is an error.
+  `1MHz` is a millihertz. `8%` is an error on LTspice 24 and later.
 - **One analysis per deck**: two of `.tran`, `.ac`, `.dc` and `.noise` stop
   LTspice before it runs (`.op` may appear with one), and `vdb()`, `phase()`
   and `group_delay()` are not `.meas` functions. `run_experiments` refuses
   both decks (`analysis-count-ltspice`, `meas-function-ltspice`).
-- **A failed step**: in a stepped measurement table LTspice prints `failed`
-  for a step whose measurement failed, which replies name in
-  `failed_measurements`.
+- **A failed step on XVII**: in a stepped measurement table XVII prints `0`
+  where LTspice 24 and later print `failed`, which replies name in
+  `failed_measurements`. XVII prints a crossing at 0 s as `0` too, so a `0`
+  in its table is not taken as the result: the step's value is null and
+  replies name it under `not_established`. A log read by path whose files
+  name no build may be XVII's and is read the same way.
 
 ### Frequency response analysis (`.fra`)
 
@@ -268,18 +284,21 @@ C1 out 0 {C}
   beside `other_raws.op`, the transient's operating point. `other_raw: "fra_1"`
   reads it by job and case in `analyze_results` (on a job source),
   `run_experiments`' attached `analyze` block, `plot_waveform`,
-  `inspect(kind="results")` and `api.load_raw`; its path reads it too. A
+  `inspect(queries=[{"kind": "results", "job_id": ...}])` and `api.load_raw`; its path reads it too. A
   stepped FRA run's results file holds each step's sweep in turn, and the
-  server reads it one step at a time, as it reads a stepped `.ac`. Which
-  way the analyzer faces decides whether `gain_N` is the loop gain the
-  `stability` recipe takes, its negative, its reciprocal or its negative
-  reciprocal, and that is not established from the results; with the
-  analyzer facing as in the one recorded run, `stability` on `-gain_1` gives
-  the crossover and phase margin LTspice prints at the end of the log.
-  `stability` on these results compares its margin with that printed one: an
-  observation `fra_margin_differs` gives both and names the form whose margin
-  agrees, and `fra_margin_not_checked` says the log held none to compare.
-  Read that observation before trusting the margin.
+  server reads it one step at a time, as it reads a stepped `.ac`.
+  `gain_N` is the voltage at the analyzer's first node over the voltage at
+  its second, so swapping the two nodes turns it into its reciprocal. Placed
+  as `@1 a b` with `a` the output that drives the loop and `b` the rest of
+  the loop, `gain_1` is the negative of the loop gain the `stability` recipe
+  takes: read `stability` on `-gain_1`, which gives the crossover and phase
+  margin LTspice prints at the end of the log. Facing the other way
+  (`@1 b a`), the loop gain is `-1/gain_1`, and LTspice prints the crossover
+  and phase margin as `inf`. `stability` on these results compares its
+  margin with the printed one: an observation `fra_margin_differs` gives both
+  and names the form whose margin agrees, and `fra_margin_not_checked` says
+  the log held no finite one to compare. Read that observation before
+  trusting the margin. LTspice XVII 17.0 has no FRA and refuses the analyzer.
 
 ### `startup`, text of several lines, A-devices and multipliers
 
@@ -287,15 +306,21 @@ C1 out 0 {C}
   from zero. ngspice has no equivalent keyword.
 - **Text of more than one line**: a sheet holds a line break in a TEXT as
   `\n` and a backslash as `\\`; a `\n` inside a path such as `C:\new` is a
-  line break too. On export, LTspice splits a directive at each line break
-  into cards of its own, and writes a comment as one netlist comment, its line
+  line break too. On export, both builds split a directive at each line break
+  into cards of its own, and write a comment as one netlist comment, its line
   breaks as `\n` and its backslashes doubled. `edit_schematic` takes a text
   as it is to read, a line break as a line break, and writes its backslashes
   doubled, so a path in a directive stays whole.
 - **A-devices** (mixed-signal primitives such as `SRflop`, `Counter`, `OTA`)
   are LTspice's own, netlisted with prefix `A`. An A-device's description and
   the parameters it takes are attributes of its symbol, which
-  `inspect(kind="symbol")` lists.
+  `inspect(queries=[{"kind": "symbol", "name": ...}])` lists.
+- A pin of an A-device with nothing on it is exported as node 0, exactly as a
+  pin on ground, so the two simulate alike. What node 0 does depends on the
+  terminal. On LTspice's own AND gate, with input 1 at 1 V and input 2 on node
+  0, the output stays high (V(y) = 0.999 V into 1k), so that input does not
+  pull the output low; and the eighth terminal on node 0 carries the output
+  current to ground.
 - **`*!LTspice: <directive>`** is read as a directive, not a comment, despite
   the `*`.
 - **Area multipliers**: an undocumented `m=<value>` works on R, Q and J as well

@@ -639,7 +639,7 @@ ENV_OVERRIDES: dict[str, str] = {
     # A native Windows path, drive colon and all, beside a family-qualified
     # POSIX one: ';' separates entries on every platform.
     "LTSPICE_MCP_SIMULATOR_EXECUTABLES": (
-        "LT25=C:\\Program Files\\ADI\\LTspice25\\LTspice.exe; ngspice:nightly=/opt/env/ngspice;"
+        "XVII=C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe; ngspice:nightly=/opt/env/ngspice;"
     ),
     "LTSPICE_MCP_NGBEHAVIOR": "  hsa  ",
     "LTSPICE_MCP_LTSPICE_INI": "/opt/env/established.ini",
@@ -654,7 +654,9 @@ ENV_OVERRIDES: dict[str, str] = {
     "LTSPICE_MCP_ANALYSIS_BUDGET_S": "21.5",
     "LTSPICE_MCP_DEFAULT_BUDGET": "3300",
     "LTSPICE_MCP_RESULT_SET_TTL_HOURS": "72",
+    "LTSPICE_MCP_MAX_STORED_ANSWERS_MB": "1200",
     "LTSPICE_MCP_OPEN_PLOT": "yes",
+    "LTSPICE_MCP_CHECK_LOG_PAIRING": "true",
     "LTSPICE_MCP_ATTACH_PLOT": "0",
     "LTSPICE_MCP_MAX_ESTIMATED_POINTS": "7654321",
     "LTSPICE_MCP_MAX_RAW_MB": "256",
@@ -683,7 +685,7 @@ enabled = ["NGspice", " LTspice "]
 ngbehavior = "  kipsa  "
 
 [simulator.executables]
-lt25 = 'C:\\Program Files\\ADI\\LTspice25\\LTspice.exe'
+xvii = 'C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe'
 "NGspice:Dev" = "/opt/toml/ngspice-dev"
 
 [simulator.executables.ltspice]
@@ -705,7 +707,9 @@ max_points = 555
 analysis_budget_s = 12.5
 default_budget = 2500
 result_set_ttl_hours = 48
+max_stored_answers_mb = 750
 open_plot = false
+check_log_pairing = false
 attach_plot = true
 
 [logging]
@@ -756,17 +760,17 @@ class TestLoadCoversEveryKey:
             "enabled_simulators": ["ngspice", "ltspice"],
             "simulator_exe": Path("/opt/toml/ngspice"),
             "simulator_executables": {
-                "lt25": Path("C:\\Program Files\\ADI\\LTspice25\\LTspice.exe"),
+                "xvii": Path("C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe"),
                 "ngspice:dev": Path("/opt/toml/ngspice-dev"),
                 "ltspice:lt24": Path("C:/Program Files/ADI/LTspice/LTspice.exe"),
             },
             "ltspice_ini": Path("/opt/toml/established.ini"),
             "hidden_desktop": False,
             "ngbehavior": "kipsa",
-            "working_dir": Path.cwd().resolve(),
+            "working_dir": Path.cwd(),
             # Anchored when the config is built: on Windows a path without a
-            # drive is on the resolved working directory's drive.
-            "allowed_paths": [Path.cwd().resolve() / p for p in ("/tmp/toml-a", "/tmp/toml-b")],
+            # drive names the current drive's folder.
+            "allowed_paths": [Path("/tmp/toml-a").absolute(), Path("/tmp/toml-b").absolute()],
             "max_parallel_sims": 6,
             "max_experiment_cases": 77,
             "default_timeout": 45.5,
@@ -777,7 +781,9 @@ class TestLoadCoversEveryKey:
             # timing: data; a setting read back, which nothing waits on
             "analysis_budget_s": 12.5,
             "result_set_ttl_hours": 48.0,
+            "max_stored_answers_mb": 750.0,
             "open_plot": False,
+            "check_log_pairing": False,
             "attach_plot": True,
             "default_budget": 2500,
             "log_level": "DEBUG",
@@ -805,16 +811,14 @@ class TestLoadCoversEveryKey:
             "enabled_simulators": ["ltspice", "xyce"],
             "simulator_exe": Path("/opt/env/ltspice"),
             "simulator_executables": {
-                "lt25": Path("C:\\Program Files\\ADI\\LTspice25\\LTspice.exe"),
+                "xvii": Path("C:\\Program Files\\LTC\\LTspiceXVII\\XVIIx64.exe"),
                 "ngspice:nightly": Path("/opt/env/ngspice"),
             },
             "ltspice_ini": Path("/opt/env/established.ini"),
             "hidden_desktop": True,
             "ngbehavior": "hsa",
             "working_dir": Path("/tmp/env-working-dir").resolve(),
-            "allowed_paths": [
-                Path("/tmp/env-working-dir").resolve() / p for p in ("/tmp/env-a", "/tmp/env-b")
-            ],
+            "allowed_paths": [Path("/tmp/env-a").absolute(), Path("/tmp/env-b").absolute()],
             "max_parallel_sims": 9,
             "max_experiment_cases": 88,
             "default_timeout": 99.5,
@@ -825,7 +829,9 @@ class TestLoadCoversEveryKey:
             # timing: data; a setting read back, which nothing waits on
             "analysis_budget_s": 21.5,
             "result_set_ttl_hours": 72.0,
+            "max_stored_answers_mb": 1200.0,
             "open_plot": True,
+            "check_log_pairing": True,
             "attach_plot": False,
             "default_budget": 3300,
             "log_level": "ERROR",
@@ -877,12 +883,14 @@ class TestLoadCoversEveryKey:
             "LTSPICE_MCP_ANALYSIS_BUDGET_S": "0",  # exclusive minimum
             "LTSPICE_MCP_DEFAULT_BUDGET": "-1",
             "LTSPICE_MCP_RESULT_SET_TTL_HOURS": "0",  # exclusive minimum
+            "LTSPICE_MCP_MAX_STORED_ANSWERS_MB": "49",  # below the bound
             "LTSPICE_MCP_MAX_ESTIMATED_POINTS": "0",
             "LTSPICE_MCP_MAX_RAW_MB": "0",
             "LTSPICE_MCP_LOG_LEVEL": "LOUD",
             "LTSPICE_MCP_TOOL_LISTING": "sparse",
             "LTSPICE_MCP_PERSIST_JOBS": "maybe",
             "LTSPICE_MCP_OPEN_PLOT": "sometimes",
+            "LTSPICE_MCP_CHECK_LOG_PAIRING": "perhaps",
             "LTSPICE_MCP_ATTACH_PLOT": "2",
             "LTSPICE_MCP_PRELOAD_RECENT_COUNT": "-2",
             "LTSPICE_MCP_RUN_CODE_MEMORY_MB": "0",
@@ -901,12 +909,14 @@ class TestLoadCoversEveryKey:
         assert snapshot["analysis_budget_s"] == 12.5
         assert snapshot["default_budget"] == 2500
         assert snapshot["result_set_ttl_hours"] == 48.0
+        assert snapshot["max_stored_answers_mb"] == 750.0
         assert snapshot["max_estimated_points"] == 1234567
         assert snapshot["max_raw_mb"] == 512
         assert snapshot["log_level"] == "DEBUG"
         assert snapshot["tool_listing"] == "compact"
         assert snapshot["persist_jobs"] is False
         assert snapshot["open_plot"] is False
+        assert snapshot["check_log_pairing"] is False
         assert snapshot["attach_plot"] is True
         assert snapshot["preload_recent_count"] == 3
         assert snapshot["run_code_memory_mb"] == 1024
@@ -920,11 +930,13 @@ class TestLoadCoversEveryKey:
             "LTSPICE_MCP_ANALYSIS_BUDGET_S",
             "LTSPICE_MCP_DEFAULT_BUDGET",
             "LTSPICE_MCP_RESULT_SET_TTL_HOURS",
+            "LTSPICE_MCP_MAX_STORED_ANSWERS_MB",
             "LTSPICE_MCP_MAX_ESTIMATED_POINTS",
             "LTSPICE_MCP_MAX_RAW_MB",
             "LTSPICE_MCP_LOG_LEVEL",
             "LTSPICE_MCP_PERSIST_JOBS",
             "LTSPICE_MCP_OPEN_PLOT",
+            "LTSPICE_MCP_CHECK_LOG_PAIRING",
             "LTSPICE_MCP_ATTACH_PLOT",
             "LTSPICE_MCP_PRELOAD_RECENT_COUNT",
             "LTSPICE_MCP_RUN_CODE_MEMORY_MB",

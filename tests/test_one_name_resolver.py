@@ -6,13 +6,13 @@ told who reads the deck or wrote the result. Each test here sends one input
 through every path that takes a name and checks each against a recording or
 a live ngspice run:
 
-- a part LTspice exported as ``R§Load``, whose current LTspice names
+- a part LTspice exported as ``R§Load``, whose current both builds name
   ``I(Load)`` in an operating point (``export/load_name_op``) and in a
   transient (``export/load_name_tran``), which plot_waveform charts;
 - a subcircuit port named ``gnd`` in a deck for ngspice, which ngspice reads
   as ground (a live run);
-- a name inside nested subcircuits, which LTspice's ``.save`` takes only in
-  its own spelling (``raw/save_subckt_names*``).
+- a name inside nested subcircuits, which each LTspice build's ``.save``
+  takes only in its own spelling (``raw/save_subckt_names*``).
 """
 
 from __future__ import annotations
@@ -29,12 +29,14 @@ from spicelib.simulators.ngspice_simulator import NGspiceSimulator
 from ltspice_mcp.errors import ResultError
 from ltspice_mcp.lib.device_names import (
     device_address,
+    naming_disagreement,
     naming_for,
     section_sign_spellings,
     spelled_name,
 )
 from ltspice_mcp.lib.hierarchy import load_hierarchy
 from ltspice_mcp.lib.raw_header import preflight_raw
+from ltspice_mcp.lib.raw_parser import raw_writer_command
 from ltspice_mcp.lib.simulator_build import Producer
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools import analysis, experiments
@@ -203,7 +205,7 @@ async def test_a_port_named_gnd_is_ground_to_every_reader_of_an_ngspice_deck(
     assert [n["name"] for n in rows[("X2", "R1")]["nodes"]] == ["c", "0"]
 
 
-# --- A name inside nested subcircuits ---------------------------------------
+# --- A name inside nested subcircuits, on each LTspice build ----------------
 
 #: The recorded decks that .save a current and a node inside subcircuits, by
 #: whether they spell each instance with its X.
@@ -217,9 +219,10 @@ def stored(build: str, case_id: str) -> set[str]:
 
 
 def build_stores_its_own(build: str, saves: list[str]) -> None:
-    """Each of ``saves`` names a trace of the run spelled with each X, which
-    ``build`` stores."""
-    traces = stored(build, SAVE_SPELLINGS[True])
+    """Each of ``saves`` names a trace of the run spelled for ``build``,
+    which stores what its own spelling names and nothing the other's names."""
+    own = SAVE_SPELLINGS[rec.generation(build) != "xvii"]
+    traces = stored(build, own)
     for save in saves:
         assert save.casefold() in traces, (save, sorted(traces))
 
@@ -287,25 +290,67 @@ async def test_run_experiments_spells_nested_names_for_the_build_that_runs(
 
 
 @pytest.mark.parametrize(
-    ("producer", "read_as"),
+    ("producer", "xvii", "read_as", "noted"),
     [
-        (Producer("ltspice", "LTspice 26.0.2 for Windows", "LTspice.exe"), "LTspice 26"),
-        (Producer("ltspice", "LTspice 24.0.12 for Windows", "LTspice.exe"), "LTspice 26"),
-        (Producer("ltspice", "LTspice 27.0.1 for Windows", "LTspice.exe"), "LTspice 26"),
-        (Producer("ltspice", None, "LTspice.exe"), "LTspice 26"),
-        (Producer("ngspice", "ngspice-42", "/usr/bin/ngspice"), "ngspice"),
+        (
+            Producer("ltspice", "LTspice 26.0.2 for Windows", "LTspice.exe"),
+            False,
+            "LTspice 26",
+            False,
+        ),
+        (Producer("ltspice", None, "C:/LTC/XVIIx64.exe"), True, "LTspice XVII", False),
+        (
+            Producer("ltspice", "Linear Technology Corporation LTspice XVII", None),
+            True,
+            "LTspice XVII",
+            False,
+        ),
+        (Producer("ltspice", None, "C:/LTC/scad3.exe"), True, "LTspice XVII", True),
+        (
+            Producer("ltspice", "LTspice 24.0.12 for Windows", "LTspice.exe"),
+            False,
+            "LTspice 26",
+            True,
+        ),
+        (
+            Producer("ltspice", "LTspice 27.0.1 for Windows", "LTspice.exe"),
+            False,
+            "LTspice 26",
+            True,
+        ),
+        (Producer("ltspice", None, "LTspice.exe"), False, "LTspice 26", True),
+        (Producer("ngspice", "ngspice-42", "/usr/bin/ngspice"), False, "ngspice", False),
     ],
 )
-def test_a_builds_spelling_comes_from_its_producer(producer: Producer, read_as: str):
-    """Every LTspice build from 24 on writes each instance with its X, and is
-    read as the recorded one."""
-    assert naming_for(producer).read_as == read_as
+def test_a_builds_spelling_comes_from_its_producer(
+    producer: Producer, xvii: bool, read_as: str, noted: bool
+):
+    """XVII and IV write each instance without its X, every build from 24 on
+    with it; a build with no recording is read as its nearest recorded one,
+    and the answer says so."""
+    naming = naming_for(producer)
+    assert (naming.xvii, naming.read_as, naming.note is not None) == (xvii, read_as, noted)
+
+
+@pytest.mark.parametrize("build", rec.BUILDS)
+def test_each_builds_executable_is_read_with_the_spelling_its_raw_is_written_in(build: str):
+    """Each recorded build's executable gives the spelling its raw is written
+    in, so a run on it reports no disagreement; read as the other build, it
+    does."""
+    command = raw_writer_command(rec.recorded(build, f"{SAVE_SPELLINGS[True]}.raw"))
+    program = f"C:/install/{rec.manifest(build)['executable']['name']}"
+    reported = None if rec.generation(build) == "xvii" else "LTspice 26.1.1 for Windows"
+    own = naming_for(Producer("ltspice", reported, program)).xvii
+    assert naming_disagreement(own, command) is None
+    said = naming_disagreement(not own, command)
+    assert said is not None and "names each subcircuit instance" in said
 
 
 @pytest.mark.parametrize(
     ("producer", "trace", "device"),
     [
         (Producer("ltspice", "LTspice 26.1.1", None), "xa:xin:mid", "xa:xin:mtail"),
+        (Producer("ltspice", None, "XVIIx64.exe"), "a:in:mid", "xa:xin:mtail"),
         (Producer("ngspice", None, None), "xa.xin.mid", "m.xa.xin.mtail"),
     ],
 )
@@ -321,7 +366,7 @@ def test_a_section_sign_name_has_the_parts_own_name_and_the_bare_one():
     assert section_sign_spellings("I(R1)") == ()
 
 
-async def test_inspect_says_how_a_build_no_run_has_named_is_spelled(config: Any, work_dir: Path):
+async def test_inspect_says_how_a_build_with_no_recording_is_spelled(config: Any, work_dir: Path):
     """An LTspice whose build no run has named yet is spelled as LTspice 26,
     and the hierarchy's profile says so."""
     deck = work_dir / "nested.cir"
@@ -336,6 +381,53 @@ async def test_inspect_says_how_a_build_no_run_has_named_is_spelled(config: Any,
     assert result["ok"], result
     profile = result["data"]["profile"]
     assert profile["names_read_as"] == "LTspice 26"
+    assert "not known until a run on it names itself" in profile["names_note"]
+
+
+async def test_a_run_whose_raw_is_spelled_otherwise_than_its_deck_was_read_says_so(
+    config: Any, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An XVII under another name that has not run before is read as LTspice
+    26 when its job is submitted (it names no build yet). The job records that
+    spelling, the record keeps it, and an XVII raw from that job's run, which
+    writes each instance without its X, is reported against it; a job on an
+    executable named as XVII is not. The run is not submitted: the check is
+    the runner's, given the job and a case holding XVII's recorded raw."""
+    from types import SimpleNamespace
+
+    from spicelib.simulators.ltspice_simulator import LTspice
+
+    from ltspice_mcp.lib.experiment_runner import ExperimentRunner
+    from ltspice_mcp.lib.experiment_store import deserialize_job, serialize_job
+    from ltspice_mcp.lib.store import OwnerLiveness
+
+    monkeypatch.setattr(ExperimentRunner, "submit_netlist", lambda *a, **k: object())
+    deck = work_dir / "nested.cir"
+    deck.write_bytes((INPUTS / f"{SAVE_SPELLINGS[True]}.cir").read_bytes())
+    raw = work_dir / "run.raw"
+    raw.write_bytes(rec.recorded("ltspice17", f"{SAVE_SPELLINGS[True]}.raw").read_bytes())
+    for program, disagrees in (("C:/tools/lt.exe", True), ("C:/LTC/XVIIx64.exe", False)):
+        launcher = type(LTspice.__name__, (LTspice,), {"spice_exe": [program]})
+        state = SessionState.create(config, available={"ltspice": launcher})
+        args = RunExperimentsInput.model_validate(
+            {
+                "request_id": f"spelled-{disagrees}",
+                "circuits": [{"path": str(deck)}],
+                "execution": {"wait_s": 0},
+                "lint": "off",
+            }
+        )
+        await handle_run_experiments(args, state)
+        (job,) = state.all_jobs.values()
+        assert job.deck_names_xvii is (not disagrees)
+        reread = deserialize_job(serialize_job(job), job.store_path, liveness=OwnerLiveness.ALIVE)
+        assert reread.deck_names_xvii is job.deck_names_xvii
+        case = job.cases[0]
+        case.raw_file = raw
+        before = len(case.observations)
+        await ExperimentRunner._check_raw_names(SimpleNamespace(job=job), case)  # type: ignore[arg-type]
+        codes = [o["code"] for o in case.observations[before:]]
+        assert codes == (["raw_names_disagree"] if disagrees else []), program
 
 
 def test_a_section_sign_device_names_neither_part_where_both_names_are_there(
@@ -346,22 +438,22 @@ def test_a_section_sign_device_names_neither_part_where_both_names_are_there(
     from ltspice_mcp.lib.metrics import filter_operating_point
 
     alone = {"currents": {"I(Load)": 1.0, "I(R1)": 2.0}}
-    assert filter_operating_point(alone, "R§Load", schematic=False)
+    assert filter_operating_point(alone, "R§Load", xvii=False, schematic=False)
     assert alone["currents"] == {"I(Load)": 1.0}
     both = {"currents": {"I(Load)": 1.0, "I(RLoad)": 3.0}}
-    assert not filter_operating_point(both, "R§Load", schematic=False)
+    assert not filter_operating_point(both, "R§Load", xvii=False, schematic=False)
 
 
 def test_a_hierarchy_cursor_does_not_change_when_a_run_names_the_build():
-    """A run naming the build changes neither the profile a cursor and a
-    native record are bound to nor the reply."""
+    """The note on a build no run has named goes once a run names it; the
+    profile a cursor and a native record are bound to stays the same."""
     from ltspice_mcp.lib.hierarchy import SemanticProfile
 
     before = SemanticProfile.of(Producer("ltspice", None, "C:/LT/LTspice.exe"), None)
     after = SemanticProfile.of(Producer("ltspice", "LTspice 26.1.1", "C:/LT/LTspice.exe"), None)
-    assert before.reply() == after.reply()
+    assert before.reply() != after.reply()
     assert before.record() == after.record()
-    assert set(before.record()) == {"simulator", "ngbehavior", "evaluation_context"}
+    assert set(before.record()) == {"simulator", "ngbehavior", "evaluation_context", "xvii_names"}
 
 
 def test_the_lint_reads_an_ngspice_deck_in_the_runs_mode_when_told_none():
@@ -390,3 +482,54 @@ def test_a_port_ngspice_reads_as_ground_binds_nothing_to_the_floating_check():
     assert validate_netlist_bias_topology(cards, LTSPICE_READER) == []
     floating = validate_netlist_bias_topology(cards, SemanticProfile("ngspice", "hsa"))
     assert floating and "'b'" in str(floating[0]["message"]), floating
+
+
+async def test_a_later_job_on_the_same_executable_does_not_change_an_earlier_jobs_check(
+    config: Any, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Two jobs on a renamed XVII: the first is read as LTspice 26 (no run
+    has named the build), and its run reports XVII. The second is then read
+    as XVII. The first job's raw is still held to the spelling its own decks
+    were read with, and is reported; the second's agrees."""
+    from types import SimpleNamespace
+
+    from spicelib.simulators.ltspice_simulator import LTspice
+
+    from ltspice_mcp.lib.experiment_runner import ExperimentRunner
+
+    monkeypatch.setattr(ExperimentRunner, "submit_netlist", lambda *a, **k: object())
+    deck = work_dir / "nested.cir"
+    deck.write_bytes((INPUTS / f"{SAVE_SPELLINGS[True]}.cir").read_bytes())
+    raw = work_dir / "run.raw"
+    raw.write_bytes(rec.recorded("ltspice17", f"{SAVE_SPELLINGS[True]}.raw").read_bytes())
+    launcher = type(LTspice.__name__, (LTspice,), {"spice_exe": ["C:/tools/lt.exe"]})
+    state = SessionState.create(config, available={"ltspice": launcher})
+
+    async def submit(request_id: str) -> Any:
+        args = RunExperimentsInput.model_validate(
+            {
+                "request_id": request_id,
+                "circuits": [{"path": str(deck)}],
+                "execution": {"wait_s": 0},
+                "lint": "off",
+            }
+        )
+        known = set(state.all_jobs)
+        await handle_run_experiments(args, state)
+        (job_id,) = set(state.all_jobs) - known
+        return state.all_jobs[job_id]
+
+    async def reported(job: Any) -> list[str]:
+        case = job.cases[0]
+        case.raw_file = raw
+        before = len(case.observations)
+        await ExperimentRunner._check_raw_names(SimpleNamespace(job=job), case)  # type: ignore[arg-type]
+        return [o["code"] for o in case.observations[before:]]
+
+    first = await submit("first")
+    assert first.deck_names_xvii is False
+    first.cases[0].simulator_version = "Linear Technology Corporation LTspice XVII"
+    second = await submit("second")
+    assert second.deck_names_xvii is True
+    assert await reported(first) == ["raw_names_disagree"]
+    assert await reported(second) == []

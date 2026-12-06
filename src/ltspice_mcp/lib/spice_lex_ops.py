@@ -456,8 +456,10 @@ def value_suffix_sites(cards: Iterable[SpiceCard]) -> list[ValueSuffixSite]:
 #: Why a micro sign's meaning depends on its reader, said once for every
 #: surface that reports one (the linter, verify_circuit, staging).
 MICRO_SIGN_READERS = (
-    "LTspice writes a micro sign in UTF-8 (C2 B5) and reads it back as micro; "
-    "'u' is micro in every encoding and to every simulator."
+    "LTspice 24 and later write a micro sign in UTF-8 (C2 B5) and read it back as "
+    "micro; LTspice XVII decodes a deck as cp1252, reads those two bytes as 'Âµ' "
+    "and drops the scale without a diagnostic. 'u' is micro in every encoding and "
+    "to every simulator."
 )
 
 
@@ -490,8 +492,8 @@ def section_sign_names(ref: str) -> tuple[str, ...]:
     """The other names of an instance LTspice exported with its section sign.
 
     ``R§Load`` is ``RLoad`` without the marker, as an ngspice copy of the deck
-    names it (``without_section_sign``) and ``verify_circuit`` reports it, and
-    ``Load``, the part's own name on the sheet, which LTspice's results use
+    names it (``without_section_sign``), and ``Load``, the part's own name on
+    the sheet, which LTspice's results use
     (``I(Load)``, recorded ``deck/section_sign_*``). A reference without the
     marker has no other name.
     """

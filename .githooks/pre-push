@@ -3,11 +3,4 @@
 # file revisions those updates would introduce before any network push.
 set -euo pipefail
 repo=$(git rev-parse --show-toplevel)
-# The scanner needs the standard library only, so a machine without uv runs it
-# with its own Python. With neither, exec fails and the push stops.
-if command -v uv >/dev/null 2>&1; then
-  python=(uv run --no-sync python)
-else
-  python=(python)
-fi
-exec "${python[@]}" "$repo/scripts/privacy_scan.py" pre-push "${1:-origin}" "${2:-}"
+exec uv run --no-sync python "$repo/scripts/privacy_scan.py" pre-push "${1:-origin}" "${2:-}"

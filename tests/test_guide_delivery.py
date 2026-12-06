@@ -388,7 +388,7 @@ class TestSectionContent:
             ("ngspice", "## .save Directive"),
             ("ngspice", "LTspice vs ngspice"),
             ("schematics", "## Building and editing a sheet"),
-            ("schematics", '`edit_schematic(path=..., base="blank")` starts a new sheet'),
+            ("schematics", '`edit_schematic(path=..., base="blank", ops=[...])` starts a new sheet'),
             ("python", "detach=True"),
             # The paragraph opening this subsection was once split off into
             # another section, leaving it to start mid-sentence.
@@ -492,10 +492,10 @@ class TestSectionContent:
         ):
             assert tool in text, f"the tools section never names {tool}"
 
-    def test_the_core_states_the_micro_sign_rule(self):
+    def test_the_core_states_the_micro_sign_rule_by_version(self):
         core = " ".join(guide.read().split())
-        assert "Write micro as `u`: it is micro in every encoding and to every simulator" in core
-        assert "LTspice writes µ in UTF-8 in saved files and reads it back" in core
+        assert "LTspice 24 writes µ in UTF-8 and reads it back" in core
+        assert "LTspice XVII misreads that µ and drops the scale" in core
 
 
 class TestMismatchExemplarMatchesTheEngineUnit:

@@ -122,7 +122,9 @@ def _error(
     if directory is None:
         return
     # Serialize after truncating, then shrink further for JSON escaping overhead.
-    message = f"{type(error).__name__}: {error}"[:limit]
+    # A refusal kept under its own class still names the class it was told as.
+    name = getattr(type(error), "parser_type_name", None)
+    message = f"{name if isinstance(name, str) else type(error).__name__}: {error}"[:limit]
     # An error the caller is told about as it is (a read too large, a signal
     # not in the result) names its own code, and its message is its own words.
     named = getattr(type(error), "parser_code", None)
@@ -210,6 +212,8 @@ def _darwin_base() -> int:
 
 
 def _set_limit(name: str, which: int, value: int, base: int) -> None:
+    if sys.platform == "win32":
+        raise RuntimeError("_set_limit: POSIX-only parser containment, not on Windows")
     import resource
 
     try:
@@ -259,6 +263,8 @@ def _darwin_limits(memory: int) -> int:
     outside it. Both values of each limit are set: a soft limit alone could be
     raised back to the hard one.
     """
+    if sys.platform == "win32":
+        raise RuntimeError("_darwin_limits: POSIX-only parser containment, not on Windows")
     import resource
 
     base = _darwin_base()
@@ -272,6 +278,8 @@ def _darwin_limits(memory: int) -> int:
 
 def _prove_limit(name: str, which: int, value: int) -> None:
     """The limit reads back as ``value`` for both its soft and hard values."""
+    if sys.platform == "win32":
+        raise RuntimeError("_prove_limit: POSIX-only parser containment, not on Windows")
     import resource
 
     current = resource.getrlimit(which)
@@ -281,6 +289,8 @@ def _prove_limit(name: str, which: int, value: int) -> None:
 
 def _prove_over_budget(memory: int) -> None:
     """A mapping one page over the budget is refused."""
+    if sys.platform == "win32":
+        raise RuntimeError("_prove_over_budget: POSIX-only parser containment, not on Windows")
     size = memory + mmap.PAGESIZE
     try:
         mapping = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE)
@@ -294,6 +304,8 @@ def _prove_over_budget(memory: int) -> None:
 
 def _prove_under_budget(memory: int) -> None:
     """A mapping of the budget less an allowance succeeds; it is released at once."""
+    if sys.platform == "win32":
+        raise RuntimeError("_prove_under_budget: POSIX-only parser containment, not on Windows")
     size = memory - _proof_allowance(memory)
     try:
         mapping = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE)
@@ -307,6 +319,8 @@ def _prove_under_budget(memory: int) -> None:
 
 def _prove_no_fork() -> None:
     """A trial fork is refused; run while the worker has one thread."""
+    if sys.platform == "win32":
+        raise RuntimeError("_prove_no_fork: POSIX-only parser containment, not on Windows")
     try:
         pid = os.fork()  # noqa: TID251 - the trial that proves the worker cannot fork
     except OSError:
@@ -323,6 +337,8 @@ def _fill_owner_pipe(fd: int) -> None:
     ``SIGPIPE`` is restored to its default first, so a write to the pipe once
     its last reader is gone ends the process without running any Python.
     """
+    if sys.platform == "win32":
+        raise RuntimeError("_fill_owner_pipe: POSIX-only parser containment, not on Windows")
     import fcntl
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -352,6 +368,8 @@ def _start_owner_thread(fd: int, deadline: float) -> threading.Thread:
     and leaves it waiting for the GIL; ``SIGPIPE`` stays deliverable to it.
     If ``write`` ever returns or raises, it ends the worker.
     """
+    if sys.platform == "win32":
+        raise RuntimeError("_start_owner_thread: POSIX-only parser containment, not on Windows")
     ready = threading.Event()
 
     def own() -> None:
@@ -426,9 +444,7 @@ def _darwin_owner_proof(thread: threading.Thread, deadline: float) -> None:
         if status == 0:
             info = _DlInfo()
             found = dladdr(state[pc_index] & mask, ctypes.byref(info))
-            symbol = (
-                info.dli_sname.decode("ascii", "replace") if found and info.dli_sname else None
-            )
+            symbol = info.dli_sname.decode("ascii", "replace") if found and info.dli_sname else None
         else:
             symbol = f"thread_get_state failed ({status})"
         if run_state == 3 and symbol in {"write", "__write_nocancel"}:  # TH_STATE_WAITING
@@ -448,6 +464,8 @@ def _darwin_containment(memory: int, owner_fd: int) -> None:
     one thread; then the owner pipe and its thread, proved asleep in
     ``write``. Any failure raises ``ContainmentFailed`` naming the step.
     """
+    if sys.platform == "win32":
+        raise RuntimeError("_darwin_containment: POSIX-only parser containment, not on Windows")
     import resource
 
     with _step("allocator"):
@@ -472,12 +490,8 @@ def _containment_reply(error: ContainmentFailed) -> dict[str, Any]:
     """The reply line for a failed containment, its message cut to fit one reply."""
     message = str(error)
     while True:
-        reply = {
-            "status": "error",
-            "code": "ownership_failed",
-            "message": message,
-            "pid": os.getpid(),
-        }
+        reply = {"status": "error", "code": "ownership_failed", "message": message,
+                 "pid": os.getpid()}
         if len(json.dumps({"version": 1, **reply}, separators=(",", ":"))) < _REPLY_BYTES:
             return reply
         message = message[: len(message) // 2]
@@ -521,6 +535,60 @@ def _request(packet: bytes, size: int) -> tuple[dict[str, Any], Path]:
     return request, directory
 
 
+def _held() -> int | None:
+    """This process's memory as its limit counts it: the address space on Linux
+    and macOS, the private commit on Windows; None when it cannot be read."""
+    try:
+        if sys.platform == "linux":
+            with open("/proc/self/status", "rb") as status:
+                for line in status:
+                    if line.startswith(b"VmSize:"):
+                        return int(line.split()[1]) * 1024
+            return None
+        if sys.platform == "darwin":
+            return _darwin_base()
+        if sys.platform == "win32":
+            class Counters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.c_ulong),
+                    ("PageFaultCount", ctypes.c_ulong),
+                    *((name, ctypes.c_size_t) for name in (
+                        "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                        "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                        "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
+                        "PrivateUsage",
+                    )),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.K32GetProcessMemoryInfo.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
+            ]
+            kernel32.K32GetProcessMemoryInfo.restype = ctypes.c_int
+            counters = Counters()
+            counters.cb = ctypes.sizeof(Counters)
+            if not kernel32.K32GetProcessMemoryInfo(
+                kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+            ):
+                return None
+            return int(counters.PrivateUsage)
+    except Exception:
+        return None
+    return None
+
+
+def _memory(baseline: list[int | None]) -> dict[str, Any]:
+    """A reply's pid and memory figures: what the worker holds now, and on its
+    first reply the baseline a kept worker is measured against."""
+    held = _held()
+    figures: dict[str, Any] = {"pid": os.getpid(), "held": held}
+    if not baseline:
+        baseline.append(held)
+        figures["baseline"] = held
+    return {name: value for name, value in figures.items() if value is not None}
+
+
 def _decoder(
     directory: Path | None,
     memory: int,
@@ -550,6 +618,7 @@ def _decoder(
     os.close(silent)
     worker = None
     first = True
+    baseline: list[int | None] = []
     while True:
         call_directory = directory
         try:
@@ -575,9 +644,13 @@ def _decoder(
             return 0
         except BaseException as error:
             _error(call_directory, error, errors)
+            if getattr(type(error), "parser_keeps", False) is True:
+                # A refusal the worker classified leaves it as clean as before.
+                _reply(replies, {"status": "refused", **_memory(baseline)})
+                continue
             _reply(replies, {"status": "error", "pid": os.getpid()})
             return 1
-        _reply(replies, {"status": "done", "pid": os.getpid()})
+        _reply(replies, {"status": "done", **_memory(baseline)})
 
 
 def _reap_tree(child: subprocess.Popen[bytes], grace: float) -> bool:
@@ -725,9 +798,9 @@ def _relay(data: bytes, target: Any) -> None:
 
 def main() -> int:
     require_containment_platform()
-    mode, directory, memory, size, errors, deadline, grace, module, guardian_pid, *rest = sys.argv[
-        1:
-    ]
+    mode, directory, memory, size, errors, deadline, grace, module, guardian_pid, *rest = (
+        sys.argv[1:]
+    )
     control = Path(directory) if directory else None
     args = (control, int(memory), int(size), int(errors), float(deadline))
     if mode == "guardian" and sys.platform == "linux":

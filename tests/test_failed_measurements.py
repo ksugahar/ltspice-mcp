@@ -21,6 +21,7 @@ recorded as ``raw/fra_step``) is there too, its reason quoting the text.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 import shutil
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from ltspice_mcp.config import ServerConfig
 from ltspice_mcp.lib.log_parser import printed_measurements, read_log_text
 from ltspice_mcp.lib.raw_parser import build_simulation_summary
 from ltspice_mcp.state import SessionState
@@ -35,12 +37,21 @@ from tests import _ltspice_recorded as rec
 from tests.conftest import LIVENESS_S, SyncApi, dispatched, replaying_simulator
 from tests.ltspice_recorder import INPUTS
 
+
+@pytest.fixture
+def config(config: ServerConfig) -> ServerConfig:
+    """Some cases are staged beside the raw of another recording (``raw/step_tran``,
+    ``raw/ac``). The log then names another run than the raw beside it, so the
+    pairing check (covered in ``tests/test_log_pairing.py``) is off here."""
+    return dataclasses.replace(config, check_log_pairing=False)
+
+
 pytestmark = pytest.mark.asyncio
 
-_FAIL_LINE = re.compile(r"""^Measurement "(\w+)" FAIL'ed""", re.M)
+_FAIL_LINE = re.compile(r"""^Measurement "([^"]+)" FAIL'ed""", re.M)
 _WHEN_LINE = re.compile(r"^(\w+): [^\r\n=]*=([^\r\n]*?) AT ", re.M)
 _TABLE = re.compile(r"^Measurement: (\S+)\r?\n(.*?)(?=\r?\n\s*\r?\n|\Z)", re.M | re.S)
-_FAILED_ROW = re.compile(r"^\s*(\d+)\tfailed\s*$", re.M)
+_FAILED_ROW = re.compile(r"^\s*(\d+)\tfailed(?:\t[^\r\n]*)?\s*$", re.M)
 
 
 def _printed_failed(log: Path) -> list[str]:
@@ -163,13 +174,14 @@ async def test_every_route_names_the_measurements_ltspice_printed_failed(
     work_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """``log/meas_when_threshold_ac``: LTspice 26 prints the thresholds of
-    ``f_expr``, ``f_meas`` and ``f_param`` as expressions and fails none. The
-    unreadable ones are named failed on no route."""
+    """``log/meas_when_threshold_ac``: XVII prints ``f_param`` FAIL'ed, and
+    both builds print the thresholds of ``f_expr`` and ``f_meas`` (and
+    LTspice 26 that of ``f_param``) as expressions. The FAIL'ed one is named
+    failed on every route, and the unreadable ones on none."""
     recorded_log = rec.recorded(build, "log/meas_when_threshold_ac.log")
     failed, unreadable = _printed_failed(recorded_log), _printed_unreadable(recorded_log)
     assert unreadable and not set(failed) & unreadable
-    assert not failed
+    assert bool(failed) == (rec.generation(build) == "xvii")
     log = work_dir / "when.log"
     shutil.copyfile(recorded_log, log)
     raw = log.with_suffix(".raw")
@@ -258,15 +270,16 @@ async def test_a_step_ltspice_printed_failed_is_named_on_that_steps_row(
     LTspice 26 prints ``failed`` in the row of that step (the third) of
     ``s_when``'s table. The log's measurements name it failed at that step,
     and so do that step's row, and no other step's, and the row over every
-    step."""
+    step. XVII prints 0 there, which names no failure: the step's value is
+    not established, so it is null and named as such, not as failed."""
     log = work_dir / "meas_step.log"
     shutil.copyfile(rec.recorded(build, "log/meas_step.log"), log)
-    failed = ["s_when"]
+    failed = ["s_when"] if rec.generation(build) == "current" else []
     api = SyncApi(state_no_sim)
 
     read = await asyncio.to_thread(lambda: api.measurements(log))
     assert read["failed_measurements"] == failed
-    assert read["measurements"]["s_when"].get("failed_steps") == [2]
+    assert read["measurements"]["s_when"].get("failed_steps") == ([2] if failed else None)
     page = await dispatched(
         state_no_sim,
         "inspect",
@@ -284,6 +297,7 @@ async def test_a_step_ltspice_printed_failed_is_named_on_that_steps_row(
     rows = [row["value"] for row in reply["results"]["m"]["per_run"]["items"]]
     assert [_failed(row) for row in rows] == [[], [], failed]
     assert [row["measured"]["s_when"] is None for row in rows] == [False, False, True]
+    assert ["not_established" in row for row in rows] == [False, False, not failed]
     assert all("not_finite" not in row for row in rows)
     whole = await dispatched(
         state_no_sim,
@@ -307,9 +321,10 @@ async def test_a_measurement_failed_at_one_step_is_named_alike_on_every_route(
     selected; ``inspect``; the analysis ``run_experiments`` attaches, in its
     receipt and as ``jobs`` returns it; and the Python API. Each names
     ``s_when`` failed where it reads the whole run, and at the third step
-    where it reads one step."""
+    where it reads one step. XVII prints 0 there, and every route names
+    none."""
     deck, raw, log = _stepped_run(build, work_dir)
-    failed = ["s_when"]
+    failed = ["s_when"] if rec.generation(build) == "current" else []
     each_step = [[], [], failed]
     # What each route names failed over the whole run, and at each step.
     whole: dict[str, list[str]] = {}
@@ -481,7 +496,8 @@ async def test_a_measurement_taken_at_some_steps_was_produced(build: str, tmp_pa
     requested = {"meas": ["s_when", "s_max"], "four": []}
     stepped = rec.decode_log(build, "log/meas_step", tmp_path / "stepped")
     summary = build_simulation_summary(raw, stepped, requested=requested)
-    assert summary.get("failed_measurements", []) == ["s_when"]
+    current = rec.generation(build) == "current"
+    assert summary.get("failed_measurements", []) == (["s_when"] if current else [])
     assert not [o for o in summary["observations"] if o["code"] == "unmet_request"]
 
     failed = rec.decode_log(build, "log/meas_failed", tmp_path / "failed")
@@ -532,7 +548,7 @@ async def test_each_null_of_a_row_is_named_once_by_why(
     """In every recorded log that prints a measurement, the log's measurements
     name as failed exactly those the log printed as failed, and a recipe row,
     over every step or of one, names each of its nulls in one place: failed,
-    unreadable or not finite."""
+    unreadable, not finite or not established."""
     build, _, case_id = recorded.partition("/")
     log = work_dir / f"{Path(case_id).name}.log"
     shutil.copyfile(rec.recorded(build, f"{case_id}.log"), log)
@@ -568,6 +584,10 @@ async def test_each_null_of_a_row_is_named_once_by_why(
             continue
         nulls = {name for name, number in value["measured"].items() if number is None}
         unreadable = set(value.get("unreadable", {}))
+        # A 0 that XVII printed in a step's row is held back: XVII prints 0
+        # where LTspice 26 prints failed (log/meas_when_step_fails).
+        held = set(value.get("not_established", {}))
+        assert build == "ltspice17" or not held, held
         assert failed <= nulls
-        assert nulls <= failed | unreadable
-        assert not failed & unreadable
+        assert nulls <= failed | unreadable | held
+        assert not failed & (unreadable | held)

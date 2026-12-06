@@ -33,11 +33,11 @@
 # ngbehavior = "hsa"
 
 # Additional executables of one simulator family. Select one per call with
-# execution.simulator = "<family>:<name>"; the plain family name still runs
+# execution.simulator = "ltspice:<name>"; the plain family name still runs
 # the executable above. The family is taken from the file name. If the file
 # name does not identify it, write the key as "family:name". Each executable
 # is probed at startup.
-# executables = {"ngspice:44" = "C:/ngspice-44/bin/ngspice_con.exe"}
+# executables = {xvii = "C:/Program Files/LTC/LTspiceXVII/XVIIx64.exe"}
 
 [security]
 # Sandbox. Every path given to a tool must be inside one of these
@@ -84,9 +84,15 @@
 # default_budget = 4000
 # Hours a cut reply's stored answer can be read on, and an analyze_results
 # result set read only from files is kept; one read from jobs lives as its jobs.
+# A change keeps the expiry of answers stored before it.
 # result_set_ttl_hours = 24.0
+# Megabytes cut replies' stored answers may hold together; past it the answers
+# that expire first are removed first, sparing any under ten minutes old
+# max_stored_answers_mb = 500.0
 # Open plot_waveform's chart in a local browser window (a call's open wins)
 # open_plot = true
+# Read nothing from a log that names another run than the raw beside it
+# check_log_pairing = true
 # Attach a PNG of plot_waveform's chart for a vision model (needs the
 # raster extra; a call's attach_plot wins)
 # attach_plot = false
@@ -94,8 +100,8 @@
 [tools]
 # How much of each tool definition the tool list includes. "compact"
 # (the default) advertises the tools with the per-argument descriptions
-# removed, read on demand through inspect(kind="reference"); "full"
-# advertises them as registered. Both give the same capabilities.
+# removed, read on demand through inspect(queries=[{"kind": "reference"}]);
+# "full" advertises them as registered. Both give the same capabilities.
 # listing = "compact"
 # run_code = false removes the tool that runs a Python snippet with the
 # Python API in scope (loops over runs, numpy on samples). The snippet has

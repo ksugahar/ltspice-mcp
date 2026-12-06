@@ -92,9 +92,9 @@ def _api_reference_call(tool: str) -> re.Pattern[str]:
 
 
 def _reference_lookup(query: str | None = None) -> re.Pattern[str]:
-    pattern = r"inspect\(\s*kind\s*=\s*['\"]reference['\"]"
+    pattern = r"inspect\(queries=\[\{['\"]kind['\"]: ['\"]reference['\"]"
     if query is not None:
-        pattern += rf"\s*,\s*query\s*=\s*['\"]{re.escape(query)}['\"]"
+        pattern += rf", ['\"]query['\"]: ['\"]{re.escape(query)}['\"]"
     return re.compile(pattern)
 
 
@@ -621,7 +621,6 @@ class TestOutputSchemaCoverage:
 _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # Three arguments and a flat reply; the description carries the namespace,
     # the caps and the authority statement, which is most of it.
-    "knowhow": 2600,
     "run_code": 2600,
     # Variations, attached analysis, and the receipt row shape. The attached
     # recipes advertise their metric names and a pointer, not a second copy of
@@ -645,7 +644,7 @@ _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # pointers name the section they mean ("guide section 'tools'") instead of
     # the whole document. Measured 15,433.
     # Raised by about 110 characters so execution.simulator can name one of
-    # several builds of a family ('ngspice:44'): the two-member enum became
+    # several builds of a family ('ltspice:xvii'): the two-member enum became
     # a pattern, and the description says where the names are listed.
     # Measured 15,544.
     # Raised by about 50 characters so the pattern names all four families
@@ -676,7 +675,12 @@ _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # Raised by about 50 characters for a pointer from variations to the guide
     # section that states a case's id and the order of cases, which a caller
     # may write ids against before the job runs. Measured 17,587.
-    "run_experiments": 17590,
+    # Raised by about 65 characters for the job_id and resume_request_id its
+    # field descriptions now give the jobs calls they suggest, which the tool
+    # refused without them. Measured 17,652.
+    # The recipe pointer is now built by the one helper that writes inspect
+    # calls, with JSON quoting. Measured 17,656.
+    "run_experiments": 17656,
     # Five actions, each advertised as its own branch: one flat property list
     # could not say which action takes which field, so it said nothing and the
     # server decided after the fact. Stating it costs roughly 2.3 KB more.
@@ -746,7 +750,12 @@ _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # size, in one call instead of loading every run's time axis into numpy;
     # its reduce, field and spec let a sweep be judged on its smallest step.
     # Measured 22,110.
-    "analyze_results": 22150,
+    # Raised by about 55 characters for the queries list its reference
+    # pointers now carry: the flat inspect(kind=...) they named is refused.
+    # Measured 22,204.
+    # Raised by about 35 characters: the reference pointers are built by the
+    # one helper that writes inspect calls, with JSON quoting. Measured 22,238.
+    "analyze_results": 22238,
     # Ten query kinds, each with its own argument shape — including the
     # reference lookup, which is what a session on the compact listing uses to
     # learn a branch's fields at all.
@@ -779,8 +788,8 @@ _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # not answer, and a client that cannot read files had no way to the
     # vendor's own account of them. Its name and cursor arguments are most of
     # the cost. Measured 11,246.
-    # Raised by about 85 characters so a hierarchy query could name the LTspice
-    # build its spellings are for, when an older build's .save took a name
+    # Raised by about 85 characters so a hierarchy query can name the LTspice
+    # build its spellings are for ('ltspice:xvii'): XVII's .save takes a name
     # inside a subcircuit only without each instance's X. Measured 11,331.
     # Raised by about 225 characters for the results query's other_raw, which
     # reads a case's FRA results or a transient's operating point by job and
@@ -799,7 +808,10 @@ _SURFACE_BUDGET_CHARS: dict[str, int] = {
     # eight-name enum) and the guide query's heading, which ask for one
     # placement's pins or one heading's part instead of all eight or the whole
     # section. Measured 12,540.
-    "inspect": 12545,
+    # Raised by about 200 characters for ``letter_unknown``, which names the
+    # sheet parts a prefix filter could not place because their element letter
+    # is undecided, instead of dropping them silently. Measured 12,743.
+    "inspect": 12745,
     # The typed op union — twelve ops, each its own branch — plus the compare
     # object, in its one spelling. Rendering lives on verify_circuit, whose
     # policy is the more capable one, so no render argument is advertised here.
@@ -1001,13 +1013,13 @@ class TestDormantRecipeWireStubs:
 
     def test_reference_still_renders_the_stubbed_field_trees(self):
         from ltspice_mcp.api import _reference
-        from ltspice_mcp.lib.recipes import DORMANT_POINTER
+        from ltspice_mcp.lib.recipes import dormant_pointer
 
         text = _reference.reference("analyze_results")
         # The catalogue renders from the live models; the wire stub appearing
         # here would mean the renderer started reading the advertised schema —
         # exactly the regression that would also erase the field trees.
-        assert DORMANT_POINTER not in text
+        assert dormant_pointer("noise_integral") not in text
         for metric, fields in {
             "noise_integral": ("from_hz", "to_hz"),
             "periodic": ("signal", "window"),

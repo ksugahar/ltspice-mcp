@@ -30,6 +30,7 @@ from ltspice_mcp.errors import (
     ResultError,
     ResultFileNotFoundError,
     ResultHoldsNoPointError,
+    ResultHoldsNoSignalError,
 )
 from ltspice_mcp.lib.decoded_log import DecodedLog
 from ltspice_mcp.lib.decoded_raw import DecodedRaw
@@ -205,6 +206,7 @@ def load_artifacts_sync(
             "metadata_bytes": METADATA_BYTES,
         },
         "chosen": chosen,
+        "check_log_pairing": state.config.check_log_pairing,
     }
     try:
         _check_active(deadline, cancel)
@@ -213,13 +215,6 @@ def load_artifacts_sync(
         stamps = _source_stamps(admitted)
         if not source.trusted_job_artifact:
             _refuse_missing(admitted, stamps, require_raw=require_raw)
-        elif require_raw and stamps is not None and stamps[_ROLES.index("raw")] == ABSENT:
-            # The capture's own words, without a parser process: a failed call
-            # ends the kept one, which a sweep with no raws paid for each case.
-            reason = unavailable_inputs({"raw": False}, require_raw=True)
-            raise ResultError(
-                f"Failed to parse result file {source.raw}: FileNotFoundError: {reason}"
-            )
         stamp_key = (
             None if stamps is None else json.dumps([admitted, stamps, policy], sort_keys=True)
         )
@@ -358,7 +353,7 @@ def _load(
             deadline=deadline,
             limits=PROCESS_LIMITS,
             cancel=cancel,
-            warm=state.results.warm_parser(PROCESS_LIMITS, directory.parent),
+            warm=state.results.warm_parser(PROCESS_LIMITS),
         )
         reaped = True
         _check_active(deadline, cancel)
@@ -394,6 +389,8 @@ def _load(
             raise AnalysisDeadlineExceeded("Artifact parsing exceeded its deadline") from exc
         if exc.code == "raw_holds_no_point":
             raise ResultHoldsNoPointError(f"{label}: {exc}", show_hint=False) from exc
+        if exc.code == "raw_holds_no_signal":
+            raise ResultHoldsNoSignalError(f"{label}: {exc}", show_hint=False) from exc
         if exc.code in ("signals_not_found", "window_refused"):
             raise ResultError(f"{label}: {exc}", show_hint=False) from exc
         if exc.code == "too_large":

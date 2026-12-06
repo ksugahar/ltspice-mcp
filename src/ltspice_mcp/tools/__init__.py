@@ -20,7 +20,6 @@ from . import (  # noqa: F401
     schematic_edit,
     verify,
     run_code,
-    knowhow,
 )
 
 # isort: on
@@ -38,7 +37,6 @@ ADVERTISED_ORDER: tuple[str, ...] = (
     "inspect",
     "edit_schematic",
     "verify_circuit",
-    "knowhow",
     "run_code",
 )
 

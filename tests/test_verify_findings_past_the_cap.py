@@ -1,7 +1,7 @@
 """verify_circuit sends every finding when its reply fits, and stores the
 answer and says how to read the rest when it does not.
 
-Design principle "A short reply, the data behind an id" (``docs/DESIGN.md``):
+Design principle "Jobs and results are stored on disk and requests are repeatable" (``docs/DESIGN.md``):
 the findings are cut by the presenter (``lib/presenter.py``) only when the
 reply is over the reply target (``[analysis] default_budget``), never at a
 number per rule. A cut reply stores the complete answer and names three ways
@@ -170,8 +170,6 @@ async def test_no_target_sends_every_finding(config, work_dir):
 
 
 async def test_a_reply_over_the_target_is_cut_and_names_three_ways_on(state_no_sim, work_dir):
-    # The server adds its one reminder of the guide after the reply is cut.
-    state_no_sim.guide_read = True
     deck = _netlist(work_dir, OVER)
 
     data = await dispatched(state_no_sim, "verify_circuit", path=str(deck))

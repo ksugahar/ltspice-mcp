@@ -279,78 +279,6 @@ async def test_a_per_run_limit_past_the_page_cap_is_held_and_said(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("fixture", "chosen", "told"),
-    [
-        ("ltspice_step_tran", {}, True),
-        ("ltspice_step_tran", {"all_steps": True}, False),
-        ("ltspice_tran_rc", {}, False),
-    ],
-)
-async def test_a_stepped_run_read_at_its_first_step_says_so(
-    state_no_sim: SessionState,
-    work_dir: Path,
-    fixture: str,
-    chosen: dict[str, Any],
-    told: bool,
-):
-    """With no step chosen, only the first step was read and nothing said it."""
-    raw = stage_recorded_fixture(work_dir, fixture)
-    data = await _analyze(
-        state_no_sim, raw, [{"key": "s", "metric": "signal_stats", "signal": "V(out)"}], **chosen
-    )
-    said = [w for w in data["results"]["s"].get("warnings", []) if "the first one only" in w]
-    assert bool(said) is told
-    assert all("beside 'recipes'" in w and "not inside a recipe" in w for w in said)
-
-
-@pytest.mark.asyncio
-async def test_bode_point_reads_a_run_of_one_frequency_at_that_frequency(
-    state_no_sim: SessionState,
-    work_dir: Path,
-):
-    """``.ac list 100`` is the whole answer at 100 Hz, and none elsewhere."""
-    raw = work_dir / "one.raw"
-    lines = [
-        "Title: t",
-        "Date: d",
-        "Plotname: AC Analysis",
-        "Flags: complex",
-        "No. Variables: 2",
-        "No. Points: 1",
-        "Command: LTspice 26.1.1 for Windows",
-        "Variables:",
-        "\t0\tfrequency\tfrequency",
-        "\t1\tV(a)\tvoltage",
-        "Values:",
-        "0\t100,0",
-        "\t0,-0.5",
-        "",
-    ]
-    raw.write_text("\n".join(lines), encoding="utf-8")
-    recipes = [
-        {"key": "at", "metric": "bode_point", "signal": "V(a)", "at_hz": 100},
-        {"key": "off", "metric": "bode_point", "signal": "V(a)", "at_hz": 110},
-        {"key": "bw", "metric": "bode_filter", "signal": "V(a)"},
-    ]
-    data = await _analyze(state_no_sim, raw, recipes, include={"per_run": True})
-    value = data["results"]["at"]["per_run"]["items"][0]["value"]
-    assert value["magnitude_db"] == pytest.approx(-6.0206, abs=1e-4)
-    assert "no gain at 110 Hz" in str(data["failures"])
-    assert "need at least 3" in str(data["failures"])
-
-
-@pytest.mark.asyncio
-async def test_an_expression_of_an_operating_point_is_named_as_one(
-    state_no_sim: SessionState,
-    work_dir: Path,
-):
-    raw = _hierarchical_op_raw(work_dir)
-    data = await _analyze(state_no_sim, raw, [{"key": "v", "metric": "value", "expr": "-V(out)"}])
-    assert "reads as an expression" in data["failures"][0]["message"]
-
-
-@pytest.mark.asyncio
 async def test_a_source_without_a_label_is_named_after_its_file(
     state_no_sim: SessionState,
     work_dir: Path,
@@ -463,33 +391,6 @@ async def test_spec_verdict_incomplete_matrix(
     assert verdict["verdict"] == expected
     assert verdict["pass_count"] == 1
     assert verdict["fail_count"] == 0
-
-
-def test_a_summary_row_keeps_its_range_and_fourier_tables():
-    """A summary is read for its range and its .four tables, so the lean row
-    keeps them with the AC bandwidth; the trace list, which can be long, comes
-    only with include.fields."""
-    from ltspice_mcp.tools.analyze import _row_renderer
-
-    fourier = [{"signal": "V(out)", "thd": 16.5, "harmonics": [{"number": 1}]}]
-    value = {
-        "sim_type": "Transient Analysis",
-        "point_count": 10,
-        "range": {"time_start": 0.0, "time_end": 0.025},
-        "signals": ["time", "V(out)"],
-        "fourier": fourier,
-        "ac_bandwidth_metrics": {"f_3db": 1000.0},
-    }
-    row = _row_renderer(None, metric="summary")({"circuit": "c", "value": value})
-    assert row["value"] == {
-        "sim_type": "Transient Analysis",
-        "point_count": 10,
-        "range": {"time_start": 0.0, "time_end": 0.025},
-        "fourier": fourier,
-        "ac_bandwidth_metrics": {"f_3db": 1000.0},
-    }
-    full = _row_renderer(["value"], metric="summary")({"circuit": "c", "value": value})
-    assert full["value"]["signals"] == ["time", "V(out)"]
 
 
 def test_a_null_include_reads_as_omitted(work_dir: Path):
@@ -2268,61 +2169,6 @@ async def test_the_bias_point_survives_the_default_answer_channel(
     assert value["device_op_points"]["@m.x1.m1[gm]"] == pytest.approx(3.1e-3)
 
 
-def _resonant_ac_raw(work_dir: Path, f0: float = 1000.0, q: float = 10.0) -> Path:
-    """A second-order low-pass AC raw whose one peak is at ``f0`` with ``q``."""
-    raw = work_dir / "resonant_ac.raw"
-    points = []
-    for index in range(1201):
-        f = 10.0 ** (1 + 4 * index / 1200)
-        s = 1j * f / f0
-        h = 1 / (s * s + s / q + 1)
-        points.append(f"{index}\t{f:.16e},0.0\n\t{h.real:.16e},{h.imag:.16e}\n")
-    raw.write_text(
-        "Title: * resonant\nDate: Thu Jul 10 12:00:00 2026\n"
-        "Plotname: AC Analysis\nFlags: complex\nNo. Variables: 2\n"
-        f"No. Points: {len(points)}\nOffset: 0.0000000000000000e+00\n"
-        "Command: Linear Technology Corporation LTspice\nVariables:\n"
-        "\t0\tfrequency\tfrequency\n\t1\tV(out)\tvoltage\n"
-        "Values:\n" + "".join(points),
-        encoding="utf-8",
-    )
-    return raw
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["values", "per_run"])
-async def test_listed_answers_survive_the_default_row(
-    surface: str, state_no_sim: SessionState, work_dir: Path
-):
-    """The peaks of a resonance and the corners of an ac_structure ARE the
-    answer, and both are lists: a row cut to its scalar leaves said one peak
-    was found and gave neither its frequency nor its Q."""
-    raw = _resonant_ac_raw(work_dir)
-    recipes = [
-        {"key": "peak", "metric": "resonance", "signal": "V(out)"},
-        {"key": "shape", "metric": "ac_structure", "signal": "V(out)"},
-    ]
-    include: dict[str, Any] = {"per_run": {"limit": 10}} if surface == "per_run" else {}
-
-    data = await _analyze(state_no_sim, raw, recipes, include=include)
-
-    def value(key: str) -> dict[str, Any]:
-        entry = data["results"][key]
-        rows = entry["per_run"]["items"] if surface == "per_run" else entry["values"]
-        return rows[0]["value"]
-
-    (peak,) = value("peak")["peaks"]
-    assert peak["frequency_hz"] == pytest.approx(1000.0, rel=0.01)
-    assert peak["q_factor"] == pytest.approx(10.0, rel=0.02)
-    assert value("peak")["num_peaks_detected"] == 1
-    (corner,) = value("shape")["corners"]
-    assert corner["kind"] == "complex_pair"
-    assert corner["q"] == pytest.approx(10.0, rel=0.02)
-    # What the reply says elsewhere is not repeated in the row.
-    assert "warnings" not in value("peak")
-    assert "observations" not in value("shape")
-
-
 def _bare_device_op_raw(work_dir: Path) -> Path:
     """An .op raw proving a MOSFET is in the circuit and carrying no params for
     it — a deck run without ``.options logopinfo`` / without ``.save``."""
@@ -2460,7 +2306,7 @@ async def test_an_analysis_that_solves_no_bias_point_is_refused_by_name(
     refusals = [failure["message"] for failure in data["failures"]]
     assert any("Transfer Function" in message for message in refusals), refusals
     bias_refusal = next(message for message in refusals if "Transfer Function" in message)
-    assert "inspect(kind='results', view='table')" in bias_refusal
+    assert "inspect(queries=[{\"kind\": \"results\", \"job_id\": <job_id>, \"view\": \"table\"}])" in bias_refusal
     assert "value recipe" not in bias_refusal
     assert _answered_nothing(data["results"]["op"])
     assert {failure["where"] for failure in data["failures"]} == {"dut:0"}
@@ -3068,7 +2914,7 @@ async def test_every_metric_exposes_a_flat_numeric_headline(
 
 @pytest.mark.asyncio
 async def test_measurements_recipe_bins_the_distribution_on_request(
-    state_no_sim: SessionState,
+    unpaired_state_no_sim: SessionState,
     work_dir: Path,
 ):
     """Binning is reachable from the consolidated door, not just the legacy tool.
@@ -3080,13 +2926,13 @@ async def test_measurements_recipe_bins_the_distribution_on_request(
     shutil.copy(FIXTURES_DIR / "ltspice_step_when.log", raw.with_suffix(".log"))
 
     binned = await _analyze(
-        state_no_sim,
+        unpaired_state_no_sim,
         raw,
         [{"key": "m", "metric": "measurements", "histogram_bins": 3}],
         include={"per_run": {"limit": 3}},
     )
     unbinned = await _analyze(
-        state_no_sim,
+        unpaired_state_no_sim,
         raw,
         [{"key": "m", "metric": "measurements"}],
         include={"per_run": {"limit": 3}},
@@ -3124,26 +2970,18 @@ def _sweep_job(state: SessionState) -> str:
     return _meas_job(state, "exp_sweep_meas", _SWEEP_LOGS)
 
 
-def _failed_vfinal_log_text() -> str:
-    """A sweep run's log whose vfinal LTspice printed FAIL'ed, as LTspice 26
-    prints a measurement that failed whole (``log/meas_failed``), and whose
-    tcross it never printed."""
-    text = _SWEEP_LOGS[2].read_text(encoding="utf-8")
-    head, _measured = text.split("\nvfinal:", 1)
-    return f'{head}\nMeasurement "vfinal" FAIL\'ed\n'
-
-
 def _failed_vfinal_job(state: SessionState) -> str:
     """Three cases whose third has no vfinal.
 
-    The first two are cases of the recorded sweep. The third is the same log
-    with vfinal printed FAIL'ed and no tcross (:func:`_failed_vfinal_log_text`).
+    The first two are cases of the recorded sweep. The third is LTspice XVII's
+    log of the same FIND with V(out) missing from .save, which XVII reports as
+    FAIL'ed (LTspice 26 refuses that deck instead). That log holds no tcross.
     """
-    job_id = _meas_job(state, "exp_failed_vfinal", _SWEEP_LOGS)
-    log = state.all_jobs[job_id].cases[2].log_file
-    assert log is not None
-    log.write_text(_failed_vfinal_log_text(), encoding="utf-8")
-    return job_id
+    return _meas_job(
+        state,
+        "exp_failed_vfinal",
+        [*_SWEEP_LOGS[:2], recorded_ltspice.recorded("ltspice17", "deck/save_omits_meas.log")],
+    )
 
 
 def _meas_failed_sources(work_dir: Path) -> list[dict[str, Any]]:
@@ -3270,7 +3108,7 @@ async def test_a_failed_meas_stays_on_the_row_as_a_failure(
 
 @pytest.mark.asyncio
 async def test_a_stepped_runs_row_keeps_its_spread(
-    state_no_sim: SessionState,
+    unpaired_state_no_sim: SessionState,
     work_dir: Path,
 ):
     """Three .step iterations in one log are one row whose answer is the spread
@@ -3278,7 +3116,7 @@ async def test_a_stepped_runs_row_keeps_its_spread(
     raw = stage_recorded_fixture(work_dir, "ltspice_step_tran")
     shutil.copy(FIXTURES_DIR / "ltspice_step_when.log", raw.with_suffix(".log"))
     data = await _analyze(
-        state_no_sim,
+        unpaired_state_no_sim,
         raw,
         [{"key": "m", "metric": "measurements"}],
         include={"per_run": True},
@@ -3311,7 +3149,7 @@ async def test_a_reduction_counts_the_runs_that_gave_no_value(state_no_sim: Sess
     assert reduced["vfinal", "count"]["value"] == 2
     assert reduced["vfinal", "min"]["value"] == SWEEP_VFINAL[1]
     assert reduced["vfinal", "min"]["case_id"] == "case-0001"
-    # The run with no vfinal and the run whose log never had tcross are counted alike.
+    # The FAIL'ed run and the run whose log never had tcross are counted alike.
     assert {row["no_value_count"] for row in reduced.values()} == {1}
 
 
@@ -3419,7 +3257,7 @@ async def test_a_bare_multi_field_reduction_leaves_out_what_the_circuit_has_none
 
 @pytest.mark.asyncio
 async def test_field_narrows_a_keyed_recipes_reduction_to_that_key(
-    state_no_sim: SessionState,
+    unpaired_state_no_sim: SessionState,
     work_dir: Path,
 ):
     """'field' names one number on every recipe category, never two things.
@@ -3433,7 +3271,7 @@ async def test_field_narrows_a_keyed_recipes_reduction_to_that_key(
     shutil.copy(FIXTURES_DIR / "ltspice_step_when.log", raw.with_suffix(".log"))
 
     narrowed = await _analyze(
-        state_no_sim,
+        unpaired_state_no_sim,
         raw,
         [{"key": "m", "metric": "measurements", "field": "vfinal", "reduce": ["max"]}],
     )
@@ -3441,7 +3279,7 @@ async def test_field_narrows_a_keyed_recipes_reduction_to_that_key(
 
     # Absent, it still covers every key — that is what the description promises.
     every = await _analyze(
-        state_no_sim,
+        unpaired_state_no_sim,
         raw,
         [{"key": "m", "metric": "measurements", "reduce": ["max"]}],
     )
@@ -3790,7 +3628,7 @@ async def test_a_summary_that_caps_its_signal_list_names_the_call_that_lists_the
     (row,) = data["results"]["s"]["values"]
     summary = row["value"]
     assert summary["signals_truncated"] == len(names)
-    assert "inspect(kind='results', view='signals')" in summary["hint"]
+    assert "inspect(queries=[{'kind': 'results', 'path': ..., 'view': 'signals'}])" in summary["hint"]
 
     listed: list[str] = []
     cursor = None
@@ -3813,3 +3651,52 @@ async def test_a_summary_that_caps_its_signal_list_names_the_call_that_lists_the
         if cursor is None:
             break
     assert listed == names
+
+
+#: Every recipe that reads a stepped results file, one per kind of reader.
+_STEPPED_RAW_RECIPES = [
+    {"key": "value", "metric": "value", "expr": "V(out)", "at": "500u"},
+    {"key": "stats", "metric": "signal_stats", "signal": "V(out)"},
+    {"key": "edges", "metric": "edges", "signal": "V(out)"},
+    {"key": "periodic", "metric": "periodic", "signal": "V(out)"},
+    {"key": "thd", "metric": "thd", "signal": "V(out)"},
+    {"key": "wave", "metric": "waveform", "signals": ["V(out)"], "max_points": 5},
+]
+
+
+def _first_step_note(data: dict[str, Any]) -> dict[str, Any]:
+    (note,) = [o for o in data.get("observations", []) if o["code"] == "first_step_read"]
+    return note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recipe", _STEPPED_RAW_RECIPES, ids=lambda r: r["metric"])
+@pytest.mark.parametrize("route", ["handler", "python_api"])
+async def test_a_stepped_result_read_at_no_named_step_says_it_read_step_0_of_how_many(
+    state_no_sim: SessionState, work_dir: Path, recipe: dict[str, Any], route: str
+):
+    raw = stage_recorded_fixture(work_dir, "ltspice_step_tran")
+    if route == "handler":
+        data = await _analyze(state_no_sim, raw, [recipe])
+    else:
+        data = await asyncio.to_thread(
+            SyncApi(state_no_sim).analyze_results,
+            sources=[_source(raw)],
+            recipes=[recipe],
+        )
+    rows = data["results"][recipe["key"]]["values"]
+    assert rows and {row["step_index"] for row in rows} == {0}
+    note = _first_step_note(data)
+    assert note["evidence"] == {"step_index": 0, "step_counts": {"dut": 3}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selection", [{"step": {"axis": "r", "value": 22}}, {"all_steps": True}], ids=["step", "all_steps"]
+)
+async def test_a_named_step_or_every_step_adds_no_first_step_note(
+    state_no_sim: SessionState, work_dir: Path, selection: dict[str, Any]
+):
+    raw = stage_recorded_fixture(work_dir, "ltspice_step_tran")
+    data = await _analyze(state_no_sim, raw, [_STEPPED_RAW_RECIPES[0]], **selection)
+    assert not [o for o in data.get("observations", []) if o["code"] == "first_step_read"]

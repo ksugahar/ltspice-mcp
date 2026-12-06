@@ -25,9 +25,10 @@ settings of the person recording, so each case runs against a copy of the
 build's settings file with the keys that change a result removed
 (``BEHAVIOUR_KEYS``), which leaves the build on its own defaults. Three things
 about that switch were learned the hard way. It goes after the input: given
-first, LTspice 26 exits 0 having run nothing. The copy is never an empty
-file: a build that starts with one behaves as on first launch, and may then
-run its updater. And the input's path never holds the letters ``ini``: a
+first, LTspice 26 exits 0 having run nothing, and LTspice XVII opens its
+window instead of running the batch. The copy is never an empty file: a
+build that starts with one behaves as on first launch, and LTspice XVII then
+runs its updater. And the input's path never holds the letters ``ini``: a
 build then ignores the switch (``refuse_unread_settings``).
 
 **Nothing from the recording machine is kept.** Logs, exports and raw headers
@@ -53,6 +54,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
+import dataclasses
 import fnmatch
 import functools
 import hashlib
@@ -190,8 +192,9 @@ class Build:
     """One installed LTspice executable.
 
     ``label`` names the directory its recordings live in: ``ltspice`` and the
-    major version (``ltspice26``). ``generation`` is ``current``: the server
-    runs no other LTspice (``simulator_build.legacy_ltspice``).
+    major version (``ltspice26``; XVII is ``ltspice17``). ``generation`` is the
+    server's own answer (``simulator_build.which_ltspice``): ``xvii`` keeps
+    its settings and library in other places than every later build does.
     """
 
     exe: Path
@@ -205,21 +208,29 @@ class Build:
         appdata = os.environ.get("APPDATA")
         if not appdata:
             return None
-        path = Path(appdata) / "LTspice.ini"
+        name = "LTspiceXVII.ini" if self.generation == "xvii" else "LTspice.ini"
+        path = Path(appdata) / name
         return path if path.is_file() else None
 
     @property
     def library_root(self) -> Path | None:
         """The per-user library directory the build unpacks and reads."""
-        local = os.environ.get("LOCALAPPDATA")
-        if not local:
-            return None
-        root = Path(local) / "LTspice" / "lib"
+        if self.generation == "xvii":
+            root = Path.home() / "Documents" / "LTspiceXVII" / "lib"
+        else:
+            local = os.environ.get("LOCALAPPDATA")
+            if not local:
+                return None
+            root = Path(local) / "LTspice" / "lib"
         return root if root.is_dir() else None
 
 
 def file_version(exe: Path) -> str | None:
-    """The executable's version resource (``26.1.1.0``), or None off Windows."""
+    """The executable's version resource (``26.1.1.0``), or None off Windows.
+
+    LTspice XVII names its version in no file it writes, so the resource is the
+    only record of which XVII a recording came from.
+    """
     if sys.platform != "win32":
         return None
 
@@ -250,7 +261,10 @@ def identify_build(exe: Path, label: str | None = None) -> Build:
     exe = Path(exe)
     if not exe.is_file():
         raise RecorderError(f"not an executable file: {exe.name}")
-    from ltspice_mcp.lib.simulator_build import executable_file_version, legacy_ltspice
+    from ltspice_mcp.lib.simulator_build import (
+        executable_file_version,
+        which_ltspice,
+    )
 
     version = file_version(exe)
     # The server reads the version resource from the file on every platform;
@@ -260,11 +274,10 @@ def identify_build(exe: Path, label: str | None = None) -> Build:
         raise RecorderError(
             f"the server reads {exe.name}'s version as {read}, Windows as {version}"
         )
-    legacy = legacy_ltspice(str(exe))
-    if legacy is not None:
-        raise RecorderError(
-            f"{exe.name} is an LTspice before 24 ({legacy}); record LTspice 24 or later"
-        )
+    found = which_ltspice(str(exe), None)
+    if found is None or found.generation == "iv":
+        raise RecorderError(f"cannot tell which LTspice {exe.name} is")
+    generation = found.generation
     if label is None:
         if version is None:
             raise RecorderError(
@@ -273,7 +286,7 @@ def identify_build(exe: Path, label: str | None = None) -> Build:
         label = f"ltspice{version.split('.', 1)[0]}"
     if not re.fullmatch(r"[a-z0-9_]+", label):
         raise RecorderError(f"a build label is lowercase letters, digits and '_': {label!r}")
-    return Build(exe=exe, label=label, generation="current", file_version=version)
+    return Build(exe=exe, label=label, generation=generation, file_version=version)
 
 
 def _candidate_executables() -> list[Path]:
@@ -289,6 +302,7 @@ def _candidate_executables() -> list[Path]:
         if not root:
             continue
         found.append(Path(root) / "ADI" / "LTspice" / "LTspice.exe")
+        found.append(Path(root) / "LTC" / "LTspiceXVII" / "XVIIx64.exe")
     return found
 
 
@@ -642,7 +656,7 @@ _DATE = re.compile(
 )
 _ELAPSED = re.compile(r"(?m)^(Total elapsed time:[ \t]*)[\d.]+( seconds)")
 _THREADS = re.compile(r"(?m)^(Maximum thread count:[ \t]*)\d+")
-#: A build that times two matrix compilers reports the one it kept
+#: LTspice XVII times two matrix compilers and reports the one it kept
 #: ("Matrix Compiler2: 175 bytes object code size  0.0/0.0/[0.0]", or "off").
 #: Which one wins varies between runs of one deck, so the report is not kept.
 _COMPILER_REPORT = re.compile(r"(?m)^(Matrix Compiler\d:)[^\r\n]*")
@@ -664,9 +678,10 @@ def ansi_codec() -> str:
 def _eight_bit_codecs(ansi: str | None) -> tuple[str, ...]:
     """The codecs a local path is looked for in when the file is 8-bit.
 
-    LTspice 26 writes UTF-8. cp1252 and the machine's own code page are
-    searched as well: what this module removes and refuses should not rest on
-    every release having behaved as the recorded one does.
+    LTspice 26 writes UTF-8. LTspice XVII writes cp1252, whatever the
+    machine's code page is. The machine's own code page is searched as well:
+    what this module removes and refuses should not rest on every release
+    having behaved as the two recorded ones do.
     """
     return ("utf-8", "cp1252", ansi or ansi_codec())
 
@@ -677,8 +692,8 @@ def _spellings(path: str, ansi: str | None = None) -> set[str]:
     for codec in _eight_bit_codecs(ansi):
         with contextlib.suppress(UnicodeError, LookupError):
             spelled.add(path.encode(codec).decode("latin-1"))
-    # A cp1252 writer puts a question mark for each character cp1252 lacks,
-    # so a folder named in Chinese reaches its export as question marks.
+    # LTspice XVII writes a question mark for each character cp1252 lacks, so
+    # a folder named in Chinese reaches its export as question marks.
     spelled.add(path.encode("cp1252", "replace").decode("latin-1"))
     return spelled
 
@@ -942,6 +957,11 @@ _WM_LBUTTONDOWN = 0x0201
 _WM_LBUTTONUP = 0x0202
 _MK_LBUTTON = 0x0001
 _IDOK = 1
+#: The title of the box a build puts up, when its last update check is old,
+#: the question it asks there, and the answer a window case gives it.
+_UPDATE_PROMPT = "Web Sync"
+_UPDATE_QUESTION = "Do you want to update now?"
+_IDNO = 7
 #: The dialog the waveform window's Add Trace command opens, in both builds.
 _ADD_TRACES = "Add Traces to Plot"
 #: The menu labels a plot case uses besides its own steps.
@@ -1021,6 +1041,7 @@ def _user32() -> Any:
             [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
             wintypes.BOOL,
         ),
+        "GetDlgItem": ([wintypes.HWND, ctypes.c_int], wintypes.HWND),
         "SendMessageTimeoutW": (
             [
                 wintypes.HWND,
@@ -1122,6 +1143,11 @@ class _Waits:
     message box the case did not open, stops the case (``_CaseStop``); one that
     does neither within the case's ``timeout`` fails the recording, naming what
     it was waited on to do.
+
+    The one box a wait answers is the build's update prompt, which a build
+    puts up in its window when its last update check is old: it is answered
+    No, and ``dismissed`` keeps what it said (``_answer_update_prompt``).
+    ``top_level`` gives the build's top-level windows, where the prompt is.
     """
 
     def __init__(
@@ -1131,12 +1157,15 @@ class _Waits:
         build: Build,
         case: Case,
         timeout: float,
+        top_level: Callable[[], Sequence[int]],
     ) -> None:
         self.process = process
         self.boxes = boxes
+        self.top_level = top_level
         self.who = f"{case.case_id}: {build.exe.name}"
         self.timeout = timeout
         self.deadline = time.monotonic() + timeout
+        self.dismissed: list[str] = []
 
     def until(self, condition: Callable[[], Any], doing: str) -> Any:
         """What ``condition`` returns once it is true."""
@@ -1148,12 +1177,51 @@ class _Waits:
             if exit_code is not None:
                 raise _CaseStop(_Ended(stopped=False, exit_code=exit_code))
             box = self.boxes.look()
-            if box is not None:
+            if box is not None and not self._answer_update_prompt(box):
                 raise _CaseStop(_Ended(stopped=True, exit_code=None, dialog=box))
             if time.monotonic() >= self.deadline:
                 raise RecorderError(f"{self.who} did not {doing} in {self.timeout:.0f}s")
             # timing: looks at windows and files a GUI build is changing; neither signals
             time.sleep(0.25)
+
+    def _answer_update_prompt(self, box: str) -> bool:
+        """Answer No to ``box`` when it is the build's update prompt, and say
+        whether it was answered.
+
+        Only No is ever sent: a build must not update itself or its library
+        under the recordings. The box is the prompt when it has the prompt's
+        title, asks its question and has a No button, and it is answered only
+        when it is the one box up, so that ``box`` is what it alone said. Any
+        other box is left for the case to stop on. The answer counts once the
+        box has closed, and a box that stays open fails the recording.
+        """
+        if _UPDATE_QUESTION not in box:
+            return False
+        # A box has a title; a waveform window keeps untitled dialogs of its
+        # own for its cursors (``LtspiceFrame._boxes``).
+        boxes = [w for w in self.top_level() if window_class(w) == DIALOG_CLASS and window_text(w)]
+        if len(boxes) != 1 or window_text(boxes[0]) != _UPDATE_PROMPT:
+            return False
+        prompt = boxes[0]
+        if not _user32().GetDlgItem(prompt, _IDNO):
+            return False
+        try:
+            post_command(prompt, _IDNO)
+        except OSError as error:
+            raise RecorderError(
+                f"{self.who}: its update prompt did not take No: {error}"
+            ) from error
+        while window_exists(prompt):
+            if time.monotonic() >= self.deadline:
+                raise RecorderError(f"{self.who} did not close its update prompt on No")
+            # timing: a posted answer closes the box when its message loop gets to it
+            time.sleep(0.25)
+        self.dismissed.append(box)
+        return True
+
+    def ended(self, ended: _Ended) -> _Ended:
+        """``ended`` with the update prompts this case's waits answered."""
+        return dataclasses.replace(ended, dismissed=tuple(self.dismissed))
 
     def settle(self, doing: str) -> None:
         # timing: a posted command is handled when the window's message loop gets
@@ -1221,7 +1289,7 @@ def drive_plot(
     commands = waveform_commands(build.exe)
     windows = _Windows(desktop, process.pid, case.stem)
     boxes = BoxWatch(desktop, process.pid, ignore=_ADD_TRACES)
-    waits = _Waits(process, boxes, build, case, timeout)
+    waits = _Waits(process, boxes, build, case, timeout, windows.top_level)
     user = _user32()
     log = work / f"{case.stem}.log"
     plt = work / f"{case.stem}.plt"
@@ -1251,8 +1319,8 @@ def drive_plot(
         waits.saved(plt, child, commands[_SAVE_PLOT], "save its plot settings")
     except _CaseStop as stop:
         plt.unlink(missing_ok=True)
-        return stop.ended
-    return _Ended(stopped=True, exit_code=None)
+        return waits.ended(stop.ended)
+    return waits.ended(_Ended(stopped=True, exit_code=None))
 
 
 def drive_save(
@@ -1277,15 +1345,16 @@ def drive_save(
     """
     save = schematic_commands(build.exe)[_SAVE]
     windows = _Windows(desktop, process.pid, case.stem)
-    waits = _Waits(process, BoxWatch(desktop, process.pid), build, case, timeout)
+    boxes = BoxWatch(desktop, process.pid)
+    waits = _Waits(process, boxes, build, case, timeout, windows.top_level)
     sheet = work / case.work_name
     try:
         _, child = _open_sheet(windows, waits)
         waits.saved(sheet, child, save, "save the sheet")
     except _CaseStop as stop:
         _end_and_remove(process, sheet)
-        return stop.ended
-    return _Ended(stopped=True, exit_code=None)
+        return waits.ended(stop.ended)
+    return waits.ended(_Ended(stopped=True, exit_code=None))
 
 
 def _open_sheet(windows: _Windows, waits: _Waits) -> tuple[int, int]:
@@ -1331,7 +1400,8 @@ def drive_draw(
     """
     commands = schematic_commands(build.exe)
     windows = _Windows(desktop, process.pid, case.stem)
-    waits = _Waits(process, BoxWatch(desktop, process.pid, ignore=_SAVE_AS), build, case, timeout)
+    boxes = BoxWatch(desktop, process.pid, ignore=_SAVE_AS)
+    waits = _Waits(process, boxes, build, case, timeout, windows.top_level)
     image = work / f"{case.stem}.emf"
     try:
         frame, child = _open_sheet(windows, waits)
@@ -1348,10 +1418,10 @@ def drive_draw(
         waits.saved(image, dialog, _IDOK, "write the sheet's image")
     except _CaseStop as stop:
         _end_and_remove(process, image)
-        return stop.ended
+        return waits.ended(stop.ended)
     drawing = render_drawing(read_emf(image.read_bytes()))
     (work / f"{case.stem}.drawn").write_bytes(drawing)
-    return _Ended(stopped=True, exit_code=None)
+    return waits.ended(_Ended(stopped=True, exit_code=None))
 
 
 def _file_name_field(dialog: int) -> int:
@@ -1486,12 +1556,15 @@ class CaseResult:
 
     ``defaults`` is what the build wrote back into the settings copy for the
     keys the recorder had removed: its own default for each one it wrote.
-    LTspice 26 writes none.
+    LTspice XVII writes back the ones it knows when a batch run ends; LTspice
+    26 writes none. ``dismissed`` is what each update prompt the case answered
+    No said, which the manifest does not keep.
     """
 
     entry: dict[str, Any]
     files: dict[str, bytes]
     defaults: dict[str, str] = field(default_factory=dict)
+    dismissed: tuple[str, ...] = ()
 
 
 def refuse_unread_settings(path: PurePath, named: str) -> None:
@@ -1545,12 +1618,14 @@ class _Ended:
     """How one launch ended.
 
     ``stopped`` is True when the recorder ended it; ``dialog`` is then what the
-    build was asking, when it was waiting on a message box.
+    build was asking, when it was waiting on a message box. ``dismissed`` is
+    what each update prompt a window case answered No said.
     """
 
     stopped: bool
     exit_code: int | None
     dialog: str | None = None
+    dismissed: tuple[str, ...] = ()
 
 
 def _wait(
@@ -1733,7 +1808,7 @@ def run_case(
     host = recording_host()
     if host is not None:
         entry["host"] = host
-    return CaseResult(entry=entry, files=files, defaults=defaults)
+    return CaseResult(entry=entry, files=files, defaults=defaults, dismissed=ended.dismissed)
 
 
 def _reported_build(work: Path, case: Case) -> str | None:
@@ -1866,6 +1941,7 @@ def record_build(
     work_root: Path | None = None,
     timeout: float = 120.0,
     progress: Any = None,
+    notice: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Record every applicable case on ``build`` into ``out / build.label``.
 
@@ -1873,7 +1949,9 @@ def record_build(
     and the rest of an existing recording is kept, with the library facts it
     was made with; ``progress`` is told when this machine's library differs
     from those. Without ``only`` the directory is rebuilt, so a case removed
-    from the list leaves no file behind.
+    from the list leaves no file behind. ``notice`` is told each update
+    prompt a window case answered No, with what it said; a recording made
+    past one is otherwise the same.
 
     The settings defaults of a recording are every default its cases' runs
     wrote back, the first value for a key standing (``merged_defaults``), on
@@ -1919,6 +1997,13 @@ def record_build(
             if progress is not None:
                 progress(f"{build.label}: {case.case_id}")
             result = run_case(build, case, inputs, root, timeout=timeout, desktop=desktop)
+            for said in result.dismissed:
+                shown = "; ".join(line.strip() for line in said.splitlines() if line.strip())
+                if notice is not None:
+                    notice(
+                        f"{build.label}: {case.case_id}: answered No to the build's "
+                        f"update prompt ({shown})"
+                    )
             assert_private(result.files, forbidden)
             if case.settings and not case.ini:
                 defaults = merged_defaults(defaults, result.defaults)
@@ -2172,6 +2257,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not builds:
         print("no LTspice build found; pass the executables to record", file=sys.stderr)
         return 2
+
+    def tell(line: str) -> None:
+        print(line, flush=True)
+
     status = 0
     for build in builds:
         reason = unavailable_reason(build)
@@ -2187,7 +2276,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 only=args.only,
                 work_root=args.work_dir,
                 timeout=args.timeout,
-                progress=lambda line: print(line, flush=True),
+                progress=tell,
+                notice=tell,
             )
             print(f"{build.label}: recorded {len(manifest['cases'])} cases")
             continue
@@ -2199,6 +2289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 only=args.only,
                 work_root=args.work_dir,
                 timeout=args.timeout,
+                notice=tell,
             )
             differences = compare(
                 args.out / build.label, Path(scratch) / build.label, only=args.only

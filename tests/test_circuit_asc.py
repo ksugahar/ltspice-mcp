@@ -2354,7 +2354,8 @@ class TestRemoveWireAndNetLabelOps:
         assert data["failed_count"] == 1
         assert data["results"][0]["error"] == (
             "No wire to remove: no wire has an end at (0,0) or (16,0). To see the wires of "
-            'a net with their ends, call inspect(kind="net", at=[x, y]) on a point of it.'
+            'a net with their ends, call inspect(queries=[{"kind": "net", "path": <sheet>, '
+            '"at": [<x>, <y>]}]) on a point of it.'
         )
 
     async def test_remove_net_label_no_match_raises(self, asc_state: SessionState, work_dir: Path):
@@ -2370,7 +2371,8 @@ class TestRemoveWireAndNetLabelOps:
         assert data["failed_count"] == 1
         assert data["results"][0]["error"] == (
             "No net label at (999,999), and nothing else is there. To see the labels of a "
-            'net with their points, call inspect(kind="net", at=[x, y]) on a point of it.'
+            'net with their points, call inspect(queries=[{"kind": "net", "path": <sheet>, '
+            '"at": [<x>, <y>]}]) on a point of it.'
         )
 
     async def test_remove_directive_round_trip(self, asc_state: SessionState, work_dir: Path):
@@ -2771,7 +2773,7 @@ class TestAddNetLabelOpValidation:
         assert op["ok"] is True
         assert "warnings" not in op
         assert [row["message"] for row in res["validation_warnings"]] == [
-            "Dangling label 'x' at (500,500)"
+            "Dangling label 'x' at (500,500), which LTspice leaves out of the netlist"
         ]
 
     async def test_duplicate_label_warning_via_batch(self, asc_state: SessionState):
@@ -3002,7 +3004,7 @@ class TestTJunctionGroundTruth:
             row["message"]
             for row in placed["validation_warnings"]
             if row["kind"] == "dangling_label"
-        ] == ["Dangling label 'stray' at (192,112)"]
+        ] == ["Dangling label 'stray' at (192,112), which LTspice leaves out of the netlist"]
 
     @pytest.mark.parametrize(
         ("stem", "at", "wire", "exported_pin"),
@@ -4160,9 +4162,7 @@ class TestNoEditSplitsANetItWasNotAskedTo:
         result = apply_one(
             asc_state, asc, {"op": "remove_component", "reference": "R1", "cleanup_wires": True}
         )
-        assert result["removed_wires"] == [
-            {"from": {"x": 96, "y": 292}, "to": {"x": 96, "y": 340}}
-        ]
+        assert result["removed_wires"] == [{"from": {"x": 96, "y": 292}, "to": {"x": 96, "y": 340}}]
         assert [kept["joins"] for kept in result["kept_wires"]] == [
             ["R2.1", "R3.1"],
             ["R2.1", "R3.1"],
@@ -4180,14 +4180,9 @@ class TestNoEditSplitsANetItWasNotAskedTo:
         result = apply_one(
             asc_state, asc, {"op": "remove_component", "reference": "R1", "cleanup_wires": True}
         )
-        assert result["removed_wires"] == [
-            {"from": {"x": 96, "y": 196}, "to": {"x": 96, "y": 148}}
-        ]
+        assert result["removed_wires"] == [{"from": {"x": 96, "y": 196}, "to": {"x": 96, "y": 148}}]
         assert result["kept_wires"] == [
-            {
-                "wire": {"from": {"x": 96, "y": 292}, "to": {"x": 288, "y": 292}},
-                "joins": ["R4.1", "R5.1"],
-            }
+            {"wire": {"from": {"x": 96, "y": 292}, "to": {"x": 288, "y": 292}}, "joins": ["R4.1", "R5.1"]}
         ]
         assert "WIRE 96 292 288 292" in _records(asc)
         assert await _net_pins(asc_state, asc, "R4.1") == {"R4.1", "R5.1"}
@@ -4315,10 +4310,7 @@ class TestNoEditSplitsANetItWasNotAskedTo:
         )
         assert "removed_wires" not in result
         assert result["kept_wires"] == [
-            {
-                "wire": {"from": {"x": 96, "y": 196}, "to": {"x": 288, "y": 196}},
-                "joins": ["R2.1", "label '0'"],
-            }
+            {"wire": {"from": {"x": 96, "y": 196}, "to": {"x": 288, "y": 196}}, "joins": ["R2.1", "label '0'"]}
         ]
         assert "WIRE 96 196 288 196" in _records(asc)
 

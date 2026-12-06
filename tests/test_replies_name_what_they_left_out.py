@@ -181,14 +181,15 @@ Vg g 0 0.9
 #: (model level, parameter) on LTspice -> the refusal code, or None where the
 #: recordings ``deck/mos_delvto_*`` and ``deck/mos_mulu0_*`` show LTspice takes it.
 _LTSPICE_INSTANCE_PARAMETER = {
-    # LTspice 26 stops on "Unknown parameter".
+    # LTspice 26 stops on "Unknown parameter"; XVII says so and runs as if
+    # the parameter were not there.
     (8, "delvto"): "instance_parameter_not_taken",
     (8, "mulu0"): "instance_parameter_not_taken",
     (54, "mulu0"): "instance_parameter_not_taken",
-    # No recording of LTspice on these.
+    # No recording of either build on these.
     (14, "delvto"): "instance_parameter_unestablished",
     (1, "delvto"): "instance_parameter_unestablished",
-    # LTspice takes it, as a shift of the signed threshold.
+    # Both builds take it, as a shift of the signed threshold.
     (54, "delvto"): None,
 }
 
@@ -419,6 +420,54 @@ async def test_a_run_whose_log_was_not_captured_says_why_on_every_reader(
     monkeypatch.setattr(ExperimentRunner, "submit_netlist", submit)
     receipt = await _run(state, deck, "no-log")
     _same_reason(await _every_reason(state, receipt), "log_unread")
+
+
+# --------------------------------------------------------------------------
+# A read by job repeats what the run said of its raw
+# --------------------------------------------------------------------------
+
+
+async def test_a_read_by_job_repeats_that_the_raw_names_disagree(
+    config: ServerConfig, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An LTspice job whose program names no build reads its deck as LTspice
+    26 spells subcircuit members; an XVII raw from its run spells them
+    without the X. The run says so, and so does every later read of the run
+    by job: ``analyze_results`` and ``plot_waveform`` by MCP, and the Python
+    API's ``analyze_results`` and ``load_raw``."""
+    from spicelib.simulators.ltspice_simulator import LTspice
+
+    case = "raw/save_subckt_names"
+    deck = work_dir / "nested.cir"
+    shutil.copyfile(INPUTS / f"{case}.cir", deck)
+    launcher = type(LTspice.__name__, (LTspice,), {"spice_exe": ["C:/tools/lt.exe"]})
+    state = SessionState.create(config, available={"ltspice": launcher})
+    replaying_simulator(
+        monkeypatch,
+        rec.recorded("ltspice17", f"{case}.raw"),
+        rec.recorded("ltspice17", f"{case}.log"),
+    )
+    receipt = await _run(state, deck, "names-disagree")
+    job_id = receipt["job_id"]
+    case_id = receipt["runs"]["items"][0]["case_id"]
+    job = [{"job_id": job_id}]
+    api = SyncApi(state)
+    found = {"receipt": receipt.get("observations", [])}
+    analyzed = await dispatched(
+        state, "analyze_results", sources=job, recipes=[{"key": "s", "metric": "summary"}]
+    )
+    found["analyze_results"] = analyzed.get("observations", [])
+    plotted = await dispatched(state, "plot_waveform", job_id=job_id, signals=["V(outa)"])
+    found["plot_waveform"] = plotted.get("observations", [])
+    by_api = await asyncio.to_thread(
+        lambda: api.analyze_results(sources=job, recipes=[{"key": "s", "metric": "summary"}])
+    )
+    found["api analyze_results"] = by_api.get("observations", [])
+    raw = await asyncio.to_thread(lambda: api.load_raw(job_id=job_id, case_id=case_id))
+    found["api load_raw"] = list(raw.observations)
+    for route, observations in found.items():
+        codes = [item["code"] for item in observations]
+        assert codes.count("raw_names_disagree") == 1, (route, codes)
 
 
 # --------------------------------------------------------------------------
@@ -946,7 +995,7 @@ async def test_a_run_names_each_save_its_results_do_not_hold(
     config: ServerConfig, work_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """``raw/save_subckt_names_no_x`` on LTspice 26: the deck spells its
-    ``.save`` paths without each instance's X, and LTspice 26 stores nothing for them
+    ``.save`` paths as XVII does, and LTspice 26 stores nothing for them
     (recorded). The run names each, with why, on the receipt, ``jobs``, a
     read by job and the Python API; a deck with no ``.save`` card gets no
     such observation."""

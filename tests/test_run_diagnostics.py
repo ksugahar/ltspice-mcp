@@ -1,9 +1,11 @@
 """What the simulator said about a run, on every path that answers it.
 
-LTspice ignores a model parameter it does not know and finishes the run
-(``log/unknown_model_param`` in the recordings): LTspice 26 writes
-``<deck>(5): Ignoring unknown model parameter.`` once per step. That is one
-condition, ``unknown_model_parameter``, and the run still counts as produced. The answer is the same from the reader, the
+Both LTspice builds ignore a model parameter they do not know and finish the
+run (``log/unknown_model_param`` in the recordings): LTspice 26 writes
+``<deck>(5): Ignoring unknown model parameter.`` once per step, LTspice XVII
+writes ``Error on line 5 : .model ...`` and ``* Unrecognized parameter
+"bogus" -- ignored``. Both are one condition, ``unknown_model_parameter``, and
+the run still counts as produced. The answer is the same from the reader, the
 decoded log, the ``summary`` recipe, a run row of ``run_experiments`` and of
 ``jobs``, and the Python API.
 
@@ -14,6 +16,7 @@ counted, never dropped.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import re
@@ -30,9 +33,13 @@ from ltspice_mcp.lib import log_conditions, wsl
 from ltspice_mcp.lib.encoding import read_spice_text
 from ltspice_mcp.lib.log_parser import (
     classify_failure_code,
+    count_op_iterations,
+    extract_error_context,
     extract_log_diagnostics,
+    parse_step_iterations,
     printed_measurements,
     prints_measurement,
+    scan_op_step_log,
 )
 from ltspice_mcp.lib.services import AnalysisSource, load_logs_sync
 from ltspice_mcp.lib.simulator import detect_simulators
@@ -42,6 +49,7 @@ from ltspice_mcp.tools.analyze import AnalyzeResultsInput, handle_analyze_result
 from ltspice_mcp.tools.inspect_tools import InspectInput, handle_inspect
 from ltspice_mcp.tools.jobs import JobsInput, handle_jobs
 from tests import _ltspice_recorded as rec
+from tests import _source_scan
 from tests.conftest import FIXTURES_DIR, SyncApi, stand_in_program, terminal_experiment
 
 _SRC = Path(__file__).resolve().parents[1] / "src" / "ltspice_mcp"
@@ -70,6 +78,20 @@ EXPECTED = {
             }
         ]
     },
+    "ltspice17": {
+        "diagnostics": [
+            {
+                "code": "unknown_model_parameter",
+                "count": 1,
+                "first_text": (
+                    "Error on line 5 : .model dx d(is=1e-14 bogus=3)\n"
+                    '\t* Unrecognized parameter "bogus" -- ignored'
+                ),
+                "channel": "log",
+                "severity": "Error",
+            }
+        ]
+    },
 }
 
 # What the summary recipe's ``errors`` hold for the same logs: each condition
@@ -78,11 +100,19 @@ EXPECTED = {
 # parameter, so its summary has no errors.
 SUMMARY_ERRORS = {
     "ltspice26": None,
+    "ltspice17": [
+        "Error on line 5 : .model dx d(is=1e-14 bogus=3)\n"
+        '\t* Unrecognized parameter "bogus" -- ignored'
+    ],
 }
 
-# The program each build runs as; 26 is known by the banner its log opens with.
-PROGRAM = {"ltspice26": "LTspice.exe"}
-REPORTED = {"ltspice26": "LTspice 26.1.1 for Windows"}
+# The program each build runs as: XVII is known by its stock name, 26 by the
+# banner its log opens with.
+PROGRAM = {"ltspice26": "LTspice.exe", "ltspice17": "XVIIx64.exe"}
+REPORTED = {
+    "ltspice26": "LTspice 26.1.1 for Windows",
+    "ltspice17": "Linear Technology Corporation LTspice XVII",
+}
 
 
 def _recorded_simulator(
@@ -152,7 +182,7 @@ async def _summary(state: SessionState, job_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("build", ["ltspice26"])
+@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
 async def test_the_recorded_unknown_model_parameter_on_every_path(
     build: str, work_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -195,7 +225,7 @@ async def test_the_recorded_unknown_model_parameter_on_every_path(
             "lint": "off",
         },
     )
-    # LTspice finishes this run: the parameter is ignored, not refused.
+    # Both builds finish this run: the parameter is ignored, not refused.
     assert reply["status"] == "completed", reply
     (row,) = reply["runs"]["items"]
     assert row["status"] == "produced"
@@ -281,20 +311,25 @@ def _convergence_entry(found: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_a_time_step_that_collapses_part_way_is_the_same_failure_on_every_path(
+async def test_a_time_step_that_collapses_part_way_is_the_same_failure_on_both_builds(
     work_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """LTspice 26 writes the collapse on a line of its own ("Convergence
-    Failure: Time step too small; ..."). It is one failure: every path that
-    reports the run names convergence_failed and carries the error, with the
-    same fields."""
+    Failure: Time step too small; ..."); XVII writes it after its "Heightened
+    Def Con from 5e-006 +++..." progress on the same line ("...+++Fatal Error:
+    Analysis:  Time step too small; ..."). Both are one failure: every path
+    that reports the run names convergence_failed and carries the error, with
+    the same fields, and XVII's severity is its own word for it."""
     monkeypatch.setattr(wsl, "is_wsl", lambda: False)
     found = {
-        build: await _failed_run_on_every_path(build, work_dir / build) for build in ("ltspice26",)
+        build: await _failed_run_on_every_path(build, work_dir / build)
+        for build in ("ltspice26", "ltspice17")
     }
     written = {
         "ltspice26": "Convergence Failure:  Time step too small; time = 5e-06, timestep = "
         '1.25e-19: trouble with node "a"',
+        "ltspice17": "Fatal Error: Analysis:  Time step too small; time = 5e-006, timestep = "
+        '1.25e-019: trouble with node "a"',
     }
     for build, reading in found.items():
         assert reading["failure_code"] == "convergence_failed", build
@@ -308,6 +343,11 @@ async def test_a_time_step_that_collapses_part_way_is_the_same_failure_on_every_
         assert failure["code"] == "convergence_failed", (build, failure)
         assert failure["hint"] == found["ltspice26"]["receipt"]["failures"][0]["hint"]
         assert "(convergence_failed)" in reading["inspect"]["error"]["message"], build
+    lt26 = _convergence_entry(found["ltspice26"]["reader"])
+    xvii = _convergence_entry(found["ltspice17"]["reader"])
+    assert xvii.pop("severity") == "Fatal Error"
+    assert set(xvii) == set(lt26)
+    assert xvii["count"] == 1
 
 
 def _recorded_logs(build: str) -> list[Path]:
@@ -325,19 +365,216 @@ def _unclassified(path: Path, rules: str, console: Path | None = None) -> list[d
     ]
 
 
-@pytest.mark.parametrize("build", ["ltspice26"])
+_BRACES_ERROR = (
+    "XVII follows the line with an Error line that is not an undefined symbol, "
+    "so undefined_parameter does not take it, and no rule names what the error says."
+)
+_SINGULAR_EXPRESSION = (
+    "XVII evaluates the expression to an infinity and runs on, and writes no "
+    "word for how severe; no rule names a value evaluated to an infinity."
+)
+_ONE_STEP = (
+    "XVII sweeps one point and says so with no word for how severe; no rule "
+    "names a sweep cut to one step."
+)
+_ONE_STEP_THEN_INTERNAL_ERROR = (
+    _ONE_STEP + " The run then stops at an internal error, which simulator_error "
+    'takes; the two lines after it ("Please report this problem ...") are in no rule.'
+)
+
+#: The recorded lines no rule of ``log_conditions`` reads, by build and log:
+#: each reaches the caller as one ``unclassified`` condition, with its count of
+#: blocks and its first block's first line, and the reason no rule takes it.
+LINES_NO_RULE_READS: dict[str, dict[str, tuple[int, str, str]]] = {
+    "ltspice26": {
+        "raw/msub_stored.log": (
+            6,
+            'Note that there is a sub-circuit with the same name "msub" defined,',
+            "deck_error takes the line that names the card; LTspice 26 then writes "
+            "four lines of a note before it quotes the card, so the source-and-caret "
+            "follow does not reach the card, and no rule reads the note.",
+        ),
+    },
+    "ltspice17": {
+        "deck/expr_grid_divide_negative_by_zero.log": (
+            1,
+            'Singular deck expression: "lneg/rzero"=-1.#INF',
+            _SINGULAR_EXPRESSION,
+        ),
+        "deck/expr_grid_divide_positive_by_zero.log": (
+            1,
+            'Singular deck expression: "lpos/rzero"=1.#INF',
+            _SINGULAR_EXPRESSION,
+        ),
+        "deck/expr_grid_negative_to_a_fraction.log": (
+            1,
+            'Questionable use of curly braces in "v1 e01 0 {bneg**efrac}"',
+            _BRACES_ERROR,
+        ),
+        "deck/expr_grid_zero_to_a_negative_power.log": (
+            1,
+            'Singular deck expression: "bzero**eneg"=1.#INF',
+            _SINGULAR_EXPRESSION,
+        ),
+        "deck/number_grid_braces_letter_digits.log": (
+            1,
+            'Questionable use of curly braces in "v1 n01 0 {1v5}"',
+            _BRACES_ERROR,
+        ),
+        "deck/number_grid_braces_overflow.log": (
+            1,
+            'Singular deck expression: "1e999"=1.#INF',
+            _SINGULAR_EXPRESSION,
+        ),
+        "deck/number_grid_braces_underscore.log": (
+            1,
+            'Questionable use of curly braces in "v1 n01 0 {1_000}"',
+            _BRACES_ERROR,
+        ),
+        "deck/pow_neg_base_cube_root.log": (
+            1,
+            'Questionable use of curly braces in "v1 e01 0 {p1}"',
+            _BRACES_ERROR,
+        ),
+        "deck/pow_neg_base_square_root.log": (
+            1,
+            'Questionable use of curly braces in "v1 e01 0 {p1}"',
+            _BRACES_ERROR,
+        ),
+        "raw/layout_grid_dc_one.log": (
+            1,
+            ".dc: Increment so large that there's only one step.",
+            _ONE_STEP,
+        ),
+        "raw/layout_grid_dc_one_model.log": (
+            3,
+            ".dc: Increment so large that there's only one step.",
+            _ONE_STEP_THEN_INTERNAL_ERROR,
+        ),
+        "raw/layout_grid_dc_one_param.log": (
+            3,
+            ".dc: Increment so large that there's only one step.",
+            _ONE_STEP_THEN_INTERNAL_ERROR,
+        ),
+        "raw/layout_grid_dc_one_source.log": (
+            3,
+            ".dc: Increment so large that there's only one step.",
+            _ONE_STEP_THEN_INTERNAL_ERROR,
+        ),
+        "raw/layout_grid_dc_one_temp.log": (
+            3,
+            ".dc: Increment so large that there's only one step.",
+            _ONE_STEP_THEN_INTERNAL_ERROR,
+        ),
+    },
+}
+
+
+@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
 def test_every_recorded_ltspice_line_is_a_known_condition_or_routine(build: str):
+    """Every line of every recorded log is routine output or a condition a rule
+    names, except the lines of :data:`LINES_NO_RULE_READS`, held to exactly the
+    ones the recordings show."""
     logs = _recorded_logs(build)
     assert len(logs) > 150, "the recordings were not found"
     leftover = {
-        path.relative_to(rec.FIXTURES).as_posix(): found
+        path.relative_to(rec.FIXTURES / build).as_posix(): [
+            (entry["count"], entry["first_text"]) for entry in found
+        ]
         for path in logs
         if (found := _unclassified(path, build))
     }
-    assert leftover == {}
+    pinned = {
+        log: [(count, first_text)]
+        for log, (count, first_text, _) in LINES_NO_RULE_READS[build].items()
+    }
+    assert leftover == pinned
 
 
-@pytest.mark.parametrize("build", ["ltspice26"])
+#: Recorded lines a rule now reads, each with the condition every route names:
+#: (build, log, code, said_as, a fragment of its first text).
+_READ_ON_EVERY_ROUTE = [
+    # XVII follows the error with one "Unrecognized parameter" line a parameter.
+    (
+        "ltspice17",
+        "deck/decl_grid_model.log",
+        "unknown_model_parameter",
+        "error",
+        '"vto" -- ignored',
+    ),
+    # XVII calls a stray .ends a card; LTspice 26 reads it as a deck error too.
+    (
+        "ltspice17",
+        "deck/card_grid_ends_orphan.log",
+        "deck_error",
+        None,
+        'Stray ".ends" card: .ends',
+    ),
+    ("ltspice17", "deck/card_grid_end_in_subckt.log", "deck_error", None, "card: .ends cgs"),
+    ("ltspice26", "deck/card_grid_ends_orphan.log", "deck_error", None, "Expected device"),
+    # The source with no value: both builds say what they assumed.
+    ("ltspice17", "deck/element_grid_nothing_v.log", "deck_error", None, "assumed 0V @ DC"),
+    ("ltspice26", "deck/element_grid_nothing_v.log", "deck_error", None, "assuming 0V @ DC"),
+    # A form feed inside a card is no line break: the card stays one line.
+    ("ltspice26", "deck/card_grid_form_feed.log", "unknown_instance_parameter", None, "1k\x0cR02"),
+    ("ltspice17", "deck/card_grid_form_feed.log", "unknown_instance_parameter", "error", "r02"),
+]
+
+
+@pytest.mark.parametrize(("build", "log", "code", "said", "fragment"), _READ_ON_EVERY_ROUTE)
+def test_a_recorded_line_is_the_same_condition_on_every_route(
+    build: str, log: str, code: str, said: str | None, fragment: str
+):
+    """The condition reader, the log decode, the run row and the error or
+    warning reading each name the recorded line as one condition, and leave
+    nothing of it unclassified."""
+    path = rec.FIXTURES / build / log
+    text = read_spice_text(path)
+    classified = log_conditions.classify({"log": text}, build)
+    assert log_conditions.UNCLASSIFIED not in [entry["code"] for entry in classified]
+    (condition,) = [entry for entry in classified if entry["code"] == code]
+    assert fragment in condition["first_text"]
+    decoded = extract_log_diagnostics(path)
+    assert [entry for entry in decoded["conditions"][build] if entry["code"] == code] == [
+        condition
+    ]
+    producer = Producer("ltspice", REPORTED[build], PROGRAM[build])
+    row = log_conditions.run_diagnostics(decoded["conditions"], producer)
+    (entry,) = [e for e in row.get("diagnostics", ()) if e["code"] == code]
+    assert entry["first_text"] == condition["first_text"]
+    assert log_conditions.said_as(entry) == said
+
+
+def test_a_form_feed_is_no_line_break():
+    """LTspice reads a card through a form feed (recorded: deck/card_grid_form_feed),
+    so the log's lines split only at a carriage return, a line feed or both."""
+    assert log_conditions.log_lines("R01 n01 0 1k\fR02 n01 0 1k\r\nnext\rlast\n") == [
+        "R01 n01 0 1k\fR02 n01 0 1k",
+        "next",
+        "last",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("build", "log"),
+    [("ltspice26", "raw/fra_step.log"), ("ltspice17", "log/meas_grid_ac_step_step_outcomes.log")],
+)
+def test_a_not_finite_table_row_is_measurement_output(build: str, log: str):
+    """A stepped table's row whose value is not finite (``infdB``,
+    ``(-1.#INFdB,0°)``) is a measurement row to the condition reader, which the
+    measurement reader reads as a value or states as not read."""
+    text = read_spice_text(rec.FIXTURES / build / log)
+    rows = [
+        line
+        for line in log_conditions.log_lines(text)
+        if re.match(r"^\s+\d+\t\S*(?:inf|#IN[FD])", line, re.IGNORECASE)
+    ]
+    assert rows
+    for line in rows:
+        assert log_conditions.classify({"log": line}, build) == [], line
+
+
+@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
 def test_the_classifier_reads_a_measurement_line_as_the_measurement_reader_does(build: str):
     """A line is a printed measurement when the measurement reader reads one
     from it (log_parser.printed_measurements), and the classifier asks it: on
@@ -353,6 +590,8 @@ def test_the_classifier_reads_a_measurement_line_as_the_measurement_reader_does(
             codes = [entry["code"] for entry in log_conditions.classify({"log": line}, build)]
             assert set(codes) <= {"measurement_failed"}, (path.name, line, codes)
     assert len(read) > 50, "no measurement line was read"
+    if build == "ltspice17":
+        assert "t-fall: v(out)=0.5 AT 6.9672e-005" in read
     fourier = read_spice_text(rec.recorded(build, "log") / "fourier.log")
     periods = [line for line in fourier.splitlines() if line.startswith("N-Period=")]
     assert periods
@@ -370,7 +609,7 @@ def test_every_ngspice_fixture_line_is_a_known_condition_or_routine():
     assert leftover == {}
 
 
-@pytest.mark.parametrize("build", ["ltspice26"])
+@pytest.mark.parametrize("build", ["ltspice26", "ltspice17"])
 def test_a_line_no_rule_knows_is_counted_once_as_written(build: str):
     text = read_spice_text(rec.recorded(build, "log") / "unknown_model_param.log")
     added = "Something the simulator never said before: 42"
@@ -409,13 +648,13 @@ def test_log_and_console_lines_keep_their_channel():
 def test_the_producer_chooses_the_rules_and_says_when_they_are_not_its_own():
     log = rec.recorded("ltspice26", "log") / "unknown_model_param.log"
     conditions = extract_log_diagnostics(log)["conditions"]
-    # Any LTspice build is read with LTspice 26's wording, the only one the
-    # server runs, and needs no coverage note.
-    other = log_conditions.run_diagnostics(
+    # A family with no build the server has recordings of is read with every
+    # recorded build's wording, and says so.
+    unrecorded = log_conditions.run_diagnostics(
         conditions, Producer("ltspice", "LTspice 24.0.12 for Windows", "LTspice.exe")
     )
-    assert "coverage" not in other
-    assert [entry["code"] for entry in other["diagnostics"]] == ["unknown_model_parameter"]
+    assert unrecorded["coverage"] == "build_unrecorded"
+    assert [entry["code"] for entry in unrecorded["diagnostics"]] == ["unknown_model_parameter"]
     # No known producer: classified by wording alone, and said.
     unknown = log_conditions.run_diagnostics(conditions, Producer(None, None, None))
     assert unknown["coverage"] == "producer_unknown"
@@ -487,16 +726,18 @@ def _now():
 
 
 def test_the_design_sentence_holds_for_every_reply_it_names():
-    """``docs/DESIGN.md`` says the simulator's diagnostics are on the replies
-    of ``run_experiments`` and ``jobs`` and on the ``summary`` recipe; each of
-    those declares them."""
+    """``docs/design/mcp_surface.md``, "Simulator diagnostics", says the
+    simulator's diagnostics are on the replies of ``run_experiments`` and
+    ``jobs`` and on the ``summary`` recipe; each of those declares them."""
     from ltspice_mcp.tools.analyze import _ATTRIBUTED_VALUE_SCHEMA
     from ltspice_mcp.tools.receipts import RUN_RECORD_SCHEMA
 
     summary_schema = _ATTRIBUTED_VALUE_SCHEMA["properties"]["value"]
 
-    design = (_SRC.parents[1] / "docs" / "DESIGN.md").read_text(encoding="utf-8")
-    section = design.split("## Diagnostics", 1)[1].split("\n## ", 1)[0]
+    surface = (_SRC.parents[1] / "docs" / "design" / "mcp_surface.md").read_text(
+        encoding="utf-8"
+    )
+    section = surface.split("**Simulator diagnostics.**", 1)[1].split("\n\n**", 1)[0]
     for name in ("run_experiments", "jobs", "summary", "diagnostics", "unclassified"):
         assert name in section, name
     for schema in (RUN_RECORD_SCHEMA, summary_schema):
@@ -652,6 +893,29 @@ def test_a_result_set_stored_before_runs_named_their_producer_reads_as_a_bare_pa
     )
 
 
+def test_only_xvii_of_the_builds_before_24_reads_with_xviis_rules():
+    assert log_conditions.rules_for(Producer("ltspice", None, "C:/LTC/XVIIx64.exe")) == (
+        "ltspice17",
+        None,
+    )
+    assert log_conditions.rules_for(Producer("ltspice", None, "C:/LTC/scad3.exe")) == (
+        "ltspice",
+        "build_unrecorded",
+    )
+    # A folder named for XVII does not make 17.1 the build the rules were recorded from.
+    assert log_conditions.rules_for(
+        Producer("ltspice", "LTspice 17.1.8 for Windows", "C:/LTspiceXVII/LTspice.exe")
+    ) == ("ltspice", "build_unrecorded")
+    assert log_conditions.rules_for(
+        Producer("ltspice", "Linear Technology Corporation LTspice XVII", "LTspice.exe")
+    ) == ("ltspice17", None)
+    # The same reading of a build's name as every other answer about XVII.
+    assert log_conditions.rules_for(Producer("ltspice", "LTSPICE  XVII", None)) == (
+        "ltspice17",
+        None,
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_produced_runs_log_is_read_once_it_lands_and_without_its_raw(
     work_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -727,3 +991,47 @@ async def test_the_replaying_stand_in_leaves_the_log_read_to_the_runner(
     assert _row_diagnostics(row) == EXPECTED["ltspice26"]
     (read,) = [source for source in reads if source.log == Path(row["log"])]
     assert read.raw is None
+
+
+def test_a_form_feed_is_no_line_break_in_the_console_capture(tmp_path: Path):
+    """The lines folded in from a run's console capture (``.exe.log``) break
+    where the log's own lines do, so a card LTspice read through a form feed
+    is one line whichever file it came from."""
+    text = read_spice_text(rec.FIXTURES / "ltspice26" / "deck" / "card_grid_form_feed.log")
+    in_log = tmp_path / "in_log.log"
+    in_log.write_text(text, encoding="utf-8")
+    in_capture = tmp_path / "in_capture.log"
+    in_capture.write_text("", encoding="utf-8")
+    in_capture.with_suffix(".exe.log").write_text(text, encoding="utf-8")
+    from_log = extract_log_diagnostics(in_log)
+    from_capture = extract_log_diagnostics(in_capture)
+    assert from_log["errors"]
+    assert from_capture["errors"] == from_log["errors"]
+    assert from_capture["warnings"] == from_log["warnings"]
+
+
+def test_every_log_reader_breaks_a_recorded_form_feed_card_where_the_log_does(tmp_path: Path):
+    """The step, bias-point and excerpt readers of a log take its lines from
+    ``log_conditions.log_lines``, as the condition readers do, so the card
+    LTspice 26 read through a form feed (recorded: deck/card_grid_form_feed)
+    is one line to each of them, and none of them splits a log with
+    ``str.splitlines``. The recorded log holds no step or bias-point line, so
+    the step and bias-point readers' answers here are those of any reading;
+    the source scan below is what holds them to ``log_lines``."""
+    log = tmp_path / "card_grid_form_feed.log"
+    shutil.copyfile(rec.FIXTURES / "ltspice26" / "deck" / "card_grid_form_feed.log", log)
+    text = read_spice_text(log)
+    lines = log_conditions.log_lines(text)
+    card = "R01 n01 0 1k\x0cR02 n01 0 1k"
+    assert card in lines
+    assert card in extract_error_context(log).split("\n")
+    assert parse_step_iterations(text=text) == []
+    assert count_op_iterations(text=text) == 0
+    assert scan_op_step_log(text=text) == ([], 0)
+    for module in ("lib/log_parser.py", "lib/log_decode.py"):
+        calls = [
+            node.lineno
+            for node in ast.walk(_source_scan.parsed(_source_scan.PACKAGE / module))
+            if isinstance(node, ast.Attribute) and node.attr == "splitlines"
+        ]
+        assert calls == [], f"{module} splits a log with str.splitlines at lines {calls}"

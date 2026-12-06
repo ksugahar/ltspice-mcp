@@ -1,6 +1,6 @@
 """Run receipts and job replies go through the presenter.
 
-Design principle "A short reply, the data behind an id" (``docs/DESIGN.md``):
+Design principle "Jobs and results are stored on disk and requests are repeatable" (``docs/DESIGN.md``):
 a receipt's run rows are cut as rows to fit the reply's target, at least one
 always stays, and the rest are read back from the job's own record by the
 cursor the reply's ``cut`` names. A reply that cannot meet its target says so,
@@ -83,6 +83,15 @@ async def _grid_receipt(
     if budget is not None:
         payload["budget"] = budget
     _is_error, data = await submit_experiment(state, payload)
+    if data["status"] not in TERMINAL_STATUSES:
+        # wait_s only caps the call's wait, so a slow machine can answer before
+        # the job ends. Wait for the job through the runner that started it, then
+        # read its receipt by replaying the same request.
+        job = state.all_jobs[data["job_id"]]
+        runner = state.runners.get_experiment_runner_for(job)
+        assert runner is not None
+        await asyncio.wait_for(runner.settled(job), LIVENESS_S)
+        _is_error, data = await submit_experiment(state, payload)
     assert data["status"] == "completed", data["hint"]
     assert data["completeness"]["produced"] == cases
     return data
@@ -175,9 +184,9 @@ async def test_every_page_of_run_rows_rebuilds_the_jobs_table(
 
 _STANDING = [
     {
-        "code": "value_read_otherwise",
-        "kind": "provenance",
-        "detail": "The deck holds 3 values another LTspice build reads otherwise.",
+        "code": "micro_sign_folded",
+        "kind": "staging",
+        "detail": "The deck spelled a micro sign as 'u' in 3 values; it was read as micro.",
     },
     {
         "code": "ngspice_mode_unverified",
@@ -326,8 +335,8 @@ async def test_a_note_whose_text_changed_is_new(state_no_sim: SessionState):
 
     (placement,) = _observations(again, "results_not_beside_sheet")
     assert placement["detail"] == changed["detail"]
-    (unchanged,) = _observations(again, "value_read_otherwise")
-    assert unchanged["said_before"] == 1
+    (micro,) = _observations(again, "micro_sign_folded")
+    assert micro["said_before"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -585,13 +594,13 @@ async def test_a_list_page_is_cut_to_the_calls_budget(
         await asyncio.to_thread(recent.touch, circuit)
     first = await _jobs(state_no_sim, action="list", limit=1, budget=20_000)
     targets: list[Any] = []
-    real = jobs_module.stored_page
+    real = jobs_module.present_pages
 
     async def spy(*args: Any, **kwargs: Any) -> Any:
         targets.append(kwargs.get("target"))
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(jobs_module, "stored_page", spy)
+    monkeypatch.setattr(jobs_module, "present_pages", spy)
     second = await _jobs(
         state_no_sim, action="list", limit=1, budget=20_000, cursor=first["next_cursor"]
     )
@@ -634,3 +643,19 @@ def test_a_placement_that_describes_this_calls_outcome_is_never_shortened():
 
     assert "results_not_beside_sheet" in STANDING_CODES
     assert not {"results_placed_beside_sheet", "results_not_placed"} & STANDING_CODES
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_over_its_target_names_only_the_lists_its_own_cut_names(
+    state_with_sim: SessionState, grid_deck: Path
+):
+    """The note that a reply missed its target names the lists the reply's own
+    ``cut`` names, not those its attached analysis cut."""
+    receipt = await _grid_receipt(state_with_sim, grid_deck, 64, 600)
+    data = await _jobs(state_with_sim, action="status", job_id=receipt["job_id"], budget=600)
+
+    (note,) = _observations(data, "budget_not_met")
+    assert note["detail"].endswith(
+        "Cut: /runs/items holds 1 of 64. runs_not_shown, which is never cut, is part of "
+        "what the target could not hold."
+    ), note["detail"]

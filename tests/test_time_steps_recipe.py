@@ -319,7 +319,7 @@ async def test_the_threshold_counts_the_steps_below_it(
     )
     (row,) = _rows(data, "ts")
     value = row["value"]
-    assert value["points"] == {"ltspice26": 1046}[build]
+    assert value["points"] == {"ltspice17": 1078, "ltspice26": 1046}[build]
     assert value["min_step"] == pytest.approx(4.8828125e-11, rel=1e-6)
     assert value["min_step_at"] == 0.0
     assert value["max_step"] == pytest.approx(4.8828125e-6, rel=1e-6)
@@ -360,6 +360,11 @@ async def test_the_window_bounds_the_points_read(
 #: Each step of the recorded three-resistance step response: its points and
 #: its smallest step and where it starts.
 STEP_TRAN = {
+    "ltspice17": [
+        (60, 7.184e-08, 7.232e-08),
+        (62, 9.591e-08, 5.936e-07),
+        (40, 8.960e-08, 9.104e-07),
+    ],
     "ltspice26": [(71, 2.0e-10, 0.0)] * 3,
 }
 
@@ -386,6 +391,110 @@ async def test_a_stepped_deck_gives_one_row_per_step(
 
 
 @ROUTES
+async def test_a_compressed_xvii_run_carries_the_coverage_observation(
+    read: Reader, state_no_sim: SessionState, work_dir: Path
+):
+    """XVII stored 13 of the 1078 points its log counts as accepted, so the
+    steps are between stored points; a default reply says so at its top level."""
+    data = await read(
+        state_no_sim,
+        {
+            "sources": [_source("ltspice17", "raw/compress_1mv", work_dir)],
+            "recipes": [{"key": "ts", "metric": "time_steps"}],
+        },
+    )
+    (row,) = _rows(data, "ts")
+    assert row["value"]["points"] == 13
+    assert row["value"]["stored"] == "reduced"
+    (observation,) = _coverage(data)
+    assert observation["kind"] == "coverage"
+    assert observation["evidence"]["recipe"] == "ts"
+    assert "upper limit" in observation["detail"]
+    assert "not established" not in observation["detail"]
+    assert "plotwinsize=0" in observation["detail"]
+    assert "rejected" not in observation["detail"]
+
+
+async def _smallest(read: Reader, state: SessionState, build: str, case: str, work_dir: Path):
+    data = await read(
+        state,
+        {
+            "sources": [_source(build, case, work_dir)],
+            "recipes": [{"key": "ts", "metric": "time_steps", "threshold_s": "1n"}],
+        },
+    )
+    (row,) = _rows(data, "ts")
+    return row["value"], _coverage(data)
+
+
+@ROUTES
+async def test_xvii_compression_leaves_the_smallest_step_far_above_the_solvers(
+    read: Reader, state_no_sim: SessionState, work_dir: Path
+):
+    """An RC charge with a corner at 2 ms, on XVII. With compression off the
+    file holds the 1062 points its log counts as accepted, and the solver's
+    smallest step is 48.8 ps from t = 0. Compressed, the file holds 12 points
+    and its smallest step is 1 ns at the corner: above the solver's smallest,
+    by a factor of about twenty, with the 14 steps below 1 ns not stored."""
+    off, off_notes = await _smallest(
+        read, state_no_sim, "ltspice17", "raw/compress_small_step_off", work_dir
+    )
+    on, on_notes = await _smallest(
+        read, state_no_sim, "ltspice17", "raw/compress_small_step", work_dir
+    )
+    assert (off["points"], off["stored"], off_notes) == (1062, "accepted", [])
+    assert off["min_step"] == pytest.approx(4.8828125e-11, rel=1e-6)
+    assert off["steps_below"] == 14
+    assert (on["points"], on["stored"]) == (12, "reduced")
+    assert on["min_step"] == pytest.approx(1e-9, rel=1e-6)
+    assert on["min_step_at"] == pytest.approx(2e-3)
+    assert on["steps_below"] == 1
+    assert on["min_step"] >= off["min_step"]
+    assert on["min_step"] / off["min_step"] == pytest.approx(20.48, rel=1e-3)
+    (note,) = on_notes
+    assert "upper limit" in note["detail"]
+    assert "not established" not in note["detail"]
+
+
+@ROUTES
+async def test_ltspice_26_stores_the_same_points_with_compression_on_and_off(
+    read: Reader, state_no_sim: SessionState, work_dir: Path
+):
+    """The same two decks on LTspice 26: both files hold the same 1062 points,
+    so the smallest stored step is the same, 48.8 ps; its log prints no count
+    of accepted steps, so what the points are is not checked."""
+    on, on_notes = await _smallest(
+        read, state_no_sim, "ltspice26", "raw/compress_small_step", work_dir
+    )
+    off, off_notes = await _smallest(
+        read, state_no_sim, "ltspice26", "raw/compress_small_step_off", work_dir
+    )
+    assert on == off
+    assert on["points"] == 1062
+    assert on["min_step"] == pytest.approx(4.8828125e-11, rel=1e-6)
+    assert on["stored"] == "not_checked"
+    assert len(on_notes) == len(off_notes) == 1
+
+
+@ROUTES
+async def test_an_uncompressed_xvii_run_carries_no_coverage_observation(
+    read: Reader, state_no_sim: SessionState, work_dir: Path
+):
+    """With compression off XVII stored as many points as its log counts as
+    accepted (raw/compress_1mv_off: 1078 and 1078)."""
+    data = await read(
+        state_no_sim,
+        {
+            "sources": [_source("ltspice17", "raw/compress_1mv_off", work_dir)],
+            "recipes": [{"key": "ts", "metric": "time_steps"}],
+        },
+    )
+    (row,) = _rows(data, "ts")
+    assert row["value"]["stored"] == "accepted"
+    assert _coverage(data) == []
+
+
+@ROUTES
 @pytest.mark.parametrize("build", rec.BUILDS)
 async def test_a_run_that_is_not_a_transient_is_refused_with_the_fix(
     read: Reader, build: str, state_no_sim: SessionState, work_dir: Path
@@ -405,7 +514,7 @@ async def test_a_run_that_is_not_a_transient_is_refused_with_the_fix(
 async def test_a_job_reads_each_case_from_its_own_recording(
     read: Reader, state_no_sim: SessionState, work_dir: Path
 ):
-    """Three runs of one job, recorded on LTspice 26 with compression off: the run
+    """Three runs of one job, recorded on XVII with compression off: the run
     whose solver started at 48.8 ps is the one the rows single out."""
     job = make_experiment_job(state_no_sim, job_id="exp_steps", count=3)
     for case, case_id in zip(
@@ -413,7 +522,7 @@ async def test_a_job_reads_each_case_from_its_own_recording(
         ["raw/tran_uncompressed", "raw/compress_1mv_off", "raw/tran_uncompressed"],
         strict=True,
     ):
-        staged = rec.stage_run("ltspice26", case_id, work_dir / case.case_id)
+        staged = rec.stage_run("ltspice17", case_id, work_dir / case.case_id)
         assert case.raw_file is not None
         shutil.copyfile(staged, case.raw_file)
         shutil.copyfile(staged.with_suffix(".log"), case.raw_file.with_suffix(".log"))
@@ -425,7 +534,7 @@ async def test_a_job_reads_each_case_from_its_own_recording(
         },
     )
     rows = _rows(data, "ts")
-    assert [row["value"]["points"] for row in rows] == [71, 1046, 71]
+    assert [row["value"]["points"] for row in rows] == [73, 1078, 73]
     assert [row["value"]["min_step"] for row in rows] == pytest.approx(
         [2.0e-10, 4.8828125e-11, 2.0e-10], rel=1e-6
     )
@@ -445,9 +554,14 @@ def _ngspice_shaped(work_dir: Path, name: str, start: float = 0.0) -> Path:
     return raw
 
 
-#: What LTspice stored of each recording, by build: LTspice 26 logs no count
-#: to compare with.
+#: What LTspice stored of each recording, by build: XVII under compression
+#: keeps fewer points than it accepted, XVII with compression off keeps them
+#: all, and LTspice 26 logs no count to compare with.
 _LTSPICE_STORED = {
+    ("ltspice17", "raw/compress_1mv"): "reduced",
+    ("ltspice17", "raw/compress_1mv_off"): "accepted",
+    ("ltspice17", "raw/step_tran"): "reduced",
+    ("ltspice17", "raw/tran_window"): "reduced",
     ("ltspice26", "raw/compress_1mv"): "not_checked",
     ("ltspice26", "raw/compress_1mv_off"): "not_checked",
     ("ltspice26", "raw/step_tran"): "not_checked",
@@ -544,12 +658,16 @@ async def test_no_smallest_step_is_reported_without_what_the_file_leaves_out(
     """Over every simulator the server runs, a row that reports a smallest step
     says what the stored points are, as the evidence for each kind of run
     establishes it, and every answer but 'every accepted point' carries the
-    coverage observation."""
+    coverage observation. A run whose points are known to be reduced (LTspice
+    XVII under compression) is always 'reduced'."""
     recipe = TimeStepsRecipe(key="ts", metric="time_steps")
     sources = await asyncio.to_thread(_sources, family, work_dir)
     for label, source, expected in sources:
         value = await metrics.time_steps(source, recipe, 0, state_no_sim)
         assert "min_step" in value, label
+        raw = await services.load_raw(source, state_no_sim)
+        if await asyncio.to_thread(services.compression_drops_points, source, raw):
+            assert value["stored"] == "reduced", label
         assert value["stored"] == expected, label
         if value["stored"] == "accepted":
             assert "observations" not in value, label

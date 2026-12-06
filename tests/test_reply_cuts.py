@@ -1,7 +1,7 @@
 """Every list in a reply declares how it may be cut, and only the reply layer
 knows about reply size.
 
-Design principle "A short reply, the data behind an id" (``docs/DESIGN.md``):
+Design principle "Jobs and results are stored on disk and requests are repeatable" (``docs/DESIGN.md``):
 a reply too long to send whole is cut, stored, and read on, the same way in
 every tool. That needs every list to say how it may be cut
 (``lib/reply_cuts.py``), one writer of the sentence that says how to read the
@@ -272,7 +272,19 @@ _READ_OTHERWISE_FILES = "stored_values.FILES (3), with files the true number"
 _READ_OTHERWISE_EXAMPLES = "stored_values.EXAMPLES (3), with count the true number"
 _READ_OTHERWISE_EVIDENCE = "the recordings that show the readings: at most five"
 
+_SOURCES_STAMPED = "one per source file the answer was computed from and stamped"
+
 NEVER_BOUNDS: dict[tuple[str, str], str] = {
+    **{
+        (handler, at): _SOURCES_STAMPED
+        for handler, at in (
+            ("verify.handle_verify_circuit", "source_changed.changed"),
+            ("analyze.handle_analyze_results", "source_changed.changed"),
+            ("jobs.handle_jobs", "source_changed.changed"),
+            ("jobs.handle_jobs", "analysis.result.source_changed.changed"),
+            ("experiments.handle_run_experiments", "analysis.result.source_changed.changed"),
+        )
+    },
     **{
         (handler, f"{at}{key}"): bound
         for handler, at in (
@@ -300,6 +312,28 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
             ),
         )
     },
+    **{
+        (handler, f"{at}{key}"): "the parts of one deck that share a name without "
+        "LTspice's §: one per place the § can stand in that name"
+        for handler, at, keys in (
+            ("verify.handle_verify_circuit", "comparison.", ("ambiguous", "components_ambiguous")),
+            ("verify.handle_verify_circuit", "export.diff_vs_prior.", ("components_ambiguous",)),
+            (
+                "schematic_edit.handle_edit_schematic",
+                "verification.comparison.",
+                ("ambiguous", "components_ambiguous"),
+            ),
+        )
+        for list_key in keys
+        for key in (
+            (f"{list_key}[].reference_refs", f"{list_key}[].candidate_refs")
+            if list_key == "ambiguous"
+            else (f"{list_key}[].before", f"{list_key}[].after")
+        )
+    },
+    ("inspect_tools.handle_inspect", "results[].data.letter_unknown"): (
+        "the parts of one sheet, those whose element letter no Prefix decides"
+    ),
     ("verify.handle_verify_circuit", "comparison.not_compared"): _NOT_COMPARED,
     ("verify.handle_verify_circuit", "export.diff_vs_prior.not_compared"): _NOT_COMPARED,
     ("schematic_edit.handle_edit_schematic", "verification.comparison.not_compared"): (
@@ -310,6 +344,12 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
             "the wires and labels reached from one part's own pins"
         )
         for key in ("removed_wires", "removed_labels", "kept_wires")
+    },
+    **{
+        ("schematic_edit.handle_edit_schematic", f"views.{view}.items[].pins"): (
+            "the pins of one part's symbol"
+        )
+        for view in ("touched", "pin_legend")
     },
     **{
         (handler, path): _UNBOUNDED
@@ -328,7 +368,6 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
         and (handler, path) != ("run_code.handle_run_code", "observations")
     },
     ("analyze.handle_analyze_results", "results.*.warnings"): _UNBOUNDED,
-    ("knowhow.handle_knowhow", "warnings"): _UNBOUNDED,
     ("experiments.handle_run_experiments", "analysis.observations"): _UNBOUNDED,
     ("jobs.handle_jobs", "analysis.observations"): _UNBOUNDED,
     ("inspect_tools.handle_inspect", "results[].data.observations"): _UNBOUNDED,
@@ -358,9 +397,18 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
         for field, bound in (
             ("failed_measurements", _MEASUREMENT_NAMES),
             ("failed_measurement_steps.*", _STEP_INDICES),
+            ("measurements_not_established.*", _STEP_INDICES),
             ("measurements_not_printed", _MEASUREMENT_NAMES),
         )
     },
+    (
+        "analyze.handle_analyze_results",
+        "results.*.per_run.items[].value.not_established.*.steps",
+    ): _STEP_INDICES,
+    (
+        "analyze.handle_analyze_results",
+        "results.*.values[].value.not_established.*.steps",
+    ): _STEP_INDICES,
     (
         "analyze.handle_analyze_results",
         "results.*.per_run.items[].value.unreadable.*.steps",
@@ -883,6 +931,10 @@ KEPT_UNTIL_BREAKING: dict[str, str] = {
         "hands the list cursor to the presenter's page reader; kept with the argument "
         "until the next breaking release"
     ),
+    "tools/jobs.py:_runs_cursor": (
+        "hands the runs cursor to the presenter's page reader, which reads where it "
+        "reads on in the record; kept with the argument until the next breaking release"
+    ),
     "tools/jobs.py:_present_jobs": _HANDS_BUDGET_ON,
     "tools/analyze.py:<module>": (
         "imports the budget argument's type and resolver, the shared page schema of "
@@ -903,6 +955,10 @@ KEPT_UNTIL_BREAKING: dict[str, str] = {
     "tools/verify.py:VerifyCircuitInput": (
         "the findings_cursor argument, which now takes the presenter's cursor; "
         "kept until the next breaking release"
+    ),
+    "tools/verify.py:<module>": (
+        "imports the presenter's record type, which the page reader may return, and "
+        "the source stamps a stored answer keeps; kept until the next breaking release"
     ),
     "tools/verify.py:handle_verify_circuit": (
         "hands findings_cursor to the presenter's page reader (tools/_base.py); "

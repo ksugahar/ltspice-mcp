@@ -462,7 +462,10 @@ class ParamCard:
 # - "params_only": no positional value slot — value carried as KEY=VALUE
 #   in params (B behavioural sources always; E/G when written with VALUE=
 #   or POLY/TABLE — controlled by ``kv_means_params_only``).
-# - "none": no value at all (K mutual-inductance carries refs as nodes).
+# - "coupling": no node at all; the words name the inductors the card
+#   couples, then the last is its coupling value (K: ``K1 L1 L2 0.9``,
+#   whose ``L1`` and ``L2`` neither LTspice build wires as a node,
+#   deck/element_grid_values).
 #
 # ``kv_means_params_only`` flips the kind to ``params_only`` when any
 # KEY_VALUE token is present. Real SPICE flexes E/G/F/H between
@@ -470,14 +473,14 @@ class ParamCard:
 # (``E1 out 0 VALUE={...}``); the same prefix carries both shapes.
 #
 # ``min_nodes`` is a sanity check only.
-ElementKind = Literal["model", "value", "params_only", "none"]
+ElementKind = Literal["model", "value", "params_only", "coupling"]
 
 
 # ---------------------------------------------------------------------------
 # V / I — the words after a source's nodes: its value and its own parameters
 # ---------------------------------------------------------------------------
 
-#: A source's own parameters by its letter, which LTspice reads
+#: A source's own parameters by its letter, which both LTspice builds read
 #: after its value whatever form the value takes (the ``source-parameters``
 #: recordings): a voltage source's series resistance and parallel capacitance,
 #: and either source's AC magnitude, written ``AC=2`` or ``AC 2``. A value edit
@@ -489,8 +492,8 @@ SOURCE_PARAMETERS: dict[str, frozenset[str]] = {
 }
 #: Each own keyed parameter as a message names it.
 SOURCE_PARAMETER_NAMES = {"rser": "Rser=", "cpar": "Cpar=", "ac": "AC="}
-#: The flag after a current source's value that makes it a load, which
-#: LTspice reads there (``deck/source_parameters``).
+#: The flag after a current source's value that makes it a load, which both
+#: builds read there (``deck/source_parameters``).
 LOAD_FLAG = "load"
 #: The keyword of a source that plays a .wav file, which sets its level in
 #: place of a value (``deck/wavefile_nodes``).
@@ -506,7 +509,7 @@ class SourceText:
     ``played`` answers which words are nodes and which are the value, for an
     edit or a display of the card. Which file a card reads when it runs is
     ``deck_staging.scan_data_references``, which also reads ``wavefile
-    level.wav`` with no ``=`` as playing the file, as LTspice does;
+    level.wav`` with no ``=`` as playing the file, as both LTspice builds do;
     here those words stay the value (``PLAYED_BY_LTSPICE_AND_READ_AS_A_VALUE_BY_THE_SERVER``
     in ``tests/test_recorded_ltspice_decks.py`` pins both readings)."""
 
@@ -672,7 +675,7 @@ ELEMENT_SPECS: dict[str, ElementSpec] = {
     "Q": ElementSpec(default_kind="model", min_nodes=3),
     "J": ElementSpec(default_kind="model", min_nodes=3),
     "X": ElementSpec(default_kind="model", min_nodes=1),
-    # The node counts of these are what LTspice 26 ran
+    # The node counts of these are what both LTspice builds ran
     # (element-terminals): a MESFET's drain, gate and source, then its model
     # and an area factor (deck/element_z); a lossy line's two ports and an RC
     # line's two ends and the node its capacitance goes to, each before its
@@ -683,9 +686,9 @@ ELEMENT_SPECS: dict[str, ElementSpec] = {
     "O": ElementSpec(default_kind="model", min_nodes=4),
     "U": ElementSpec(default_kind="model", min_nodes=3),
     "W": ElementSpec(default_kind="model", min_nodes=2, controlled=True),
-    # A lossless line's two ports, and LTspice's frequency response analyzer
+    # A lossless line's two ports, and LTspice 26's frequency response analyzer
     # between two nodes: nodes, then parameters only (deck/element_t,
-    # deck/element_fra).
+    # deck/element_fra; LTspice XVII has no analyzer).
     "T": ElementSpec(default_kind="params_only", min_nodes=4),
     "@": ElementSpec(default_kind="params_only", min_nodes=2),
     # Passives and independent sources: positional value, never params-only.
@@ -702,8 +705,8 @@ ELEMENT_SPECS: dict[str, ElementSpec] = {
     "G": ElementSpec(default_kind="value", min_nodes=4, kv_means_params_only=True),
     "F": ElementSpec(default_kind="value", min_nodes=2, kv_means_params_only=True),
     "H": ElementSpec(default_kind="value", min_nodes=2, kv_means_params_only=True),
-    # Mutual inductance: refs only.
-    "K": ElementSpec(default_kind="none", min_nodes=0),
+    # Mutual inductance: the inductors it couples, then its coupling value.
+    "K": ElementSpec(default_kind="coupling", min_nodes=0),
 }
 
 _DEFAULT_ELEMENT_SPEC = ElementSpec(default_kind="model", min_nodes=0)
@@ -732,13 +735,12 @@ _EXACT_NODE_COUNT: dict[str, int] = {
 # The keywords that carry a two-terminal element's value in place of its
 # positional value, so every positional word is a node: a capacitor defined by
 # its charge or an inductor by its flux (``C1 b 0 Q=100n*x``,
-# ``L1 c 0 Flux=1m*x``) or by its hysteretic core (``L1 c 0 Hc=20 Bs=0.4
-# Br=0.2 ...``, run by LTspice 26), and a source that plays a .wav file
-# (``V1 a b wavefile="in.wav"``), whose second node LTspice wires
+# ``L1 c 0 Flux=1m*x``), and a source that plays a .wav file
+# (``V1 a b wavefile="in.wav"``), whose second node both LTspice builds wire
 # as written, quoted or not (wavefile-source-nodes).
 _DEFINING_KEYS: dict[str, frozenset[str]] = {
     "C": frozenset({"q"}),
-    "L": frozenset({"flux", "hc"}),
+    "L": frozenset({"flux"}),
     "V": frozenset({"wavefile"}),
     "I": frozenset({"wavefile"}),
 }
@@ -761,6 +763,11 @@ def _is_device_tail_value(token: Token) -> bool:
 
     A number, a ``{...}`` or ngspice ``'...'`` expression, or ON/OFF — never a
     model name.
+
+    This reads a card as written, so it takes every tail a simulator reads;
+    ``component_value.read_device_value`` decides the narrower set a value
+    edit may write, and the edit refuses the rest
+    (``test_the_card_reader_peels_a_tail_the_value_edit_does_not_write``).
     """
     if token.kind == TokenKind.BRACED:
         return True
@@ -811,7 +818,7 @@ class InstanceLine:
     - ``O`` / ``U`` / ``D`` / ``S``: ``model`` carries the model name.
     - ``W``: ``model`` carries the switch model; the source whose current
       sets the switch, written between its two nodes and its model, is
-      neither a node nor the model.
+      neither a node nor the model: it is ``control``.
     - ``R`` / ``C`` / ``L``: ``value`` carries the passive value (e.g.
       ``"1k"``), ``model`` is None. A value carried by a keyword (``R=``, a
       capacitor's ``Q=``, an inductor's ``Flux=``) leaves every positional
@@ -829,8 +836,8 @@ class InstanceLine:
     - ``T`` / ``@``: both are None — every positional is a node and the
       rest are parameters.
     - ``F`` / ``H``: ``value`` carries the controlling source name and gain.
-    - ``K``: ``model`` carries the inductor pair or coupling
-      coefficient — depends on syntax.
+    - ``K``: no nodes; ``control`` carries the names of the inductors it
+      couples and ``value`` its coupling value (``K1 L1 L2 0.9``).
 
     ``nodes`` are positional tokens between the ref and the
     model/value token.
@@ -841,9 +848,10 @@ class InstanceLine:
     nodes: list[str]
     model: str | None
     value: str | None
-    # The words between a ``W`` switch's nodes and its model, which name the
-    # source whose current sets it; written back there when the card is
-    # re-rendered. None for every other element.
+    # The words that name what the card acts on, written after its nodes and
+    # ahead of its model or value: the source whose current sets a ``W``
+    # switch, the inductors a ``K`` card couples. Written back there when the
+    # card is re-rendered. None for every other element.
     control: str | None = None
     _model_token: Token | None = None
     _value_param_key: str | None = None
@@ -854,6 +862,10 @@ class InstanceLine:
     # set_nodes can rewrite connectivity without disturbing the value/params
     # tail. None when there are no nodes or their offsets are synthesized.
     _node_span: tuple[int, int] | None = None
+    # Body offset where the words after a device's model that come before its
+    # parameters (an area factor, OFF) end; None when it has none or their
+    # offsets are synthesized. set_device_value replaces up to here in place.
+    _tail_end: int | None = None
     _params: _Params = field(default_factory=_Params)
     # A V or I source's words after its nodes as its value and its own
     # parameters (``read_source_text``); None for every other card, and for a
@@ -894,6 +906,7 @@ class InstanceLine:
         model_token: Token | None = None
         params_marker: str | None = None
         control: str | None = None
+        tail_end: int | None = None
         nodes_tokens: list[Token]
 
         if not positional:
@@ -902,9 +915,14 @@ class InstanceLine:
             # Behavioural / VALUE= / POLY / TABLE form: every positional
             # is a node; the value lives in a KEY_VALUE token.
             nodes_tokens = positional
-        elif kind == "none":
-            # K mutual-inductance — positional tokens are refs, not nodes.
-            nodes_tokens = positional
+        elif kind == "coupling":
+            # A K card: the inductors it couples, then its coupling value.
+            # None of its words is a node (deck/element_grid_values).
+            nodes_tokens = []
+            model_token = positional[-1]
+            value = model_token.text.strip('"')
+            if len(positional) > 1:
+                control = _value_from_span(card, positional[:-1])
         elif kind == "value":
             # Value-bearing element. The value may be MULTI-token: a source
             # function spec like ``PULSE(0 5 ...)`` lexes as ``PULSE`` + ``(...)``,
@@ -970,6 +988,8 @@ class InstanceLine:
                 nodes_tokens = []
             if tail:
                 value = _value_from_span(card, tail)
+                if all(t.body_offset >= 0 for t in tail):
+                    tail_end = tail[-1].body_end
 
         nodes = [t.text for t in nodes_tokens]
 
@@ -992,8 +1012,8 @@ class InstanceLine:
             value = params[value_param_key]
         elif any(key.casefold() in _DEFINING_KEYS.get(prefix, frozenset()) for key in params):
             # A capacitor defined by its charge, an inductor by its flux
-            # (``C1 b 0 Q=100n*x``), a source that plays a .wav file:
-            # LTspice runs each as a part between its two nodes
+            # (``C1 b 0 Q=100n*x``), a source that plays a .wav file: both
+            # builds run each as a part between its two nodes
             # (deck/keyword_values, deck/wavefile_nodes). Every positional is
             # a node and the card has no value.
             nodes = [t.text for t in positional]
@@ -1017,6 +1037,7 @@ class InstanceLine:
             _params_marker=params_marker,
             control=control,
             _node_span=node_span,
+            _tail_end=tail_end,
             _params=kv,
         )
 
@@ -1084,6 +1105,34 @@ class InstanceLine:
         """Replace the model/subckt-name token."""
         self.model = name
         self._update_slot_in_place(name)
+
+    def set_device_value(self, model: str, tail: str) -> None:
+        """Replace a device's model name and what follows it before its
+        parameters (a BJT's or diode's area factor) with ``model`` and ``tail``,
+        in place, so the rest of the card (its parameters, a comment) stays as
+        written."""
+        self.model = model
+        self.value = tail
+        tok = self._model_token
+        if tok is None or tok.body_offset < 0:
+            self._canonical_rerender()
+            return
+        old_end = self._tail_end if self._tail_end is not None else tok.body_end
+        new_text = f"{model} {tail}"
+        try:
+            self.card.replace_span(tok.body_offset, old_end, new_text)
+        except ValueError:
+            # The span crosses a ``+`` continuation line.
+            self._canonical_rerender()
+            return
+        self._model_token = Token(
+            kind=TokenKind.BARE,
+            text=model,
+            body_offset=tok.body_offset,
+            body_length=len(model),
+        )
+        self._tail_end = tok.body_offset + len(new_text)
+        self._params.shift(old_end, self._tail_end - old_end)
 
     def set_value(self, value: float | str) -> None:
         """Replace the value token (for R/C/L/V/I)."""
@@ -1273,7 +1322,8 @@ class InstanceLine:
     def display_value(self) -> str:
         """Single-string projection for display: model name for M/Q/J/X,
         the controlling source and model for a W switch, value field for
-        R/C/L/E/F/G/H, a V or I source's value then its own words without
+        R/C/L/E/F/G/H, the coupled inductors and coupling value for K
+        (``L1 L2 0.9``), a V or I source's value then its own words without
         ``=`` (``1m load``), KV pair for B-sources, empty for malformed
         bodies."""
         if self.model is not None:
@@ -1284,7 +1334,7 @@ class InstanceLine:
             reading = self._source_reading()
             return "" if reading is None else reading.shown
         if self.value is not None:
-            return self.value
+            return self.value if self.control is None else f"{self.control} {self.value}"
         for key in ("V", "I", "v", "i"):
             if key in self.params:
                 return f"{key}={self.params[key]}"
@@ -1380,7 +1430,9 @@ def repeated_references(cards: Sequence[SpiceCard]) -> list[RepeatedReference]:
         if card.kind == "instance" and card.name and i not in aside:
             found.setdefault((card.scope, fold_name(card.name)), []).append(card)
     return [
-        RepeatedReference(scope, same[0].name or "", tuple(c.line_start for c in same), same[0])
+        RepeatedReference(
+            scope, same[0].name or "", tuple(c.line_start for c in same), same[0]
+        )
         for (scope, _), same in found.items()
         if len(same) > 1
     ]

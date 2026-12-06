@@ -7,7 +7,7 @@ import contextvars
 import hashlib
 import logging
 import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -18,8 +18,16 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from ltspice_mcp.config import SIM_EXECUTABLES_KEY as _SIM_EXECUTABLES_KEY
 from ltspice_mcp.config import SIM_SECTION as _SIM_SECTION
-from ltspice_mcp.errors import LTSpiceMCPError, PathSecurityError, SimulationError, error_hint
+from ltspice_mcp.errors import (
+    LTSpiceMCPError,
+    PathSecurityError,
+    SimulationError,
+    error_hint,
+    state_reading_on,
+)
 from ltspice_mcp.lib import atomic_write_bytes, presenter, response_budget, said_once
+from ltspice_mcp.lib.capabilities import CAPABILITIES_CALL
+from ltspice_mcp.lib.encoding import eight_bit_statement, recording_eight_bit_reads
 from ltspice_mcp.lib.format import SAME_VALUE_RTOL, held_to_cap
 
 # Re-exported façade names: the strict Pydantic base lives in ``lib`` (models
@@ -186,8 +194,14 @@ def reply_payload(data: dict[str, Any]) -> dict[str, Any]:
 
     The one place the rule of ``lib/reply_fields.py`` is applied to a reply.
     The rule runs first, so a null written for a number that is not finite
-    stays, named in ``warnings``. ``data`` is not changed.
+    stays, named in ``warnings``. Inside :func:`replying_as`, the reading of
+    any 8-bit circuit file the call read is stated (:func:`state_reading`)
+    before the reply is cut or stored, so a stored answer and its pages carry
+    it too. ``data`` is not changed.
     """
+    tool = _REPLYING_TOOL.get()
+    if tool is not None:
+        data = state_reading(data, tool)
     return sanitize_payload(omit_silent(data, active_kept()))
 
 
@@ -234,13 +248,16 @@ async def presented(
     over: presenter.Over | None = None,
     apart: Mapping[str, int] | None = None,
     series: presenter.Series | None = None,
+    stamps: tuple[presenter.SourceStamp, ...] = (),
 ) -> dict[str, Any]:
     """``data``, a complete answer, as the reply to send: whole when it fits
     the reply target, else cut by ``lib/presenter.py``, and stored when a list
     that is not one of ``records`` is cut. ``snapshot`` names what the answer
     was computed from; ``annotate`` adds the tool's words about a cut;
     ``over`` says once that the reply is still over its target; ``apart`` and
-    ``series`` are as for ``presenter.present``. ``target`` is the call's own
+    ``series`` are as for ``presenter.present``; ``stamps`` are the source
+    files' stamps taken before the answer was computed, which its pages
+    check. ``target`` is the call's own
     (its ``budget``), else :func:`reply_target`. Build the result with
     :func:`format_response`, as :func:`present_reply` does."""
     shown = await asyncio.to_thread(
@@ -252,12 +269,14 @@ async def presented(
         snapshot=snapshot,
         store=state.store,
         ttl_hours=state.config.result_set_ttl_hours,
+        max_stored_mb=state.config.max_stored_answers_mb,
         annotate=annotate,
         records=records,
         caps=caps,
         over=over,
         apart=apart,
         series=series,
+        stamps=stamps,
     )
     return shown.reply
 
@@ -270,77 +289,191 @@ async def present_reply(
     snapshot: dict[str, Any] | Callable[[], dict[str, Any]],
     state: SessionState,
     annotate: presenter.Annotate | None = None,
+    stamps: tuple[presenter.SourceStamp, ...] = (),
 ) -> types.CallToolResult:
     """``data``, a complete answer, as a reply to the reply target
     (:func:`presented`). An answer that fits is what :func:`format_response`
     sends for ``data``."""
     reply = await presented(
-        data, tool=tool, schema=schema, snapshot=snapshot, state=state, annotate=annotate
+        data,
+        tool=tool,
+        schema=schema,
+        snapshot=snapshot,
+        state=state,
+        annotate=annotate,
+        stamps=stamps,
     )
     # Through format_response, as every reply is built: the presented reply
     # is already as sent, which the rule leaves as it is.
     return format_response(reply)
 
 
-async def open_stored_page(
-    text: str, *, tool: str, schema: Mapping[str, Any], state: SessionState, gone: str
-) -> tuple[presenter.StoredAnswer, str, int]:
-    """The stored answer, list pointer and offset a presenter cursor names;
-    ``InvalidCursorError`` (adding ``gone``, how to get a fresh answer) when
-    it is not one or its answer has expired."""
-    return await asyncio.to_thread(
-        presenter.open_page, text, schema, tool=tool, store=state.store, gone=gone
-    )
+@dataclass(frozen=True)
+class _PageReader:
+    """What the pages of one tool's stored answers need (:func:`register_page_reader`)."""
+
+    schema: Mapping[str, Any]
+    gone: str
+    again: Callable[[presenter.StoredAnswer], str | None]
+    annotate: Callable[
+        [presenter.StoredAnswer], tuple[presenter.Annotate | None, Mapping[str, int] | None]
+    ]
+    caps: Callable[[presenter.StoredAnswer, int | None], Mapping[str, int]] | None
+    sources: Callable[[presenter.StoredAnswer], presenter.SourceCheck]
 
 
-async def stored_page(
-    stored: presenter.StoredAnswer,
-    pointer: str,
-    offset: int,
+@dataclass(frozen=True)
+class RecordPage:
+    """A record cursor :func:`read_page` read: where it reads on (``at``), and
+    ``page``, the function its kind registered that gives the page from there
+    (:func:`register_record_reader`)."""
+
+    at: presenter.RecordAt
+    page: Callable[..., Awaitable[dict[str, Any]]]
+
+
+_PAGE_READERS: dict[str, _PageReader] = {}
+_RECORD_READERS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {}
+
+
+def _check_stamps(stored: presenter.StoredAnswer) -> presenter.SourceCheck:
+    return presenter.check_stamps(stored.stamps)
+
+
+def register_page_reader(
+    tool: str,
     *,
     schema: Mapping[str, Any],
+    gone: str,
+    again: Callable[[presenter.StoredAnswer], str | None],
+    annotate: Callable[
+        [presenter.StoredAnswer], tuple[presenter.Annotate | None, Mapping[str, int] | None]
+    ],
+    caps: Callable[[presenter.StoredAnswer, int | None], Mapping[str, int]] | None = None,
+    sources: Callable[[presenter.StoredAnswer], presenter.SourceCheck] = _check_stamps,
+) -> None:
+    """Register, once at import, what a page of ``tool``'s stored answers
+    needs: its output ``schema``; ``gone``, how to get a fresh answer when the
+    stored one has expired; ``again(stored)``, the call that gives the current
+    answer, said when a source changed; ``annotate(stored)``, the tool's words
+    about a cut and the lists kept apart (``presenter.present``); ``caps``,
+    the most entries a list's page holds at a target; ``sources(stored)``,
+    whether the files the answer was computed from are as they were. The last
+    three run off the loop."""
+    if tool in _PAGE_READERS:
+        raise RuntimeError(f"a page reader for {tool!r} is already registered")
+    _PAGE_READERS[tool] = _PageReader(schema, gone, again, annotate, caps, sources)
+
+
+def register_record_reader(kind: str, *, page: Callable[..., Awaitable[dict[str, Any]]]) -> None:
+    """Register, once at import, ``page``: the function that gives a page of a
+    record of ``kind`` from where a cursor reads on. The record is read, as
+    it stands, by ``page``; :func:`read_page` gives it with the cursor's
+    place (:class:`RecordPage`)."""
+    if kind in _RECORD_READERS:
+        raise RuntimeError(f"a record reader for {kind!r} is already registered")
+    _RECORD_READERS[kind] = page
+
+
+async def read_page(
+    cursor: str,
     state: SessionState,
-    annotate: presenter.Annotate | None = None,
+    *,
+    target: int | None,
+    # Only for the old ``cursor`` argument of ``jobs(action="list")``, whose
+    # call's ``limit`` holds the page; it leaves with that argument.
     cap: int | None = None,
-    target: int | Literal["default"] | None = "default",
+) -> presenter.Answer | RecordPage | presenter.Unread:
+    """What a cursor reads, decoded once and read by the reader of what it
+    names: a page of a stored answer of the tool that stored it, as the
+    answer :func:`present_pages` places; for a record cursor, the page
+    function its kind registered, with where it reads on; or why it reads
+    nothing. The caller checks that the cursor is one it reads
+    (:func:`page_answer`, :func:`record_page_of`).
+
+    A page is served until its answer expires or is removed. It states at its
+    root whether the files its answer was computed from changed
+    (``source_changed``) or could not be checked (``source_not_checked``),
+    with the call that gives the current answer. ``target`` is the reply's
+    target, which a list's cap may depend on."""
+
+    def opened() -> presenter.Answer | RecordPage | presenter.Unread:
+        # The stored answer is read, and its sources checked, off the loop.
+        found = presenter.open_cursor(  # noqa: TID251 - read_page is the one reader of cursors
+            cursor,
+            store=state.store,
+            schemas={tool: reader.schema for tool, reader in _PAGE_READERS.items()},
+            records=_RECORD_READERS.keys(),
+        )
+        if isinstance(found, presenter.Unread):
+            return found
+        if isinstance(found, presenter.RecordAt):
+            return RecordPage(found, _RECORD_READERS[found.record.kind])
+        stored, pointer, offset = found
+        reader = _PAGE_READERS[stored.tool]
+        annotate, apart = reader.annotate(stored)
+        held = cap
+        if held is None and reader.caps is not None:
+            held = reader.caps(stored, target).get(pointer)
+        source = presenter.source_fields(reader.sources(stored), reader.again(stored))
+        return presenter.Answer(
+            "",
+            reader.schema,
+            stored.tool,
+            stored.snapshot,
+            annotate,
+            None,
+            None,
+            apart,
+            page=presenter.PageOf(stored, pointer, offset, held, source),
+        )
+
+    return await asyncio.to_thread(opened)
+
+
+def page_answer(
+    found: presenter.Answer | RecordPage | presenter.Unread, cursor: str, *, tool: str
+) -> presenter.Answer:
+    """The page of ``tool``'s stored answer that :func:`read_page` found for
+    ``cursor``; ``InvalidCursorError`` for anything else, a gone or unreadable
+    stored answer saying how ``tool`` gives a fresh answer."""
+    if isinstance(found, presenter.Answer) and found.tool == tool:
+        return found
+    unread = found if isinstance(found, presenter.Unread) else presenter.NOT_A_CURSOR
+    raise presenter.refused(cursor, unread, returned_by="this tool", gone=_PAGE_READERS[tool].gone)
+
+
+def record_page_of(
+    found: presenter.Answer | RecordPage | presenter.Unread, cursor: str, *, kind: str
+) -> RecordPage:
+    """The record cursor of ``kind`` that :func:`read_page` found for
+    ``cursor``; ``InvalidCursorError`` for anything else, as a cursor this
+    action did not return."""
+    if isinstance(found, RecordPage) and found.at.record.kind == kind:
+        return found
+    raise presenter.refused(cursor, presenter.NOT_A_CURSOR, returned_by="this action", gone="")
+
+
+async def present_pages(
+    answers: Sequence[presenter.Answer],
+    *,
+    target: int | None,
     over: presenter.Over | None = None,
-    apart: Mapping[str, int] | None = None,
     series: presenter.Series | None = None,
 ) -> dict[str, Any]:
-    """One page of a stored answer's list as the reply to send, read from the
-    stored file and cut to ``target`` (the call's own, else
-    :func:`reply_target`), and to ``cap`` entries when given. Nothing is
-    computed again."""
+    """Pages :func:`read_page` gave, placed at their roots and cut together to
+    ``target``, as the reply to send. Nothing is computed again or stored."""
     shown = await asyncio.to_thread(
-        presenter.present_page,
-        stored,
-        pointer,
-        offset,
-        schema,
-        target=reply_target(state) if target == "default" else target,
-        annotate=annotate,
-        cap=cap,
+        presenter.present_many,
+        {},
+        answers,
+        target=target,
+        store=None,
+        ttl_hours=0,
         over=over,
-        apart=apart,
         series=series,
     )
     return shown.reply
-
-
-async def present_stored_page(
-    stored: presenter.StoredAnswer,
-    pointer: str,
-    offset: int,
-    *,
-    schema: Mapping[str, Any],
-    state: SessionState,
-    annotate: presenter.Annotate | None = None,
-) -> types.CallToolResult:
-    """One page of a stored answer's list as a reply (:func:`stored_page`)."""
-    reply = await stored_page(
-        stored, pointer, offset, schema=schema, state=state, annotate=annotate
-    )
-    return format_response(reply)
 
 
 async def record_page(
@@ -563,6 +696,7 @@ def _present_job_answer(
         target=budget.tokens,
         store=state.store,
         ttl_hours=state.config.result_set_ttl_hours,
+        max_stored_mb=state.config.max_stored_answers_mb,
         over=say_over_target,
         series=parts.series,
     )
@@ -620,6 +754,40 @@ PAGE_OF_SCHEMA: dict[str, Any] = {
         "that list's entries and what identifies it; every other field the first reply "
         "gave is left out, not absent."
     ),
+}
+
+#: ``source_changed``: present on a page whose answer's source files changed
+#: since it was computed (``presenter.source_fields``). Never cut.
+SOURCE_CHANGED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "Present on a page when a file its answer was computed from changed since: the "
+        "page is still of that answer. detail says how, and the call that gives the "
+        "current answer."
+    ),
+    "properties": {
+        "changed": {"type": "array", "items": {"type": "string"}, CUT: NEVER},
+        "detail": {"type": "string"},
+    },
+    "required": ["changed", "detail"],
+}
+
+#: ``source_not_checked``: present on a page when whether its answer's source
+#: files changed could not be checked (``presenter.source_fields``).
+SOURCE_NOT_CHECKED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "Present on a page when whether a file its answer was computed from changed "
+        "could not be checked: the page is of that answer. detail says why."
+    ),
+    "properties": {
+        "reason": {
+            "type": "string",
+            "enum": ["gone", "window_closed", "unreadable", "bridge_unavailable", "not_stamped"],
+        },
+        "detail": {"type": "string"},
+    },
+    "required": ["reason", "detail"],
 }
 
 #: ``stored_answer``: where the complete answer behind a cut reply is kept.
@@ -771,7 +939,8 @@ def difference_in_full(sheet: str = "this path", window: str = "the window's pro
     that reply gives the two.
     """
     return (
-        f"inspect(kind='open_in_ltspice') with path set to {sheet} and pid to {window} "
+        "inspect(queries=[{'kind': 'open_in_ltspice', 'path': ..., 'pid': ...}]) with path "
+        f"set to {sheet} and pid to {window} "
         "reads every entry where the window's copy differs from the file, paged."
     )
 
@@ -781,7 +950,10 @@ def sha256_from_open_in_ltspice(sheet: str) -> str:
     it: ``inspect``'s ``open_in_ltspice`` query given the sheet as ``path``,
     whose reply gives the file's ``sha256``. ``sheet`` says where the reply
     gives the sheet."""
-    return f"the sha256 that inspect(kind='open_in_ltspice') with path set to {sheet} gives"
+    return (
+        "the sha256 that inspect(queries=[{'kind': 'open_in_ltspice', 'path': ...}]) with "
+        f"path set to {sheet} gives"
+    )
 
 
 def open_window_call(
@@ -948,7 +1120,9 @@ DIAGNOSTICS_COVERAGE_SCHEMA: dict[str, Any] = {
 # verdict. ``severity`` is present only on ``relay`` items (the simulator's own
 # classification); ``value``/``reconciliation``/``coverage`` items omit it. A
 # read by job repeats a run's own observations
-# (``result_observations.READ_BY_JOB``).
+# (``result_observations.READ_BY_JOB``), so ``execution`` is one kind it holds:
+# ``raw_names_disagree`` is the run's. ``provenance`` says whose log a fact
+# came from (``log_of_another_run``).
 OBSERVATIONS_SCHEMA: dict[str, Any] = {
     "type": "array",
     CUT: NEVER,
@@ -958,7 +1132,14 @@ OBSERVATIONS_SCHEMA: dict[str, Any] = {
             "code": {"type": "string"},
             "kind": {
                 "type": "string",
-                "enum": ["relay", "reconciliation", "value", "coverage", "execution"],
+                "enum": [
+                    "relay",
+                    "reconciliation",
+                    "value",
+                    "coverage",
+                    "execution",
+                    "provenance",
+                ],
             },
             "detail": {"type": "string"},
             "severity": {"type": "string"},
@@ -966,6 +1147,17 @@ OBSERVATIONS_SCHEMA: dict[str, Any] = {
         },
         "required": ["code", "kind", "detail"],
     },
+}
+
+#: The steps of a measurement whose printed value is not established as its
+#: result, from 0, and why (``log_parser.answered_measurements``).
+NOT_ESTABLISHED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "steps": {"type": "array", "items": {"type": "integer"}, CUT: NEVER},
+        "reason": {"type": "string"},
+    },
+    "required": ["steps", "reason"],
 }
 
 #: Why a measurement's printed value is null where the log printed other than
@@ -1092,6 +1284,15 @@ MEASUREMENTS_SCHEMA: dict[str, Any] = {
                 "description": (
                     "Why the field holding the result is not known, in place of "
                     "'answer'; read neither field as the result."
+                ),
+            },
+            "not_established": {
+                **NOT_ESTABLISHED_SCHEMA,
+                "description": (
+                    "The steps, from 0, whose printed value is not established as "
+                    "the result, and why: LTspice XVII prints 0 in a stepped "
+                    "table for a step whose measurement failed. Their 'values' "
+                    "are null."
                 ),
             },
             "unreadable": {
@@ -1289,15 +1490,6 @@ ALWAYS_PRESENT: dict[str, dict[str, Kept]] = {
     "run_code": {
         "status": Kept("The snippet's outcome (ok, error, timeout, busy, reset); never empty."),
     },
-    "knowhow": {
-        "result": Kept(
-            "The op's own answer, sent as the op returned it: an empty list or a "
-            "false inside it is part of that answer.",
-            data=True,
-        ),
-        "ops": Kept("op='list': how many ops the private folder gave; 0 is the news."),
-        "configured": Kept("op='list': false says this machine has no private folder."),
-    },
 }
 
 #: Every tool's kept fields together: what a reply built outside any tool's
@@ -1317,11 +1509,22 @@ def as_sent(value: _Sent, tool: str) -> _Sent:
     return omit_silent(value, ALWAYS_PRESENT[tool])
 
 
+#: The tool whose replies are being built (:func:`replying_as`).
+_REPLYING_TOOL: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "replying_tool", default=None
+)
+
+
 @contextlib.contextmanager
 def replying_as(tool: str) -> Iterator[None]:
-    """Build the replies inside as ``tool``'s, keeping that tool's fields."""
-    with replying_with(ALWAYS_PRESENT[tool]):
-        yield
+    """Build the replies inside as ``tool``'s, keeping that tool's fields and
+    stating the call's 8-bit readings (:func:`reply_payload`)."""
+    token = _REPLYING_TOOL.set(tool)
+    try:
+        with replying_with(ALWAYS_PRESENT[tool]):
+            yield
+    finally:
+        _REPLYING_TOOL.reset(token)
 
 
 def first_seen(values: list[Any]) -> tuple[list[Any], list[Any]]:
@@ -1739,6 +1942,54 @@ class RegisteredTool:
     instructions all derive from."""
 
 
+#: The code of the observation that states an 8-bit reading.
+_READ_AS_WINDOWS_1252 = "read_as_windows_1252"
+
+
+def state_reading(payload: dict[str, Any], tool: str) -> dict[str, Any]:
+    """``payload``, a reply of ``tool``, with the statement of the call's 8-bit
+    readings (``encoding.eight_bit_statement``) in its ``observations``, once.
+
+    The one place a reply states such a reading, whichever reader read the
+    file and whether a tool call or the Python API asked: a string where the
+    tool's observations are strings, else an observation of kind
+    ``provenance``. A tool whose replies carry no observations states none; a
+    reply that already carries the statement (``edit_schematic`` places its
+    own) is left as it is.
+    """
+    statement = eight_bit_statement()
+    if statement is None:
+        return payload
+    schema = registry.output_schema_of(tool)
+    observations = ((schema or {}).get("properties") or {}).get("observations")
+    if observations is None:
+        return payload
+    kept = list(payload.get("observations") or [])
+    if any(statement in (note if isinstance(note, str) else str(note.get("detail"))) for note in kept):
+        return payload
+    as_text = (observations.get("items") or {}).get("type") == "string"
+    kept.append(
+        statement
+        if as_text
+        else {"code": _READ_AS_WINDOWS_1252, "kind": "provenance", "detail": statement}
+    )
+    return {**payload, "observations": kept}
+
+
+def carry_reading(source: Mapping[str, Any], target: dict[str, Any]) -> dict[str, Any]:
+    """``target``, an answer rebuilt from a record after the call that read the
+    circuit, with the reading statement ``source``, that call's reply, made
+    (:func:`state_reading`)."""
+    stated = [
+        note
+        for note in source.get("observations") or []
+        if isinstance(note, Mapping) and note.get("code") == _READ_AS_WINDOWS_1252
+    ]
+    if not stated:
+        return target
+    return {**target, "observations": [*(target.get("observations") or []), *stated]}
+
+
 def _declare_reply_schema(
     schema: dict[str, Any], kept: Mapping[str, Kept] | None = None
 ) -> dict[str, Any]:
@@ -1845,9 +2096,25 @@ class ToolRegistry:
                     # The call's event names the fields it set (observability).
                     note_request(arguments)
                 # Every reply built inside keeps this tool's fields
-                # (ALWAYS_PRESENT), whichever helper builds it.
-                with replying_as(name):
-                    return await handler(arguments, state)
+                # (ALWAYS_PRESENT), whichever helper builds it, and states
+                # once any circuit file the call read as 8-bit text.
+                with (
+                    replying_as(name),
+                    recording_eight_bit_reads() as opened,
+                ):
+                    try:
+                        result = await handler(arguments, state)
+                    except LTSpiceMCPError as exc:
+                        if opened:
+                            state_reading_on(exc, eight_bit_statement())
+                        raise
+                    if not opened or not isinstance(result.structured_content, dict):
+                        return result
+                    return result.model_copy(
+                        update={
+                            "structured_content": state_reading(result.structured_content, name)
+                        }
+                    )
 
             definition_kwargs: dict[str, Any] = {
                 "name": name,
@@ -1900,6 +2167,13 @@ class ToolRegistry:
             return wrapped
 
         return decorator
+
+    def output_schema_of(self, name: str) -> dict[str, Any] | None:
+        """The output schema a registered tool declares, or None if it has none."""
+        for registered in self._registered:
+            if registered.definition.name == name:
+                return registered.definition.output_schema
+        raise KeyError(name)
 
     def gate_of(self, name: str) -> str | None:
         """The config field gating a registered tool, or None if it has none."""
@@ -2064,7 +2338,7 @@ def resolve_run_simulator(requested: str | None, state: SessionState) -> type:
     back to the session default when ``requested`` is None.
 
     A family name (``"ltspice"``) is that family's detected executable; a
-    selector (``"ngspice:44"``) is the named executable bound to it at
+    selector (``"ltspice:xvii"``) is the named executable bound to it at
     startup, a class of its own. Shared by both routes into a run (a new
     submission and the replay lookup). Raises SimulationError if the request
     names neither, if no simulator is available at all (``require_simulator``),
@@ -2082,7 +2356,7 @@ def resolve_run_simulator(requested: str | None, state: SessionState) -> type:
                 f"Simulator '{requested}' is not available on this server (detected: "
                 f"{list(state.available_simulators)}, named: {sorted(state.named_simulators)}). "
                 f"Named executables are read from {_SIM_SECTION}.{_SIM_EXECUTABLES_KEY} at "
-                "startup; inspect(kind='capabilities') lists them, and its diagnostics say "
+                f"startup; {CAPABILITIES_CALL} lists them, and its diagnostics say "
                 "why a configured one was skipped.",
                 show_hint=False,
             )
@@ -2101,7 +2375,7 @@ def resolve_run_simulator(requested: str | None, state: SessionState) -> type:
         role = "Simulator" if requested is not None else "The server's default simulator"
         raise SimulationError(
             f"{role} '{requested or family}' cannot run here: {refusal} Selectable here: "
-            f"{selectable}; inspect(kind='capabilities') says which simulators a "
+            f"{selectable}; {CAPABILITIES_CALL} says which simulators a "
             "run can select.",
             show_hint=False,
         )

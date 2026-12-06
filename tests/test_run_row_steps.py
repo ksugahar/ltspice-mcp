@@ -8,7 +8,7 @@ asks the record: each route that shows a run row (the ``run_experiments``
 receipt, ``jobs`` status, wait and runs, and the Python API) and a chart of
 several cases, whose ``cases[].n_steps`` is the same fact.
 
-The runs are recordings of LTspice 26
+The runs are recordings of LTspice 26 and LTspice XVII
 (``tests/fixtures/ltspice_recorded``), handed back by the suite's stand-in
 simulator.
 """
@@ -30,7 +30,7 @@ from ltspice_mcp.tools.jobs import JobsInput, handle_jobs
 from tests.conftest import SyncApi, replaying_simulator
 
 RECORDED = Path(__file__).parent / "fixtures" / "ltspice_recorded"
-BUILDS = ["ltspice26"]
+BUILDS = ["ltspice26", "ltspice17"]
 
 
 def _recorded(build: str, name: str) -> tuple[Path, Path]:
@@ -148,19 +148,19 @@ class TestTheRowSaysHowItsCaseIsStepped:
             assert "steps" not in row, (route, row)
 
     async def test_a_case_whose_raw_and_log_disagree_says_so_with_the_reason(
-        self, state_with_sim: SessionState, work_dir: Path, monkeypatch
+        self, unpaired_state_with_sim: SessionState, work_dir: Path, monkeypatch
     ):
         """A stepped raw beside a log with no .step line: the record says the
         number of steps was not established and why, and no row gives a number."""
         raw, _ = _recorded("ltspice26", "step_tran")
         unstepped_log = Path(__file__).parent / "fixtures" / "ltspice_tran_rc.log"
-        receipt = await _ran(state_with_sim, monkeypatch, work_dir, raw, unstepped_log, "disagree")
-        job = state_with_sim.all_jobs[receipt["job_id"]]
+        receipt = await _ran(unpaired_state_with_sim, monkeypatch, work_dir, raw, unstepped_log, "disagree")
+        job = unpaired_state_with_sim.all_jobs[receipt["job_id"]]
         (case,) = job.cases
         assert case.steps is not None
         assert case.steps.count is None
         assert case.steps.not_established
-        for route, rows in (await _every_route(state_with_sim, receipt)).items():
+        for route, rows in (await _every_route(unpaired_state_with_sim, receipt)).items():
             assert len(rows) == 1, (route, rows)
             (row,) = rows
             assert set(row["steps"]) == {"not_established"}, (route, row)
@@ -295,11 +295,7 @@ async def test_a_raw_that_cannot_be_read_when_its_run_ends_records_no_steps(
     """A failed read says nothing of how the results are stepped: the record
     keeps none and the row says not_recorded, never a reason built from the
     parser's error."""
-    recorded_raw, log = _recorded("ltspice26", "tran_killed")
-    # The recorded raw cut inside its header: a file the reader cannot read.
-    raw = work_dir / "cut" / "tran_killed.raw"
-    raw.parent.mkdir()
-    raw.write_bytes(recorded_raw.read_bytes()[:200])
+    raw, log = _recorded("ltspice17", "tran_killed")
     receipt = await _ran(state_with_sim, monkeypatch, work_dir, raw, log, "killed")
     job = state_with_sim.all_jobs[receipt["job_id"]]
     (case,) = job.cases

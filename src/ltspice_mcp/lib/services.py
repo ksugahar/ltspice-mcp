@@ -12,7 +12,6 @@ import asyncio
 import contextlib
 import contextvars
 import logging
-import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -31,7 +30,14 @@ from ltspice_mcp.errors import (
 )
 from ltspice_mcp.lib import recent, stored_values
 from ltspice_mcp.lib.decoded_log import DecodedLog
-from ltspice_mcp.lib.decoded_raw import DecodedPlot, DecodedRaw, RawData, steps_held
+from ltspice_mcp.lib.decoded_raw import (
+    DecodedPlot,
+    DecodedRaw,
+    RawData,
+    stepped,
+    steps_held,
+)
+from ltspice_mcp.lib.decoded_raw import steps_unvalued as _steps_unvalued
 from ltspice_mcp.lib.experiment_types import (
     TERMINAL_CASE_STATUSES,
     CaseSteps,
@@ -65,17 +71,21 @@ from ltspice_mcp.lib.result_observations import (
     coarse_compressed_waveform,
     coarse_waveform_observation,
     compressed_transient,
+    compressed_xvii_observation,
     deck_ngspice_interp,
     deck_tran_max_step,
+    eight_bit_names_observation,
+    log_pairing_observation,
 )
 from ltspice_mcp.lib.simulator import dialect_for_simulator_name
 from ltspice_mcp.lib.simulator_build import (
     Producer,
     SimulatorExecutable,
     executable_identity,
-    log_head_build,
-    reported_build,
+    log_head_build,  # noqa: TID251 - read through source_reported_build
+    reported_build,  # noqa: TID251 - read through source_reported_build
     same_executable,
+    which_ltspice,
 )
 from ltspice_mcp.lib.trace_names import (
     NODE_PAIR_RE,
@@ -184,6 +194,10 @@ class RunContext:
     observations: tuple[dict[str, Any], ...] = ()
     #: Who wrote the case's log (``run_producer``).
     producer: Producer | None = None
+    #: The case's ``logopinfo_withheld`` observation, where its run was made
+    #: without the option that prints the log's device table: a read of that
+    #: table gives it (:func:`device_table_unread`), not every read.
+    device_table_withheld: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +228,9 @@ class AnalysisSource:
     #: Who wrote the log, for a job's case (``run_producer``); None for a bare
     #: path, whose producer is what ``source_producer`` says.
     producer: Producer | None = None
+    #: The case's ``logopinfo_withheld`` observation (``RunContext``); None for
+    #: a bare path, and for a case whose run was not made without the option.
+    device_table_withheld: dict[str, Any] | None = None
     # Resident facts belong to one evaluation, between fresh drift checks.
     captured: ParsedArtifacts | None = field(default=None, repr=False, compare=False)
 
@@ -269,6 +286,7 @@ def source_for_run(
         simulator_version=run.simulator_version,
         observations=run.observations,
         producer=run.producer,
+        device_table_withheld=run.device_table_withheld,
     )
 
 
@@ -283,13 +301,16 @@ def measurements_unread(logs: DecodedLog | None, family: str | None) -> str | No
     or None when its measurements section was read: ``simulator_unsupported``
     for a family whose measure output the server does not read,
     ``log_unread`` for a log that was not captured or whose section could not
-    be decoded. A family not known (a bare log path) is read as the log
-    decoder read it. The one answer the run row and the analysis both ask before
+    be decoded, ``log_of_another_run`` for a log beside a raw that names
+    another run (``DecodedLog.pairing``). A family not known (a bare log
+    path) is read as the log decoder read it. The one answer the run row and the analysis both ask before
     they take an empty section to mean "printed nothing"."""
     if family is not None and family not in MEASURING_FAMILIES:
         return "simulator_unsupported"
     if logs is None or not any(item.role == "log" for item in logs.captured.files):
         return "log_unread"
+    if logs.pairing.status == "other_run":
+        return "log_of_another_run"
     if logs.section("measurements")["status"] == "error":
         return "log_unread"
     return None
@@ -315,6 +336,12 @@ def source_measurements_unread(
 def _unread_detail(source: AnalysisSource, logs: DecodedLog, unread: str) -> str:
     """What made a log's measurements unread, for the refusal that names why:
     the case with no log, or the decoder's own error."""
+    if unread == "log_of_another_run":
+        raw_names, log_names = logs.pairing.other_run or ("", "")
+        return (
+            f". The raw names {raw_names!r}, the log {log_names!r}: "
+            "put this run's log beside the raw"
+        )
     if unread != "log_unread":
         return ""
     if source.log is None:
@@ -351,6 +378,39 @@ def read_measurements(source: AnalysisSource, logs: DecodedLog) -> MeasurementsO
     return decoded
 
 
+def source_reported_build(
+    source: AnalysisSource, logs: DecodedLog | None, *, banner_only: bool = False
+) -> str | None:
+    """The build ``source``'s files name (``simulator_build.reported_build``),
+    or with ``banner_only`` the build its log's first line names
+    (``simulator_build.log_head_build``), leaving out a log that is another
+    run's (``DecodedLog.pairing``): such a log names another run's build. The
+    one way the server asks a read's files for their build. Blocking: it
+    reads the files' first bytes."""
+    log = None if logs is not None and logs.pairing.status == "other_run" else source.log
+    if banner_only:
+        return log_head_build(log) if log is not None else None
+    return reported_build(log, source.raw)
+
+
+def compression_drops_points(source: AnalysisSource, raw: DecodedRaw) -> bool:
+    """Whether ``raw`` is a transient that LTspice XVII saved with waveform
+    compression on, so its stored samples leave out points the run computed
+    (recorded: ``raw/compress_1mv``, 13 points where ``raw/compress_1mv_off``
+    stores 1078). The build is the source's producer
+    (:func:`source_producer`), with the build its files name for a bare path.
+    LTspice 26 stored every point of the same run, and a build not shown is
+    not claimed. The one answer every read and recipe that takes samples
+    asks. Blocking: it may read the run's log and raw headers."""
+    if not compressed_transient(raw):
+        return False
+    producer = source.producer or source_producer(
+        source, read_dialect="ltspice", reported=source_reported_build(source, raw.logs)
+    )
+    found = which_ltspice(producer.program, producer.build)
+    return found is not None and found.generation == "xvii"
+
+
 class CaseIds(Protocol):
     """A selection of a job's cases by id (``{case_ids: [...]}``)."""
 
@@ -360,8 +420,8 @@ class CaseIds(Protocol):
 
 #: Which of its solver's time points a transient's file holds, as
 #: :func:`stored_time_points` answers: every point the solver accepted, points
-#: on the print step, or not checked.
-StoredTimePoints = Literal["accepted", "print_step", "not_checked"]
+#: on the print step, fewer points than it accepted, or not checked.
+StoredTimePoints = Literal["accepted", "print_step", "reduced", "not_checked"]
 
 
 @dataclass(frozen=True)
@@ -371,6 +431,22 @@ class TimePointsStored:
 
     stored: StoredTimePoints
     why: str | None = None
+
+
+#: What the recordings show of LTspice XVII under waveform compression: the
+#: one that stores fewer points than the solver accepted
+#: (``raw/compress_1mv``, ``raw/compress_1mv_off``).
+_XVII_REDUCED = (
+    "LTspice XVII saved this run with waveform compression on, which stores fewer "
+    "points than its solver accepted (in the recorded raw/compress_1mv, 13 of the 1078 "
+    "its log counts as accepted), so these steps are between stored points, not the "
+    "solver's own. In the recorded runs the smallest of them was never below the "
+    "solver's smallest step, which the same circuit run uncompressed shows, and was far "
+    "above it (raw/compress_small_step: 1 ns against 48.8 ps; raw/compress_1mv: 1.003 us "
+    "against 48.8 ps), so read it as an upper limit on the solver's smallest step, not "
+    "as an estimate of it: some stored times are not times the solver accepted in the "
+    "uncompressed run. '.options plotwinsize=0' stores every accepted point."
+)
 
 
 def _saved_from(raw: DecodedRaw) -> float | None:
@@ -394,8 +470,11 @@ def stored_time_points(source: AnalysisSource, raw: DecodedRaw) -> TimePointsSto
     - A run whose first stored point is after zero (a ``.tran`` start time)
       holds none of the points before it: every answer says so, and one that
       would be ``accepted`` is ``not_checked``.
-    - LTspice logs no count of the steps its solver accepted to compare
-      with: not checked.
+    - LTspice: XVII with waveform compression on stores fewer than it accepted
+      (:func:`compression_drops_points`). XVII with it off stores as many as
+      its log counts as accepted (``raw/compress_1mv_off``,
+      ``raw/tran_uncompressed``). LTspice 26 logs no count to compare with, and
+      a build not shown is not claimed: both are not checked.
     - ngspice: every accepted time point, and none it rejected (measured on
       ngspice-42 with ``.options acct``), or under ``.options interp`` points on
       the print step, read from the run's deck
@@ -423,15 +502,32 @@ def stored_time_points(source: AnalysisSource, raw: DecodedRaw) -> TimePointsSto
 def _stored_points_by_simulator(source: AnalysisSource, raw: DecodedRaw) -> TimePointsStored:
     """:func:`stored_time_points` for a run that stores from zero."""
     producer = source.producer or source_producer(
-        source, read_dialect=raw.dialect, reported=reported_build(source.log, source.raw)
+        source, read_dialect=raw.dialect, reported=source_reported_build(source, raw.logs)
     )
     family = producer.family or raw.dialect
     if family == "ltspice":
+        if compression_drops_points(source, raw):
+            return TimePointsStored("reduced", _XVII_REDUCED)
+        found = which_ltspice(producer.program, producer.build)
+        if found is not None and found.generation == "xvii" and not compressed_transient(raw):
+            return TimePointsStored("accepted")
+        if found is None:
+            why = (
+                "the build that wrote it is not known, so neither whether waveform "
+                "compression dropped points nor the solver's count is known. LTspice XVII "
+                "stores fewer points than it accepts with compression on, and "
+                "'.options plotwinsize=0' turns it off"
+            )
+        elif found.generation == "xvii":
+            why = "this LTspice XVII run's points could not be compared with its solver's"
+        else:
+            why = (
+                f"this build ({found.evidence}) logs no count of the steps its solver "
+                "accepted, so the stored points cannot be compared with one"
+            )
         return TimePointsStored(
             "not_checked",
-            "Whether this file holds every step LTspice's solver accepted is not checked: "
-            "LTspice logs no count of the steps its solver accepted, so the stored points "
-            "cannot be compared with one.",
+            f"Whether this file holds every step LTspice's solver accepted is not checked: {why}.",
         )
     if family == "ngspice":
         if source.netlist is None:
@@ -473,21 +569,55 @@ def coarse_waveform(source: AnalysisSource, raw: DecodedRaw) -> dict[str, float]
     return coarse_compressed_waveform(raw, max_step=deck_tran_max_step(source.netlist))
 
 
-def read_observations(source: AnalysisSource, raw: DecodedRaw) -> tuple[dict[str, Any], ...]:
+def pairing_observations(
+    source: AnalysisSource, logs: DecodedLog, *, reads_log: bool
+) -> list[dict[str, Any]]:
+    """What a read of ``source`` says of whether ``logs`` is its raw's run's
+    log (``result_observations.log_pairing_observation``): nothing, or one
+    observation. ``reads_log`` is whether the reply takes something from
+    the log."""
+    found = log_pairing_observation(
+        logs.pairing, source.log, reads_log=reads_log, trusted=source.trusted_job_artifact
+    )
+    return [] if found is None else [dict(found)]
+
+
+def read_observations(
+    source: AnalysisSource, raw: DecodedRaw, *, reads_log: bool = False
+) -> tuple[dict[str, Any], ...]:
     """What a read of ``raw`` from ``source`` says of the results it read: the
-    source's own (a stopped case's ``partial_raw``), whether waveform
-    compression left a transient coarse (:func:`coarse_waveform`), and which
-    signals and window a selective read kept. Blocking: it may read the deck.
+    source's own (a stopped case's ``partial_raw``), whether the log beside
+    it is its run's (``result_observations.log_pairing_observation``),
+    whether waveform compression left a transient coarse
+    (:func:`coarse_waveform`), whether a name it shows was read as 8-bit text
+    (``result_observations.eight_bit_names_observation``), and which signals
+    and window a selective read kept. Blocking: it may read the deck.
+
+    A stepped plot takes its steps' values from the log, so its read takes
+    something from the log; a caller whose reply reads the log for more
+    passes ``reads_log``.
 
     Compression is judged over a run's every point, so a windowed read, which
     holds some of them, does not judge it, and says so.
     """
     observations = list(source.observations)
+    if raw.logs is not None:
+        observations.extend(
+            pairing_observations(
+                source,
+                raw.logs,
+                reads_log=reads_log or stepped(raw.descriptor),
+            )
+        )
     found = None if source.window is not None else coarse_waveform(source, raw)
     case_id = (source.identity or {}).get("case_id")
     label = str(case_id) if case_id else (source.raw.name if source.raw else "this run")
+    if (names := eight_bit_names_observation([(label, raw.header)], run_cap=1)) is not None:
+        observations.append(dict(names))
     if found is not None:
         observations.append(dict(coarse_waveform_observation([(label, found)], run_cap=1)))
+    elif compression_drops_points(source, raw):
+        observations.append(dict(compressed_xvii_observation([label], run_cap=1)))
     if source.signals is not None:
         observations.append(
             {
@@ -770,7 +900,7 @@ def _not_finished(
             if progress is not None
             else "What its simulator has written so far could not be read."
             if read
-            else "Its run_progress in jobs(action='status') says what its simulator has "
+            else "Its run_progress in jobs(action='status', job_id=...) says what its simulator has "
             "written so far."
         )
     return (
@@ -887,8 +1017,7 @@ def select_cases(
     selected = [case for case in job.cases if case.case_id in wanted]
     found = {case.case_id for case in selected}
     return selected, [
-        UnmatchedRun(case_id=case_id, run_index=None, code="case_not_found")
-        for case_id in sorted(wanted - found)
+        UnmatchedRun(case_id=case_id, run_index=None, code="case_not_found") for case_id in sorted(wanted - found)
     ]
 
 
@@ -953,6 +1082,10 @@ def case_run_context(
             *(item for item in case.observations if item.get("code") in READ_BY_JOB),
         ),
         producer=run_producer(job, case),
+        device_table_withheld=next(
+            (item for item in case.observations if item.get("code") == "logopinfo_withheld"),
+            None,
+        ),
     )
 
 
@@ -1078,9 +1211,6 @@ def run_producer(job: ExperimentJob, case: ExperimentCase) -> Producer:
     )
 
 
-_NAMES_LTSPICE = re.compile(r"(?i)\bLTspice\b")
-
-
 def source_producer(
     source: AnalysisSource, *, read_dialect: str | None = None, reported: str | None = None
 ) -> Producer:
@@ -1089,13 +1219,13 @@ def source_producer(
     it named none, the one its raw's header shows (``read_dialect``, only with
     evidence), and the build its files name (``reported``, from
     ``reported_build``); a bare path records no program. With neither, a build
-    that names LTspice is LTspice's: LTspice 26 writes an empty results file
-    for a run it stopped before its first point, so its log's banner is all
-    that names the writer."""
+    that names LTspice (``which_ltspice``) is LTspice's: LTspice 26 writes an
+    empty results file for a run it stopped before its first point, so its
+    log's banner is all that names the writer."""
     if source.producer is not None:
         return source.producer
     family = source.dialect or source.explicit_dialect or read_dialect
-    if family is None and reported is not None and _NAMES_LTSPICE.search(reported):
+    if family is None and reported is not None and which_ltspice(None, reported) is not None:
         family = "ltspice"
     return Producer(family=family, build=source.simulator_version or reported, program=None)
 
@@ -1108,10 +1238,11 @@ DEVICE_TABLE_REQUEST_UNKNOWN = (
     "semiconductor). LTspice 24 and later print it for an .op run only under "
     "'.options logopinfo', and it is not known whether this run asked for it: a log "
     "read by its path has no job record that says so, so an empty table here is not "
-    "evidence that the circuit has no semiconductor devices. Rerun it with the "
-    "option: on LTspice add '.options logopinfo' to the deck (run_experiments adds "
-    "it to every .op run); on ngspice .save them, e.g. "
-    "'.save all @m1[gm] @m1[gds] @m1[id]'."
+    "evidence that the circuit has no semiconductor devices. Read the run by its "
+    "job_id, which says whether the option was withheld, or rerun it with the "
+    "option. On LTspice add '.options logopinfo' to the deck (run_experiments adds "
+    "it to an .op run on a build it knows to be LTspice 24 or later); on ngspice "
+    ".save them, e.g. '.save all @m1[gm] @m1[gds] @m1[id]'."
 )
 
 
@@ -1137,6 +1268,7 @@ async def device_table_unread(
     family: str | None,
     devices: bool | None = None,
     analysis: str | None = None,
+    logs: DecodedLog | None = None,
 ) -> dict[str, Any] | None:
     """Why a read of ``source``'s log found its device operating-point table
     empty, where the reason is not "the circuit has no such device"; None
@@ -1144,25 +1276,33 @@ async def device_table_unread(
 
     The one answer every route that reads the table gives with an empty one
     (the operating-point recipe, a device parameter's value, the Python API's
-    ``device_op_points``). LTspice prints the table only under ``.options
-    logopinfo`` (recorded: log/device_op_numdgt_off). By job, the server gave
-    every .op run the option. By path no job record says whether the run
-    asked for the table, so that is said where the log's first line names an
-    LTspice. A log with no such banner is not one: LTspice opens every log
-    with it, and an ngspice log never holds one (its device values are traces
-    of its raw). ``family`` is the dialect the caller read the run in; a simulator
+    ``device_op_points``). LTspice 24 and later print the table only under
+    ``.options logopinfo``, and LTspice XVII always (recorded:
+    log/device_op_numdgt_off). By job, the case's run says whether the server
+    withheld the option (``logopinfo_withheld``, relayed as the run gave it);
+    a case without it was given the option, or ran on a build that needs none.
+    By path no job record says whether the run asked for the table, so that
+    is said where the log's first line names an LTspice 24 or later, the
+    builds that print it only when asked. A log with no such banner is not
+    one: LTspice 26 opens every log with it, XVII prints the table unasked,
+    and an ngspice log never holds one (its device values are traces of its
+    raw). ``family`` is the dialect the caller read the run in; a simulator
     that is not LTspice gets no reason. ``devices`` is what the caller knows
     of the run's semiconductors (an LTspice raw's terminal currents): False,
     an empty table means none, and no reason is given; None, not known.
     ``analysis`` is the run's, where the caller has its raw (``"op"``,
     ``"dc"``): only an .op is recorded printing the table, so the reason for
-    any other analysis, or one not known, promises no rerun of it."""
+    any other analysis, or one not known, promises no rerun of it. ``logs``
+    is the decoded log, where the caller has it: one that is another run's
+    names no build of this run."""
     if family not in (None, "ltspice") or devices is False:
         return None
     if source.trusted_job_artifact:
-        return None
-    build = await asyncio.to_thread(log_head_build, source.log) if source.log is not None else None
-    if build is None:
+        withheld = source.device_table_withheld
+        return dict(withheld) if withheld is not None else None
+    build = await asyncio.to_thread(source_reported_build, source, logs, banner_only=True)
+    found = which_ltspice(None, build)
+    if found is None or found.generation != "current":
         return None
     detail = (
         DEVICE_TABLE_REQUEST_UNKNOWN
@@ -1229,13 +1369,62 @@ def reported_version(
     return case.simulator_version, {"job_id": job.job_id, "case_id": case.case_id}
 
 
+def cp1252_ltspice(state: SessionState, executable: SimulatorExecutable | None) -> str | None:
+    """The evidence that ``executable`` is an LTspice before 24, which decodes
+    decks as cp1252, or None.
+
+    LTspice XVII and earlier read a deck as cp1252, so a UTF-8 micro sign
+    (C2 B5) reaches them as the two characters ``Âµ`` and loses its scale;
+    LTspice 24 and later read the UTF-8 they write. The answer is
+    ``simulator_build.which_ltspice``'s, from the executable itself and
+    the build the latest run on it reported, the one
+    ``inspect(kind="capabilities")`` reports. Neither launches the simulator.
+    Any other simulator, or an LTspice nothing shows to be one before 24,
+    answers None. The answer names the evidence, for a finding to cite.
+    """
+    if executable is None:
+        return None
+    # The executable itself answers without the scan of every recorded run.
+    found = which_ltspice(executable.path, None)
+    if found is None or not found.before_24:
+        found = which_ltspice(executable.path, reported_build_of(state, executable))
+    return found.evidence if found is not None and found.before_24 else None
+
+
 def session_ltspice_builds(state: SessionState) -> dict[str, str | None]:
     """The recorded LTspice builds this session may run, by the name
     ``stored_values`` gives them, each with the note a statement about it
-    carries (none): LTspice 26 when the session offers an LTspice. A session
-    with no LTspice may run none, so a reply states no build's reading to it."""
-    offered = any(selector.partition(":")[0] == "ltspice" for selector in state.offered_simulators)
-    return dict.fromkeys(stored_values.BUILDS) if offered else {}
+    carries: its detected LTspice and each named executable of the LTspice
+    family, identified as ``cp1252_ltspice`` identifies one
+    (``simulator_build.which_ltspice``, from the executable and the build its
+    latest run reported). One before 24 is LTspice XVII and a later one
+    LTspice 26, each with no note. One whose build nothing shows is not known
+    to read alike: it stands for every recorded build, with the note
+    ``stored_values.UNIDENTIFIED``. A session with no LTspice may run none, so
+    a reply states no build's reading to it.
+
+    Blocking: identifying an executable may read its program file."""
+    identified: set[str] = set()
+    unidentified = False
+    # Keyed by family, and a named executable by its selector (ltspice:xvii),
+    # as every other reader of the session's LTspice keys them.
+    for selector, simulator in state.offered_simulators.items():
+        if selector.partition(":")[0] != "ltspice":
+            continue
+        executable = executable_identity(simulator)
+        program = executable.path if executable is not None else None
+        found = which_ltspice(program, None)
+        if found is None or not found.before_24:
+            found = which_ltspice(program, reported_build_of(state, executable)) or found
+        if found is None:
+            unidentified = True
+        else:
+            identified.add(stored_values.CP1252_BUILD if found.before_24 else "LTspice 26")
+    builds: dict[str, str | None] = dict.fromkeys(sorted(identified))
+    if unidentified:
+        for build in stored_values.BUILDS:
+            builds.setdefault(build, stored_values.UNIDENTIFIED)
+    return builds
 
 
 def reported_build_of(state: SessionState, executable: SimulatorExecutable | None) -> str | None:
@@ -1299,7 +1488,14 @@ def _producer_of(
     state: SessionState, family: str | None, identity: SimulatorExecutable | None
 ) -> Producer:
     program = identity.path if identity is not None else None
-    build = reported_build_of(state, identity) if family == "ltspice" else None
+    # Only an LTspice's build changes how its names are read; an executable
+    # that itself shows a build before 24 answers without the scan of every
+    # recorded run, and every other one is read with its build's own wording.
+    build = None
+    if family == "ltspice":
+        found = which_ltspice(program, None)
+        if found is None or not found.before_24:
+            build = reported_build_of(state, identity)
     return Producer(family=family, build=build, program=program)
 
 
@@ -1501,7 +1697,22 @@ async def read_steps(
         raw = await load_raw(source, state)
     except ResultError:
         return None
-    return steps_held(raw.descriptor)
+    return raw_steps_held(raw)
+
+
+def raw_steps_held(raw: DecodedRaw) -> CaseSteps:
+    """How ``raw``'s plot is stepped (``decoded_raw.steps_held``), with the
+    runs the raw and its log name when the log is another run's."""
+    return steps_held(raw.descriptor, other_run=raw.logs.pairing.other_run if raw.logs else None)
+
+
+def steps_unvalued(raw: DecodedRaw) -> str | None:
+    """Why ``raw``'s steps carry no values to name one by, or None when they
+    do or the plot is unstepped: its log is another run's, so a step named by
+    its value is refused with this (``recipes.StepSelector.pick``)."""
+    return _steps_unvalued(
+        raw.descriptor, other_run=raw.logs.pairing.other_run if raw.logs else None
+    )
 
 
 async def load_logs(source: AnalysisSource, state: SessionState) -> DecodedLog:

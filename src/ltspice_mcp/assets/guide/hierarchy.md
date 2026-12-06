@@ -69,10 +69,10 @@ defaults to the configured mode. A deck with a sectioned
 `.lib <file> <section>` needs a mode that contains neither `lt` nor `ps`, such
 as `hsa` (guide section 'ngspice' explains why); a mode set in this query does
 not change later runs. A value written with a micro sign in a deck stored as
-UTF-8 is micro here and in LTspice. Where LTspice reads a stored value as
-another number than the server, the reply's `values_read_otherwise` counts
-such values, names a few with the number LTspice takes, and gives, for a
-netlist, the call that lists them all. With ngspice installed, the reply's `ngspice_check`
+UTF-8 is micro here and in LTspice 26, but LTspice XVII reads the bare number;
+when the session runs XVII, the reply's `values_read_otherwise` counts such
+values, names a few with the number XVII takes, and gives, for a netlist, the
+call that lists them all. With ngspice installed, the reply's `ngspice_check`
 compares the values discovery resolved (a resistor's value, a MOSFET's W and
 L, and the copies ngspice builds of either) with the ones ngspice reads, and
 lists any that differ. The reader's rules were established for `hsa`,
@@ -91,17 +91,24 @@ Put the row's `address.save` line in the deck, if it has one, run it with
 `{"key": "chosen", "metric": "operating_point", "device": "..."}`. For a MOS at
 `["XA", "Xleaf", "M0"]`:
 
-| | ngspice | LTspice |
-|-|-|-|
-| `device` | `m.xa.xleaf.m0` | `xa:xleaf:m0` |
-| deck line | `.save @m.xa.xleaf.m0[gm]` | none (gm comes from the log) |
-| a nested resistor's current | `.save @r.xa.xleaf.r1[i]` | `.save I(xa:xleaf:r1)` |
+| | ngspice | LTspice 26 | LTspice XVII |
+|-|-|-|-|
+| `device` | `m.xa.xleaf.m0` | `xa:xleaf:m0` | `xa:xleaf:m0` |
+| deck line | `.save @m.xa.xleaf.m0[gm]` | none (gm comes from the log) | none (gm comes from the log) |
+| a nested resistor's current | `.save @r.xa.xleaf.r1[i]` | `.save I(xa:xleaf:r1)` | `.save I(a:leaf:r1)` |
 
-LTspice needs no line for a MOS, because the server asks LTspice for the
-log's device table on every `.op` run. LTspice's `.save` accepts a name inside
-a subcircuit only in the spelling its raw file uses; another spelling stores
-nothing. `simulator: "ltspice"` gives that spelling, and
-`profile.names_read_as` names the recorded build it follows.
+LTspice needs no line for a MOS, because the server asks LTspice 26 for the
+log's device table on every `.op` run once it knows the build. XVII prints the table for every `.op`
+without being asked, and it stops with an `unrecognized option` error on a deck
+that contains `.options logopinfo`. Each build's `.save` accepts a name inside a
+subcircuit only in the spelling its raw file uses, which on XVII drops the X
+from each instance. The other spelling stores nothing on LTspice 26 and makes
+XVII save everything but the current. `simulator: "ltspice"` gives the
+spelling for the session's LTspice, and `"ltspice:<name>"` the spelling for a
+named build; `profile.xvii_names` reports which spelling applies, and
+`profile.names_read_as` the recorded build it follows. A build with no
+recording (LTspice IV, 24, 25, one after 26, or one no run has named yet) is
+spelled as its nearest recorded build, and `profile.names_note` says so.
 
 Keep the full name, because it distinguishes other instances of the same
 subcircuit. When a row has no address, `address.reason` gives the reason; do

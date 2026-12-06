@@ -32,15 +32,12 @@ from ltspice_mcp.config import ServerConfig, generate_default_config
 from ltspice_mcp.engine import bootstrap_library_engine, configure_asc_editor
 from ltspice_mcp.errors import SimulationError
 from ltspice_mcp.lib import proc_kill, store
-from ltspice_mcp.lib import simulator as simulator_mod
 from ltspice_mcp.lib.ltspice_wsl import LTspiceWSL
 from ltspice_mcp.lib.proc_kill import simulator_executable_names
 from ltspice_mcp.lib.simulator import (
     SIMULATORS,
-    LegacyLtspiceError,
     bind_named_executable,
     detect_named_simulators,
-    detect_simulators,
     simulator_library_roots,
 )
 from ltspice_mcp.state import SessionState
@@ -58,7 +55,7 @@ from tests.test_parallel_sessions import _FakeProc
 from tests.test_simulator_build import _sha256
 
 FIXTURES = Path(__file__).parent / "fixtures"
-LT25_BUILD = "LTspice 25.1.0 for Windows"
+XVII_BUILD = "LTspice 17.1.8 for Windows"
 LT24_BUILD = "LTspice 24.1.9 for Windows"
 DEFAULT_BUILD = "LTspice 26.0.2 for Windows"
 NGSPICE_BUILD = "ngspice-45"
@@ -165,10 +162,8 @@ def builds(work_dir: Path) -> dict[str, Path]:
             "26.0.2.0",
             overlay=DEFAULT_BUILD.encode(),
         ),
-        "lt25": stand_in_windows_program(
-            work_dir / "programs" / "LT25" / "ltspice25.exe",
-            "25.1.0.0",
-            overlay=LT25_BUILD.encode(),
+        "xvii": stand_in_windows_program(
+            work_dir / "programs" / "LTC" / "XVIIx64.exe", "17.1.8.0", overlay=XVII_BUILD.encode()
         ),
         "lt24": stand_in_windows_program(
             work_dir / "programs" / "LT24" / "LTspice.exe", "24.1.9.0", overlay=LT24_BUILD.encode()
@@ -187,13 +182,13 @@ def _state(
     config: ServerConfig, builds: dict[str, Path], executables: dict[str, Path] | None = None
 ) -> SessionState:
     """A session as startup builds one: the family's own executable, and the
-    named ones bound from the configuration (LTspice 25 and 24 unless given)."""
+    named ones bound from the configuration (XVII and LTspice 24 unless given)."""
     family = type("RecordingLTspice", (RecordingLTspice,), {})
     family.create_from(str(builds["default"]))
     config.simulator_executables = (
         executables
         if executables is not None
-        else {"lt25": builds["lt25"], "lt24": builds["lt24"]}
+        else {"xvii": builds["xvii"], "lt24": builds["lt24"]}
     )
     diagnostics: list[str] = []
     named = detect_named_simulators(config, diagnostics)
@@ -225,22 +220,22 @@ class TestBinding:
     ):
         family = SIMULATORS["ltspice"]
         before = (list(family.spice_exe), family.process_name)
-        config.simulator_executables = {"lt25": builds["lt25"], "ltspice:lt24": builds["lt24"]}
+        config.simulator_executables = {"xvii": builds["xvii"], "ltspice:lt24": builds["lt24"]}
         diagnostics: list[str] = []
 
         named = detect_named_simulators(config, diagnostics)
 
         assert diagnostics == []
-        assert set(named) == {"ltspice:lt25", "ltspice:lt24"}
-        lt25, lt24 = named["ltspice:lt25"], named["ltspice:lt24"]
-        assert Path(lt25.spice_exe[-1]) == builds["lt25"]
+        assert set(named) == {"ltspice:xvii", "ltspice:lt24"}
+        xvii, lt24 = named["ltspice:xvii"], named["ltspice:lt24"]
+        assert Path(xvii.spice_exe[-1]) == builds["xvii"]
         assert Path(lt24.spice_exe[-1]) == builds["lt24"]
         # Binding never touches the family's class: every runner holding it,
         # in-flight cases included, still launches the program it did.
         assert (list(family.spice_exe), family.process_name) == before
         # A subclass of the family, under the family's name, so it runs,
         # parses and lints as the family does.
-        assert issubclass(lt25, family) and lt25.__name__ == family.__name__
+        assert issubclass(xvii, family) and xvii.__name__ == family.__name__
 
     def test_a_table_per_family_and_a_qualified_key_name_the_same_entry(
         self, work_dir: Path, builds: dict[str, Path]
@@ -249,7 +244,7 @@ class TestBinding:
         toml = work_dir / "ltspice-mcp.toml"
         toml.write_text(
             "[simulator.executables]\n"
-            f"lt25 = '{builds['lt25']}'\n"
+            f"xvii = '{builds['xvii']}'\n"
             "[simulator.executables.ltspice]\n"
             f"lt24 = '{builds['lt24']}'\n"
         )
@@ -258,10 +253,10 @@ class TestBinding:
         named = detect_named_simulators(config, [])
 
         assert config.simulator_executables == {
-            "lt25": builds["lt25"],
+            "xvii": builds["xvii"],
             "ltspice:lt24": builds["lt24"],
         }
-        assert set(named) == {"ltspice:lt25", "ltspice:lt24"}
+        assert set(named) == {"ltspice:xvii", "ltspice:lt24"}
 
     def test_the_generated_example_loads_once_uncommented(self, work_dir: Path):
         generated = work_dir / "generated.toml"
@@ -270,7 +265,7 @@ class TestBinding:
         toml.write_text(generated.read_text().replace("# executables = ", "executables = "))
 
         assert ServerConfig.load(toml).simulator_executables == {
-            "ngspice:44": Path("C:/ngspice-44/bin/ngspice_con.exe")
+            "xvii": Path("C:/Program Files/LTC/LTspiceXVII/XVIIx64.exe")
         }
 
     def test_the_environment_form_takes_windows_paths_on_every_platform(
@@ -278,13 +273,13 @@ class TestBinding:
     ):
         monkeypatch.setenv(
             "LTSPICE_MCP_SIMULATOR_EXECUTABLES",
-            f"lt25={builds['lt25']};ltspice:lt24={builds['lt24']};"
+            f"xvii={builds['xvii']};ltspice:lt24={builds['lt24']};"
             r"ngspice:win=C:\Spice64\bin\ngspice_con.exe;malformed",
         )
         config = ServerConfig.load(work_dir / "absent.toml")
 
         assert config.simulator_executables == {
-            "lt25": builds["lt25"],
+            "xvii": builds["xvii"],
             "ltspice:lt24": builds["lt24"],
             "ngspice:win": Path(r"C:\Spice64\bin\ngspice_con.exe"),
         }
@@ -299,7 +294,7 @@ class TestBinding:
             # A family this server does not support.
             ("spectre:s", "spectre", "a run can be put on"),
             # Upper case would make two spellings of one selector.
-            ("ltspice:LT25!", "LTspice.exe", "not a valid executable name"),
+            ("ltspice:XVII!", "XVIIx64.exe", "not a valid executable name"),
         ],
     )
     def test_an_entry_that_cannot_be_bound_says_why(
@@ -318,7 +313,7 @@ class TestBinding:
         self, config: ServerConfig, work_dir: Path, builds: dict[str, Path]
     ):
         config.simulator_executables = {
-            "gone": work_dir / "programs" / "missing" / "LTspice.exe",
+            "gone": work_dir / "programs" / "missing" / "XVIIx64.exe",
             # What an empty path becomes once it is a Path: the current folder.
             "ltspice:here": Path("."),
             "ngspice:dev": stand_in_program(
@@ -338,18 +333,18 @@ class TestBinding:
     ):
         boot = await bootstrap_library_engine(
             working_dir=work_dir,
-            simulator_executables={"lt25": builds["lt25"]},
+            simulator_executables={"xvii": builds["xvii"]},
             persist_jobs=False,
             preload_recent_count=0,
         )
         try:
-            assert list(boot.state.named_simulators) == ["ltspice:lt25"]
+            assert list(boot.state.named_simulators) == ["ltspice:xvii"]
         finally:
             await boot.state.shutdown()
 
         with pytest.raises(TypeError, match="mapping of name to path"):
             await bootstrap_library_engine(
-                working_dir=work_dir, simulator_executables=[str(builds["lt25"])]
+                working_dir=work_dir, simulator_executables=[str(builds["xvii"])]
             )
 
 
@@ -361,7 +356,7 @@ class TestBinding:
 class TestSelection:
     @pytest.mark.parametrize(
         "value",
-        ["ltspice", "ngspice", "qspice", "xyce", "ltspice:lt25", "ngspice:dev-1.2", "xyce:7.8"],
+        ["ltspice", "ngspice", "qspice", "xyce", "ltspice:xvii", "ngspice:dev-1.2", "xyce:7.8"],
     )
     def test_the_field_takes_a_family_or_a_family_and_a_name(self, value: str):
         args = RunExperimentsInput.model_validate(
@@ -369,7 +364,7 @@ class TestSelection:
         )
         assert args.execution.simulator == value
 
-    @pytest.mark.parametrize("value", ["spectre", "spectre:x", "LTspice:LT25", "ltspice:", "lt25"])
+    @pytest.mark.parametrize("value", ["spectre", "spectre:x", "LTspice:XVII", "ltspice:", "xvii"])
     def test_the_field_refuses_anything_else(self, value: str):
         with pytest.raises(ValidationError):
             RunExperimentsInput.model_validate(
@@ -382,14 +377,14 @@ class TestSelection:
         builds: dict[str, Path],
         recording_families: None,
     ):
-        state = _state(config, builds, {"lt25": builds["lt25"]})
+        state = _state(config, builds, {"xvii": builds["xvii"]})
 
         assert resolve_run_simulator(None, state) is state.available_simulators["ltspice"]
         assert resolve_run_simulator("ltspice", state) is state.available_simulators["ltspice"]
         assert (
-            resolve_run_simulator("ltspice:lt25", state) is state.named_simulators["ltspice:lt25"]
+            resolve_run_simulator("ltspice:xvii", state) is state.named_simulators["ltspice:xvii"]
         )
-        with pytest.raises(SimulationError, match=r"named: \['ltspice:lt25'\]"):
+        with pytest.raises(SimulationError, match=r"named: \['ltspice:xvii'\]"):
             resolve_run_simulator("ltspice:lt24", state)
 
     async def test_an_unknown_name_fails_the_call_naming_what_there_is(
@@ -399,13 +394,13 @@ class TestSelection:
         builds: dict[str, Path],
         recording_families: None,
     ):
-        state = _state(config, builds, {"lt25": builds["lt25"]})
+        state = _state(config, builds, {"xvii": builds["xvii"]})
 
         is_error, data = await submit_experiment(state, _payload(deck, "unknown", "ltspice:lt24"))
 
         assert is_error
         assert data["error"]["commit_state"] == "not_started"
-        assert "ltspice:lt25" in data["error"]["message"]
+        assert "ltspice:xvii" in data["error"]["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -428,11 +423,11 @@ class TestRoutedRuns:
             simulator: await terminal_experiment(
                 state, _payload(deck, f"run-{simulator}", simulator)
             )
-            for simulator in ("ltspice:lt25", "ltspice:lt24", "ltspice")
+            for simulator in ("ltspice:xvii", "ltspice:lt24", "ltspice")
         }
 
         expected = {
-            "ltspice:lt25": (builds["lt25"], LT25_BUILD),
+            "ltspice:xvii": (builds["xvii"], XVII_BUILD),
             "ltspice:lt24": (builds["lt24"], LT24_BUILD),
             "ltspice": (builds["default"], DEFAULT_BUILD),
         }
@@ -455,7 +450,7 @@ class TestRoutedRuns:
         }
         assert set(runners) == {
             state.available_simulators["ltspice"],
-            state.named_simulators["ltspice:lt25"],
+            state.named_simulators["ltspice:xvii"],
             state.named_simulators["ltspice:lt24"],
         }
         assert len({id(runner) for runner in runners.values()}) == 3
@@ -469,22 +464,22 @@ class TestRoutedRuns:
         recording_families: None,
     ):
         state = _state(config, builds)
-        receipt = await terminal_experiment(state, _payload(deck, "caps", "ltspice:lt25"))
+        receipt = await terminal_experiment(state, _payload(deck, "caps", "ltspice:xvii"))
 
         caps = await capabilities_report(state)
 
         named = caps["named_executables"]
-        assert set(named) == {"ltspice:lt25", "ltspice:lt24"}
-        assert named["ltspice:lt25"] == {
+        assert set(named) == {"ltspice:xvii", "ltspice:lt24"}
+        assert named["ltspice:xvii"] == {
             "family": "ltspice",
             "selectable": True,
-            "version": LT25_BUILD,
+            "version": XVII_BUILD,
             "version_source": {
                 "job_id": receipt["job_id"],
                 "case_id": receipt["runs"]["items"][0]["case_id"],
             },
-            "executable": str(builds["lt25"]),
-            "executable_sha256": _sha256(builds["lt25"]),
+            "executable": str(builds["xvii"]),
+            "executable_sha256": _sha256(builds["xvii"]),
         }
         # A run on one build never speaks for another, nor for the family's own.
         assert "version" not in named["ltspice:lt24"]
@@ -499,17 +494,17 @@ class TestRoutedRuns:
         builds: dict[str, Path],
         recording_families: None,
     ):
-        state = _state(config, builds, {"lt25": builds["lt25"]})
+        state = _state(config, builds, {"xvii": builds["xvii"]})
         sheet = work_dir / "rc.asc"
         sheet.write_text("Version 4\nSHEET 1 880 680\n")
 
-        receipt = await terminal_experiment(state, _payload(sheet, "sheet", "ltspice:lt25"))
+        receipt = await terminal_experiment(state, _payload(sheet, "sheet", "ltspice:xvii"))
 
         assert receipt["status"] == "completed", receipt
         record = await _record(state, receipt["job_id"])
         (source,) = record["sources"]
         staged = await asyncio.to_thread(Path(source["staged_deck"]).read_text)
-        assert staged.startswith("* exported by ltspice25.exe")
+        assert staged.startswith("* exported by XVIIx64.exe")
 
     async def test_dialect_and_lint_follow_the_family_of_the_named_build(
         self,
@@ -521,7 +516,7 @@ class TestRoutedRuns:
         ngspice = stand_in_program(
             work_dir / "programs" / "ngspice-dev" / "ngspice", NGSPICE_BUILD.encode()
         )
-        state = _state(config, builds, {"lt25": builds["lt25"], "ngspice:dev": ngspice})
+        state = _state(config, builds, {"xvii": builds["xvii"], "ngspice:dev": ngspice})
         assert state.diagnostics == []
         # A swept deck: ngspice reads no .step, and the linter says so for it alone.
         deck = work_dir / "swept.cir"
@@ -529,7 +524,7 @@ class TestRoutedRuns:
 
         findings: dict[str, list[str]] = {}
         dialects: dict[str, str | None] = {}
-        for simulator in ("ngspice:dev", "ltspice:lt25"):
+        for simulator in ("ngspice:dev", "ltspice:xvii"):
             receipt = await terminal_experiment(
                 state, {**_payload(deck, f"lint-{simulator}", simulator), "lint": "warn"}
             )
@@ -537,9 +532,9 @@ class TestRoutedRuns:
             findings[simulator] = [finding["rule_id"] for finding in source["lint_findings"]]
             dialects[simulator] = source["dialect"]
 
-        assert dialects == {"ngspice:dev": "ngspice", "ltspice:lt25": None}
+        assert dialects == {"ngspice:dev": "ngspice", "ltspice:xvii": None}
         assert "step-ngspice" in findings["ngspice:dev"]
-        assert "step-ngspice" not in findings["ltspice:lt25"]
+        assert "step-ngspice" not in findings["ltspice:xvii"]
 
 
 # ---------------------------------------------------------------------------
@@ -553,7 +548,7 @@ class TestReplayAcrossNames:
         self, config: ServerConfig, deck: Path, builds: dict[str, Path], request_id: str
     ) -> dict[str, Any]:
         state = _state(config, builds)
-        receipt = await terminal_experiment(state, _payload(deck, request_id, "ltspice:lt25"))
+        receipt = await terminal_experiment(state, _payload(deck, request_id, "ltspice:xvii"))
         assert receipt["status"] == "completed", receipt
         await state.job_registry.drain_pending()
         return receipt
@@ -584,10 +579,10 @@ class TestReplayAcrossNames:
     ):
         first = await self._first(config, deck, builds, "rebound")
         # The same name, now pointing at the other install.
-        restarted = _state(config, builds, {"lt25": builds["lt24"]})
+        restarted = _state(config, builds, {"xvii": builds["lt24"]})
 
         is_error, data = await submit_experiment(
-            restarted, _payload(deck, "rebound", "ltspice:lt25")
+            restarted, _payload(deck, "rebound", "ltspice:xvii")
         )
 
         assert is_error
@@ -604,9 +599,9 @@ class TestReplayAcrossNames:
         recording_families: None,
     ):
         first = await self._first(config, deck, builds, "same")
-        restarted = _state(config, builds, {"lt25": builds["lt25"]})
+        restarted = _state(config, builds, {"xvii": builds["xvii"]})
 
-        is_error, data = await submit_experiment(restarted, _payload(deck, "same", "ltspice:lt25"))
+        is_error, data = await submit_experiment(restarted, _payload(deck, "same", "ltspice:xvii"))
 
         assert not is_error
         assert data["replayed"] is True
@@ -636,27 +631,23 @@ class TestScopedKill:
             )
             for selector, cls in state.named_simulators.items()
         }
-        lt25_job, lt24_job = "exp_dut_1790000000_ab12cd34", "exp_dut_1790000001_cd34ef56"
-        lt25 = _FakeProc(
-            11, "ltspice25.exe", [str(builds["lt25"]), "-Run", "-b", f"{lt25_job}.net"]
-        )
+        xvii_job, lt24_job = "exp_dut_1790000000_ab12cd34", "exp_dut_1790000001_cd34ef56"
+        xvii = _FakeProc(11, "XVIIx64.exe", [str(builds["xvii"]), "-Run", "-b", f"{xvii_job}.net"])
         lt24 = _FakeProc(12, "LTspice.exe", [str(builds["lt24"]), "-Run", "-b", f"{lt24_job}.net"])
-        monkeypatch.setattr(proc_kill, "_running_processes", lambda attrs: iter([lt25, lt24]))
+        monkeypatch.setattr(proc_kill, "_running_processes", lambda attrs: iter([xvii, lt24]))
 
         # spicelib names the process after the executable's file, and on macOS
         # also after its stem (``Simulator.guess_process_name``).
-        expected = (
-            {"ltspice25.exe", "ltspice25"} if sys.platform == "darwin" else {"ltspice25.exe"}
-        )
-        assert simulator_executable_names(runners["ltspice:lt25"].simulator_class) == expected
+        expected = {"xviix64.exe", "xviix64"} if sys.platform == "darwin" else {"xviix64.exe"}
+        assert simulator_executable_names(runners["ltspice:xvii"].simulator_class) == expected
         # The other build's runner, handed this job's token, does not know the
         # program by name: the gate is each runner's own executable.
-        runners["ltspice:lt24"]._kill_by_token(lt25_job)
-        assert not lt25.killed
+        runners["ltspice:lt24"]._kill_by_token(xvii_job)
+        assert not xvii.killed
 
-        runners["ltspice:lt25"]._kill_by_token(lt25_job)
+        runners["ltspice:xvii"]._kill_by_token(xvii_job)
         runners["ltspice:lt24"]._kill_by_token(lt24_job)
-        assert lt25.killed and lt24.killed
+        assert xvii.killed and lt24.killed
 
 
 # ---------------------------------------------------------------------------
@@ -669,7 +660,7 @@ class TestWsl:
         self, work_dir: Path, builds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
     ):
         family_before = list(LTspiceWSL.spice_exe)
-        lt25 = bind_named_executable(LTspiceWSL, "ltspice:lt25", builds["lt25"])
+        xvii = bind_named_executable(LTspiceWSL, "ltspice:xvii", builds["xvii"])
         launched: list[list[str]] = []
         monkeypatch.setattr("ltspice_mcp.lib.ltspice_wsl.is_wsl", lambda: True)
         monkeypatch.setattr(
@@ -680,10 +671,10 @@ class TestWsl:
             lambda command, **kwargs: launched.append(command) or 0,
         )
 
-        assert lt25.run(work_dir / "deck.net") == 0
+        assert xvii.run(work_dir / "deck.net") == 0
 
         (command,) = launched
-        assert Path(command[0]) == builds["lt25"]
+        assert Path(command[0]) == builds["xvii"]
         assert command[1:] == ["-Run", "-b", r"C:\runs\deck.net"]
         assert list(LTspiceWSL.spice_exe) == family_before
 
@@ -701,14 +692,13 @@ class TestWsl:
 
         wsl_mod.kill_windows_ltspice_by_token(
             "exp_dut_1790000000_ab12cd34",
-            {"ltspice-24.1.exe", "ltspice25.exe", "wine", "x'.exe"},
+            {"ltspice-24.1.exe", "xviix64.exe", "wine", "x'.exe"},
         )
 
         (query,) = queries
         assert "Name='ltspice-24.1.exe'" in query
-        assert "Name='ltspice25.exe'" in query
-        # LTspice's own name stays matched beside the class's.
-        assert "Name='LTspice.exe'" in query
+        # LTspice's own names stay matched beside the class's.
+        assert "Name='XVIIx64.exe'" in query and "Name='scad3.exe'" in query
         # Neither a launcher nor a name that could close the quoted string.
         assert "'wine'" not in query and "x'.exe" not in query
 
@@ -721,126 +711,66 @@ class TestWsl:
 class TestLibraryRoots:
     @pytest.fixture
     def home(self, work_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-        """A user profile holding LTspice's library where it keeps it."""
+        """A user profile holding both builds' libraries where each keeps its own."""
         home = work_dir / "home"
-        (home / "AppData" / "Local" / "LTspice" / "lib").mkdir(parents=True)
+        for library in (
+            home / "Documents" / "LTspiceXVII" / "lib",
+            home / "AppData" / "Local" / "LTspice" / "lib",
+        ):
+            library.mkdir(parents=True)
         # expanduser reads USERPROFILE on Windows and HOME elsewhere.
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("USERPROFILE", str(home))
         monkeypatch.setattr(wsl_mod, "is_wsl", lambda: False)
         return home
 
-    def test_every_build_stages_against_the_users_library(
-        self, home: Path, builds: dict[str, Path]
-    ):
-        library = [(home / "AppData" / "Local" / "LTspice" / "lib").resolve()]
-        for name in ("lt25", "lt24"):
-            named = bind_named_executable(LTspice, f"ltspice:{name}", builds[name])
-            assert simulator_library_roots(named) == library
+    def test_each_build_stages_against_its_own_library(self, home: Path, builds: dict[str, Path]):
+        xvii = bind_named_executable(LTspice, "ltspice:xvii", builds["xvii"])
+        lt24 = bind_named_executable(LTspice, "ltspice:lt24", builds["lt24"])
 
-    def test_on_wsl_a_build_finds_its_library_in_the_windows_profile(
+        assert simulator_library_roots(xvii) == [
+            (home / "Documents" / "LTspiceXVII" / "lib").resolve()
+        ]
+        assert simulator_library_roots(lt24) == [
+            (home / "AppData" / "Local" / "LTspice" / "lib").resolve()
+        ]
+
+    def test_on_wsl_xvii_finds_its_library_in_the_windows_profile(
         self, work_dir: Path, builds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
     ):
         profile = work_dir / "mnt" / "c" / "Users" / "someone"
         local = profile / "AppData" / "Local"
+        (profile / "Documents" / "LTspiceXVII" / "lib" / "sym").mkdir(parents=True)
         (local / "LTspice" / "lib" / "sym").mkdir(parents=True)
         windows_env = {"USERPROFILE": profile, "LOCALAPPDATA": local}
         monkeypatch.setattr(wsl_mod, "is_wsl", lambda: True)
         monkeypatch.setattr(wsl_mod, "_resolve_win_env", windows_env.get)
         monkeypatch.setenv("HOME", str(work_dir / "linux-home"))
         monkeypatch.setenv("USERPROFILE", str(work_dir / "linux-home"))
+        xvii = bind_named_executable(LTspiceWSL, "ltspice:xvii", builds["xvii"])
         lt24 = bind_named_executable(LTspiceWSL, "ltspice:lt24", builds["lt24"])
 
+        assert simulator_library_roots(xvii) == [
+            (profile / "Documents" / "LTspiceXVII" / "lib").resolve()
+        ]
         assert simulator_library_roots(lt24) == [(local / "LTspice" / "lib").resolve()]
 
-    def test_a_named_build_reads_the_users_symbols(
+    def test_each_build_reads_its_own_symbols(
         self, home: Path, builds: dict[str, Path], work_dir: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """A session running a named build edits with the symbols of the
-        library it stages against."""
+        """A session running XVII edits with XVII's symbols, though a later
+        build's library sits beside it, as it stages with XVII's models."""
         from spicelib.editor.asc_editor import AscEditor
 
-        lt25_lib = (home / "AppData" / "Local" / "LTspice" / "lib").resolve()
-        write_file(lt25_lib / "sym" / "res.asy", BOX2_ASY)
+        xvii_lib = (home / "Documents" / "LTspiceXVII" / "lib").resolve()
+        for lib in (xvii_lib, home / "AppData" / "Local" / "LTspice" / "lib"):
+            write_file(lib / "sym" / "res.asy", BOX2_ASY)
         monkeypatch.setattr(AscEditor, "custom_lib_paths", [])
         monkeypatch.setattr(AscEditor, "simulator_lib_paths", [])
         config = ServerConfig(working_dir=work_dir, allowed_paths=[work_dir])
-        lt25 = bind_named_executable(LTspice, "ltspice:lt25", builds["lt25"])
+        xvii = bind_named_executable(LTspice, "ltspice:xvii", builds["xvii"])
 
-        library = configure_asc_editor(config, {"ltspice": lt25})
+        library = configure_asc_editor(config, {"ltspice": xvii})
 
-        assert AscEditor.simulator_lib_paths == [str(lt25_lib)]
-        assert library.for_sheet(None).resolve("res") == lt25_lib / "sym" / "res.asy"
-
-
-# ---------------------------------------------------------------------------
-# LTspice before 24: refused wherever it is met
-# ---------------------------------------------------------------------------
-
-
-class TestLegacyRefused:
-    """The server runs LTspice 24 and later only. An XVII or IV, known by its
-    version resource or its stock file name, is not offered, named or
-    detected, and the diagnostic says why."""
-
-    @pytest.mark.parametrize(
-        ("file_name", "version"),
-        [
-            ("XVIIx64.exe", None),
-            ("scad3.exe", None),
-            ("LTspice.exe", "17.1.8.0"),
-            ("renamed.exe", "4.23.0.0"),
-        ],
-    )
-    def test_a_named_legacy_ltspice_is_not_bound(
-        self, config: ServerConfig, work_dir: Path, file_name: str, version: str | None
-    ):
-        exe = stand_in_windows_program(work_dir / "programs" / "old" / file_name, version)
-        config.simulator_executables = {"ltspice:old": exe}
-        diagnostics: list[str] = []
-
-        assert detect_named_simulators(config, diagnostics) == {}
-        (diagnostic,) = diagnostics
-        assert "'ltspice:old'" in diagnostic
-        assert "LTspice before 24" in diagnostic
-        assert "LTspice 24 or later only" in diagnostic
-
-    def test_the_error_is_a_value_error_of_its_own(self):
-        assert issubclass(LegacyLtspiceError, ValueError)
-
-    @pytest.mark.parametrize(
-        ("file_name", "version", "offered"),
-        [
-            ("XVIIx64.exe", "17.1.8.0", False),
-            ("LTspice.exe", "17.1.8.0", False),
-            ("LTspice.exe", "26.0.2.0", True),
-            ("LTspice.exe", None, True),
-        ],
-    )
-    def test_detection_offers_no_legacy_ltspice(
-        self,
-        work_dir: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        file_name: str,
-        version: str | None,
-        offered: bool,
-    ):
-        exe = stand_in_windows_program(work_dir / "programs" / file_name, version)
-        found = type(
-            "LTspice",
-            (LTspice,),
-            {"spice_exe": [str(exe)], "is_available": classmethod(lambda cls: True)},
-        )
-        monkeypatch.setitem(SIMULATORS, "ltspice", found)
-        monkeypatch.setattr(simulator_mod, "_detection_disabled", lambda: False)
-        monkeypatch.setattr(wsl_mod, "is_wsl", lambda: False)
-        config = ServerConfig(
-            working_dir=work_dir, allowed_paths=[work_dir], enabled_simulators=["ltspice"]
-        )
-        diagnostics: list[str] = []
-
-        available = detect_simulators(config, diagnostics)
-
-        assert ("ltspice" in available) is offered
-        refused = [note for note in diagnostics if note.startswith("LTspice not offered")]
-        assert bool(refused) is not offered, diagnostics
+        assert AscEditor.simulator_lib_paths == [str(xvii_lib)]
+        assert library.for_sheet(None).resolve("res") == xvii_lib / "sym" / "res.asy"

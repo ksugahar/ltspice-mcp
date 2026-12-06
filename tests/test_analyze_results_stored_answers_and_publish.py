@@ -207,7 +207,7 @@ async def test_a_measurements_no_number_counts_pass_through_cuts_and_pages(
 ):
     """``stats.no_number`` is a map of counts, not a list: a cut reply, each
     page and the lean row of a stepped run carry it as the complete answer
-    does (LTspice 26's ``raw/fra_step``, whose gain margins print ``infdB``)."""
+    does (LTspice XVII's ``log/meas_step``, whose 0s are not established)."""
     import asyncio
     import shutil
 
@@ -215,7 +215,7 @@ async def test_a_measurements_no_number_counts_pass_through_cuts_and_pages(
     from tests.conftest import SyncApi, make_experiment_job
 
     log = work_dir / "case.log"
-    shutil.copyfile(rec.recorded("ltspice26", "raw/fra_step.log"), log)
+    shutil.copyfile(rec.recorded("ltspice17", "log/meas_step.log"), log)
     job = make_experiment_job(
         state_no_sim, job_id="exp_no_number", count=30, raw=work_dir / "case.raw"
     )

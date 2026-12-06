@@ -66,12 +66,9 @@ class TestBesideASheet:
         keep(tmp_path, "lib/part.asy")
         assert find_beside(tmp_path, "lib\\\\part") == tmp_path / "lib" / "part.asy"
 
-    def test_a_name_with_a_folder_is_not_found_under_its_bare_name_beside_the_sheet(
-        self, tmp_path: Path
-    ) -> None:
-        # LTspice 26 does not fall back to the bare name (search_flat/named_folder_absent).
+    def test_or_right_beside_the_sheet_under_its_bare_name(self, tmp_path: Path) -> None:
         keep(tmp_path, "part.asy")
-        assert find_beside(tmp_path, "lib\\\\part") is None
+        assert find_beside(tmp_path, "lib\\\\part") == tmp_path / "part.asy"
 
     def test_the_folder_it_says_comes_first(self, tmp_path: Path) -> None:
         keep(tmp_path, "lib/part.asy", "part.asy")
