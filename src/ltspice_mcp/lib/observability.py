@@ -67,6 +67,8 @@ from ltspice_mcp.lib.experiment_types import ExperimentJob
 from ltspice_mcp.lib.job_types import TERMINAL_STATUSES
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from mcp import types
 
 logger = logging.getLogger("ltspice_mcp.events")
@@ -153,6 +155,25 @@ def emit_job_event(
         job.job_id,
         suffix,
         extra={"ltspice_event": payload},
+    )
+
+
+def emit_circuit_check_failed(circuit: str, path: Path, error: BaseException) -> None:
+    """Log that a run's checks of ``circuit`` raised: the run goes on, and
+    its reply says the checks of that circuit did not run."""
+    logger.warning(
+        "experiment.circuit_check_failed circuit=%s",
+        circuit,
+        exc_info=error,
+        extra={
+            "ltspice_event": {
+                "ts": datetime.now(UTC).isoformat(),
+                "event": "circuit_check_failed",
+                "circuit": circuit,
+                "path": str(path),
+                "error": f"{type(error).__name__}: {error}",
+            }
+        },
     )
 
 
@@ -418,7 +439,7 @@ def request_names(request: BaseModel) -> tuple[list[str], list[str]]:
     or sent at its default, is not set. The fields of an item tagged as one
     member of a discriminated union are named under its declared discriminator
     (``recipes[metric=value].spec.allow_incomplete``,
-    ``queries[kind=hierarchy].cursor``). A choice is ``path=word`` for a value
+    ``queries[kind=hierarchy].instance``). A choice is ``path=word`` for a value
     a ``Literal`` or enum of the field's own type names
     (``queries.kind=simulator_docs``, ``recipes.metric=plot``,
     ``ops.op=add_component``, ``action=wait``); no other part of a value is

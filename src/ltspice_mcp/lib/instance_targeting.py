@@ -16,10 +16,11 @@ from ltspice_mcp.errors import NetlistError
 from ltspice_mcp.lib.component_value import apply_value_to_instance
 from ltspice_mcp.lib.deck_staging import (
     STAGED_COPY_FAMILY,
-    resolve_reference,
     rewrite_staged_references,
     scan_include_references,
+    staged_reference_target,
 )
+from ltspice_mcp.lib.encoding import unmatched_name_note
 from ltspice_mcp.lib.hierarchy import (
     CapturedFile,
     Hierarchy,
@@ -165,7 +166,7 @@ def _captured_inputs(
         )
         targets = []
         for ref in refs:
-            candidate = resolve_reference(path.parent, ref.raw_path).resolve()
+            candidate = staged_reference_target(path, ref.raw_path).resolve()
             targets.append((ref.raw_path, candidate if candidate in by_path else None))
         captured[path] = CapturedFile(
             path, file.text.encode(), tuple(existence.items()), tuple(targets)
@@ -250,7 +251,13 @@ def select(hierarchy: Hierarchy, instance: Sequence[str]):
         row for row in hierarchy.instances if tuple(p.casefold() for p in row.instance) == folded
     ]
     if len(matches) != 1:
-        raise NetlistError(f"instance {list(instance)!r} does not resolve exactly once")
+        message = f"instance {list(instance)!r} does not resolve exactly once"
+        note = (
+            unmatched_name_note(instance, [file.path for file in hierarchy.inputs])
+            if not matches
+            else None
+        )
+        raise NetlistError(message if note is None else f"{message}. {note}")
     return matches[0]
 
 
@@ -351,7 +358,7 @@ class TargetEditor:
             exists=lambda p: p.resolve() in self.original,
         )
         for ref in refs:
-            target = resolve_reference(source.parent, ref.raw_path).resolve()
+            target = staged_reference_target(source, ref.raw_path).resolve()
             if target not in self.original:
                 raise NetlistError(f"missing cloned include {ref.raw_path}")
             destination = self._clone_fragment(target, owner, mapping, copies)

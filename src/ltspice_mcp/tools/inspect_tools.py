@@ -59,7 +59,8 @@ than a hunt.
   reads back.
 * ``reference`` — the tools' own branch vocabulary (``tools/reference_index.py``):
   a plain-words ``query`` returns the closest analysis recipes, schematic ops,
-  variation kinds, checks and job actions with their full field tables, and no
+  variation kinds, checks and job actions with their field tables (an entry
+  two matches of one tool share given once, in ``shared_fields``), and no
   ``query`` returns the table of contents. It is the answer to "which recipe
   gives me phase margin" and to "what does this branch take" on the ``compact``
   tool listing, where per-argument descriptions are not on the wire at all. It
@@ -83,21 +84,19 @@ than a hunt.
   (unsaved changes, or a file that changed after it was opened), which is what
   ``edit_schematic`` refuses on, and where they differ, up to 25 entries a
   side. A document outside the sandbox, when one is
-  set, is listed and not read. The documents are paged by ``cursor``. It is
+  set, is listed and not read. It is
   asked of LTspice itself, through the bridge it ships from
   26.1; where that cannot be reached the query fails, saying why, since
   "nothing is open" would be a different answer. With a ``path`` (and a
   ``pid`` where more than one window has it open) it answers for that one
-  sheet instead: every entry where the window's copy differs from the file,
-  paged under one cursor bound to the difference itself.
+  sheet instead: every entry where the window's copy differs from the file.
 
 Per-item isolation is the contract: a denied path, a tampered/stale cursor, an
 unknown ``kind``, or a malformed query fails **only that item** and carries a
-structured ``error``; every other query in the batch still returns. The
-paginated kinds (``symbols``/``net``/``components``/``model``) resume through an
-opaque, checksummed ``cursor``; a ``.asc`` ``net`` pages two collections — pins
-and wire-vertex coordinates — under that one cursor, each advancing by its own
-offset, so paging until ``next_cursor`` is null reaches every row of both.
+structured ``error``; every other query in the batch still returns. A reply
+too long for its target cuts the answers' lists, and a ``page`` query with a
+cut entry's ``next`` reads the rest (a ``.asc`` ``net`` cuts its pins and its
+wire-vertex coordinates each on its own).
 
 Concurrency discipline (see the contract in ``tools/_base.py``): reading and
 parsing (an ``.asc`` read into a ``sheet.Sheet``, netlist lexing, ``.asy`` and
@@ -109,14 +108,14 @@ read once per call, however many of its queries ask about it
 from __future__ import annotations
 
 import asyncio
-import copy
-import difflib
+import dataclasses
+import functools
 import hashlib
 import sys
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeAlias, overload
 
@@ -133,17 +132,17 @@ from pydantic import (
 )
 
 from ltspice_mcp.errors import (
-    InvalidCursorError,
     LTSpiceMCPError,
     NetlistError,
     compact_validation_error,
+    recovery_hint,
 )
 from ltspice_mcp.lib import (
     NETLIST_SUFFIX_TEXT,
     NETLIST_SUFFIXES,
     capabilities,
     guide,
-    presenter,
+    not_shown,
     response_budget,
     services,
     simulator_docs,
@@ -152,7 +151,8 @@ from ltspice_mcp.lib import (
 from ltspice_mcp.lib import file_stamp as stamps
 from ltspice_mcp.lib import simulator as simulator_mod
 from ltspice_mcp.lib.asc_document import ROTATIONS, Rotation, is_asc
-from ltspice_mcp.lib.cache import file_stamp
+from ltspice_mcp.lib.circuit_file import existing_circuit
+from ltspice_mcp.lib.closest_name import did_you_mean
 from ltspice_mcp.lib.connectivity import (
     GROUND,
     fold_case,
@@ -161,12 +161,20 @@ from ltspice_mcp.lib.connectivity import (
     name_keys,
     named_labels,
 )
-from ltspice_mcp.lib.continuation import call_to_continue, inspect_call
+from ltspice_mcp.lib.continuation import PAGE_CALL, inspect_call
 from ltspice_mcp.lib.cursor_codec import canonical_hash
 from ltspice_mcp.lib.deck_nodes import settled_node_kind
-from ltspice_mcp.lib.decoded_raw import DecodedRaw, TraceDescriptor
+from ltspice_mcp.lib.decoded_raw import DecodedRaw, TraceDescriptor, descriptor_shown
 from ltspice_mcp.lib.device_names import fold_name
-from ltspice_mcp.lib.encoding import read_circuit_text, unmatched_name_note
+from ltspice_mcp.lib.encoding import (
+    EightBitReads,
+    is_reading_observation,
+    keeping_reads,
+    note_reads,
+    read_circuit_text,
+    recording_reads_apart,
+    unmatched_name_note,
+)
 from ltspice_mcp.lib.export_nets import exported_name
 from ltspice_mcp.lib.format import cap_note
 from ltspice_mcp.lib.hierarchy import (
@@ -189,6 +197,7 @@ from ltspice_mcp.lib.ltspice_bridge import BridgeError
 from ltspice_mcp.lib.ltspice_window import (
     OpenDesign,
     OpenSheet,
+    OpenWindows,
     WindowsUnavailable,
     file_difference,
 )
@@ -196,14 +205,27 @@ from ltspice_mcp.lib.model_fields import literal_values, model_union
 from ltspice_mcp.lib.montecarlo import matches_prefix
 from ltspice_mcp.lib.nets import Nets, OpenNode
 from ltspice_mcp.lib.ngspice_compat import mode_as_given
-from ltspice_mcp.lib.pin_legend import (
-    PageCursorError,
-    open_node_fields,
-    paginate_pair,
-    paginate_view,
+from ltspice_mcp.lib.pin_legend import open_node_fields
+from ltspice_mcp.lib.presenter import (
+    Annotate,
+    Answer,
+    ListCut,
+    Over,
+    PageOf,
+    Series,
+    SourceCheck,
+    StoredAnswer,
+    check_stamps,
+    not_sent,
+    present_many,
+    split_pointer,
+    stamp_sources,
+    stored_cursor,
 )
 from ltspice_mcp.lib.raster import RasterSupport, raster_support
 from ltspice_mcp.lib.reply_cuts import CUT, ITEMS, NEVER, rows
+from ltspice_mcp.lib.reply_fields import omit_silent
+from ltspice_mcp.lib.response_budget import estimate_tokens
 from ltspice_mcp.lib.routing import segment_json, wires_through
 from ltspice_mcp.lib.schematic_ops import (
     crossing_refused,
@@ -216,6 +238,8 @@ from ltspice_mcp.lib.simulator import (
     current_ngbehavior,  # noqa: TID251 - shows the session's configured mode
     dialect_for_simulator_name,
     family_refusal,
+    ltspice_library_of,
+    ltspice_search_path_of,
     run_ngbehavior,
     selector_pattern,
     simulator_family,
@@ -247,34 +271,53 @@ from ltspice_mcp.lib.symbol_geometry import compute_placed_geometry, symbol_info
 from ltspice_mcp.lib.symbol_library import SymbolResolver
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools._base import (
+    ALL_KEPT,
+    ALWAYS_PRESENT,
+    CUT_SCHEMA,
     HINT_SCHEMA,
     LTSPICE_DIFFERENCE_ENTRIES,
     LTSPICE_WINDOW_PROPERTIES,
+    MAX_PAGE_SIZE,
+    PAGE_OF_SCHEMA,
     PRINTED_ONCE_SCHEMA,
     REPEATED_REFERENCE_SCHEMA,
     RO_ANNOTATIONS,
+    SOURCE_CHANGED_SCHEMA,
+    SOURCE_NOT_CHECKED_SCHEMA,
+    STORED_ANSWER_SCHEMA,
     UNREADABLE_SCHEMA,
     WARNINGS_SCHEMA,
     NotedModel,
     OptionalRawSelectionFields,
     OtherRawFields,
-    ResponseBudget,
     StrictModel,
     ToolInput,
+    caps_without_target,
     declare_output_schema,
     format_response,
+    in_automatic_door,  # noqa: TID251 - decides whether the lists of an answer and of its stored pages are capped
     open_window_call,
     outcome_of,
     outcome_schema,
-    recovery_hint,
+    read_any_page,
+    reading_observation,
+    register_page_reader,
     registry,
+    reply_payload,
     resolve_response_budget,
     safe_library_path,
     safe_path,
     sandboxed,
+    say_over_target,
     window_difference,
 )
-from ltspice_mcp.tools.reference_index import build_index, search_branches, table_of_contents
+from ltspice_mcp.tools.reference_index import (
+    REMOVED_ARGUMENTS,
+    branch_fields,
+    search_branches,
+    shared_view,
+    table_of_contents,
+)
 
 
 class TraceNetInput(ToolInput):
@@ -295,9 +338,9 @@ class TraceNetInput(ToolInput):
 #: the digest of the bytes it was read from: the queries of one call on one sheet
 #: read and parse it once. ``handle_inspect`` sets it for the call; with none
 #: set, every read is a fresh one.
-_SHEETS_READ: ContextVar[dict[tuple[str, object], tuple[Sheet, str]] | None] = ContextVar(
-    "_SHEETS_READ", default=None
-)
+_SHEETS_READ: ContextVar[
+    dict[tuple[str, object], tuple[Sheet, str, EightBitReads]] | None
+] = ContextVar("_SHEETS_READ", default=None)
 
 
 async def _sheet_of_file(path: Path, state: SessionState) -> tuple[Sheet, str]:
@@ -314,8 +357,15 @@ async def _sheet_of_file(path: Path, state: SessionState) -> tuple[Sheet, str]:
         return await asyncio.to_thread(read_sheet_file, path, resolver)
     key = (str(path), await asyncio.to_thread(stamps.file_stamp, str(path)))
     if key not in memo:
-        memo[key] = await asyncio.to_thread(read_sheet_file, path, resolver)
-    return memo[key]
+        with keeping_reads() as reads:
+            sheet, digest = await asyncio.to_thread(read_sheet_file, path, resolver)
+        memo[key] = (sheet, digest, reads)
+        return sheet, digest
+    sheet, digest, reads = memo[key]
+    # Each query that uses the sheet read it, as the first did: its 8-bit
+    # reading is recorded for that query too.
+    note_reads(reads)
+    return sheet, digest
 
 
 @declare_output_schema(
@@ -413,32 +463,21 @@ async def handle_trace_net(args: TraceNetInput, state: SessionState) -> types.Ca
             default=None,
         )
         if first is None:
-            # The net query's refusal of a name on no net, as a netlist's is
-            # (_deck_node): the file is sound, the name names nothing in it.
-            # On a sheet read as Windows-1252 the name may be on it, spelled
-            # otherwise, so the refusal gives the labels as read instead of
-            # asking for the label to be added.
-            eight_bit = unmatched_name_note(asc_path, "sheet")
-            if eight_bit is not None:
-                labels = list(dict.fromkeys(label.text for label in sheet.net_labels))
+            # The net query's refusal of a name on no net, in the parts and
+            # order of a netlist's (_deck_node): the file is sound, the name
+            # names nothing in it.
+            labels = list(dict.fromkeys(label.text for label in sheet.net_labels))
+            message = f"Net label '{net_name}' not found in schematic.{_did_you_mean(net_name, labels)}"
+            if labels:
                 shown = ", ".join(labels[:_NODES_LISTED])
-                raise _QueryError(
-                    "not_found",
-                    f"Net label '{net_name}' not found in schematic. {eight_bit}"
-                    + (f" Its labels as read are {shown}" if labels else "")
-                    + (
-                        f" and {len(labels) - _NODES_LISTED} more."
-                        if len(labels) > _NODES_LISTED
-                        else "."
-                    )
-                    + " Trace a component pin or coordinate to reach the net.",
-                )
-            raise _QueryError(
-                "not_found",
-                f"Net label '{net_name}' not found in schematic. Add it with the "
-                "add_net_label op of edit_schematic first, or trace a "
-                "component pin / coordinate.",
+                more = len(labels) - _NODES_LISTED
+                message += f" Its labels are {shown}" + (f" and {more} more." if more > 0 else ".")
+            message += (
+                " Add it with the add_net_label op of edit_schematic first, or trace a "
+                "component pin / coordinate."
             )
+            note = unmatched_name_note(net_name, [asc_path])
+            raise _QueryError("not_found", message if note is None else f"{message} {note}")
         x, y = first.point
         net = nets.of_label(first)
     elif args.pin is not None:
@@ -450,7 +489,7 @@ async def handle_trace_net(args: TraceNetInput, state: SessionState) -> types.Ca
         if "." in args.pin and not sheet.parts_named(reference):
             raise _QueryError(
                 "not_found",
-                str(missing_part(reference, (part.reference for part in sheet.parts))),
+                str(missing_part(reference, (part.reference for part in sheet.parts), asc_path)),
             )
         pin = sheet.net_pin(args.pin)
         x, y = pin.point
@@ -607,47 +646,12 @@ def _net_at(sheet: Sheet, point: tuple[int, int]) -> int:
     )
 
 
-# Fixed server-side page size for the paginated kinds. The A.5 query specs list
-# a cursor but no caller-facing limit knob, so the page is a server constant.
-_PAGE_SIZE = 100
-
-# Page size for the .asc net trace's wire-vertex coordinates — the second
-# collection of the net item, paged alongside its pins under the same cursor.
-# Larger than the pin page because a coordinate is two integers.
-_COORD_PAGE_SIZE = 500
-
-
-@dataclass(frozen=True)
-class _View:
-    """How much of an answer a query pass renders — the budget ladder's inputs.
-
-    Frozen and hashable so a pass can be reused: the ladder walks three rungs
-    but only two of them change what a query has to read, and re-reading a
-    library tree per rung would pay for the budget twice.
-    """
-
-    # Read at construction, not at class definition, so the module constant
-    # stays the live source of the default page size rather than a value copied
-    # into this class once at import. test_response_budget's shrink-ladder test
-    # rests on that: it raises _PAGE_SIZE to page a wider set in one go.
-    limit: int = field(default_factory=lambda: _PAGE_SIZE)
-    coord_limit: int = field(default_factory=lambda: _COORD_PAGE_SIZE)
-    #: Revoke the caller's detail opt-in (``detail='full'``) — the answer rung.
-    lean: bool = False
-    #: Whether the budget's shrink rung sized the limits above. Set from the
-    #: rung rather than inferred from a limit, so a kind that names the lever a
-    #: caller should reach for cannot mistake a small page size for a budget
-    #: cut. Out of the comparison because it changes nothing a query READS, so
-    #: two rungs that ask for the same rows still share one pass.
-    shrunk: bool = field(default=False, compare=False)
-
-
 # Every rotation LTspice can place a symbol at, in a stable reported order.
 
 
 def _dwell_report() -> dict[str, float]:
     """The dwell defaults and caps, read off what enforces them: the
-    run_experiments ``execution.wait_s`` and jobs ``wait`` ``timeout_s`` fields
+    run_experiments ``execution.wait_s`` and jobs ``wait`` ``wait_s`` fields
     and the caps their handlers hold them to.
 
     Imported here, at report time, rather than at module load: inspect stays
@@ -661,7 +665,7 @@ def _dwell_report() -> dict[str, float]:
             "wait_s"
         ].default,
         "run_experiments_wait_max_s": experiments.SUBMISSION_DWELL_CAP_S,
-        "jobs_wait_default_s": jobs.JobsWaitInput.model_fields["timeout_s"].default,
+        "jobs_wait_default_s": jobs.JobsWaitInput.model_fields["wait_s"].default,
         "jobs_wait_max_s": experiments.JOBS_WAIT_CAP_S,
     }
 
@@ -671,26 +675,8 @@ def _dwell_report() -> dict[str, float]:
 # ---------------------------------------------------------------------------
 
 
-_CURSOR_DESCRIPTION = (
-    "Page token from a previous 'next_cursor' — echo it back unmodified. It "
-    "binds this query and carries a row offset, not a snapshot."
-)
-
-#: Most matches one reference lookup will return. Each match carries a full
-#: field table, so the cap is what stops a vague query from answering with the
-#: whole vocabulary at full detail. A larger limit is served at it, not refused.
-REFERENCE_LIMIT_CAP = 20
-
 #: Most rows one results page carries; a larger limit is served at it.
 RESULTS_LIMIT_CAP = 100
-
-# The file-backed kinds bind the file itself, so the stronger claim holds there.
-_CURSOR_DESCRIPTION_FILE = (
-    "Page token from a previous 'next_cursor' — echo it back unmodified. It "
-    "binds this query and the file's size and modification time, so a token "
-    "minted before an edit is rejected."
-)
-
 
 #: The capabilities report's top-level keys, which are what ``fields`` selects.
 #: ``tests/test_inspect_tools.py`` holds it equal to what ``_do_capabilities``
@@ -754,7 +740,6 @@ class SymbolsQuery(StrictModel):
         default=None,
         description="Case-insensitive substring; only symbol names containing it are returned.",
     )
-    cursor: str | None = Field(default=None, description=_CURSOR_DESCRIPTION)
 
 
 class SymbolQuery(StrictModel):
@@ -797,7 +782,6 @@ class NetQuery(StrictModel):
             "a coordinate is rejected."
         )
     )
-    cursor: str | None = Field(default=None, description=_CURSOR_DESCRIPTION_FILE)
 
     @model_validator(mode="after")
     def _valid_at(self) -> NetQuery:
@@ -836,7 +820,6 @@ class ComponentsQuery(StrictModel):
             "bounding box on a schematic."
         ),
     )
-    cursor: str | None = Field(default=None, description=_CURSOR_DESCRIPTION_FILE)
 
 
 class HierarchyQuery(StrictModel):
@@ -865,10 +848,6 @@ class HierarchyQuery(StrictModel):
         description="Exact reference segments selecting a subtree, matched case-insensitively.",
     )
     prefix: str | None = Field(default=None, description=_PREFIX_DESCRIPTION)
-    cursor: str | None = Field(
-        default=None,
-        description="Resume token bound to captured dependency content, profile and filters.",
-    )
 
     @property
     def family(self) -> Literal["ltspice", "ngspice"]:
@@ -909,13 +888,6 @@ class ModelQuery(StrictModel):
             "'search', which searches the simulator's own libraries when omitted."
         ),
     )
-    cursor: str | None = Field(
-        default=None,
-        description=(
-            _CURSOR_DESCRIPTION_FILE + " The files are those named in 'libs', "
-            "or the simulator's own when it is omitted."
-        ),
-    )
 
     @model_validator(mode="after")
     def _mode_requirements(self) -> ModelQuery:
@@ -943,7 +915,6 @@ class ResultsQuery(OptionalRawSelectionFields, OtherRawFields, NotedModel):
         default=None,
         description="Literal signal, measurement or native quantity prefix; omitted lists all.",
     )
-    cursor: str | None = Field(default=None, description=_CURSOR_DESCRIPTION)
     limit: int = Field(
         default=RESULTS_LIMIT_CAP, ge=1, description=f"Held to {RESULTS_LIMIT_CAP}."
     )
@@ -989,13 +960,11 @@ class ReferenceQuery(NotedModel):
     limit: int = Field(
         default=5,
         ge=1,
-        description=f"Matches to return with full field tables, held to {REFERENCE_LIMIT_CAP}.",
+        description=(
+            "How many of the closest matches to return, with their field tables; an "
+            "entry two matches of one tool share is given once, in shared_fields."
+        ),
     )
-
-    @model_validator(mode="after")
-    def _hold_limit(self) -> ReferenceQuery:
-        self.hold_to_cap("limit", REFERENCE_LIMIT_CAP)
-        return self
 
 
 class GuideQuery(StrictModel):
@@ -1031,7 +1000,6 @@ class SimulatorDocsQuery(StrictModel):
         default=None,
         description="A listed document, e.g. 'MEAS-REFERENCE.md'; omit it for the list.",
     )
-    cursor: str | None = Field(default=None, description=_CURSOR_DESCRIPTION)
 
 
 class OpenInLtspiceQuery(StrictModel):
@@ -1047,10 +1015,6 @@ class OpenInLtspiceQuery(StrictModel):
     pid: int | None = Field(
         default=None, ge=1, description="With path: the LTspice process, if several have it open."
     )
-    cursor: str | None = Field(
-        default=None,
-        description="Page token from a previous 'next_cursor'; stale once what it pages changes.",
-    )
 
     @model_validator(mode="after")
     def _sheet_named(self) -> OpenInLtspiceQuery:
@@ -1061,6 +1025,13 @@ class OpenInLtspiceQuery(StrictModel):
                 "path must be a .asc sheet: only a sheet's window copy is compared with its file"
             )
         return self
+
+
+class PageQuery(StrictModel):
+    """A page of a cut reply of any tool: the reply's cut entry's next."""
+
+    kind: Literal["page"]
+    cursor: str = Field(min_length=1, description="A cut entry's next, from any tool's reply.")
 
 
 Query: TypeAlias = Annotated[
@@ -1075,7 +1046,8 @@ Query: TypeAlias = Annotated[
     | ReferenceQuery
     | GuideQuery
     | SimulatorDocsQuery
-    | OpenInLtspiceQuery,
+    | OpenInLtspiceQuery
+    | PageQuery,
     Field(discriminator="kind"),
 ]
 
@@ -1102,9 +1074,11 @@ def _validate_query(data: Any) -> Query:
     if isinstance(data, dict):
         kind = data.get("kind")
         if kind not in _SUPPORTED_KIND_SET:
+            guess = did_you_mean(kind, SUPPORTED_KINDS) if isinstance(kind, str) else ""
             raise _QueryError(
                 "unsupported_variant",
-                f"unsupported query kind {kind!r}; supported kinds: {', '.join(SUPPORTED_KINDS)}",
+                f"unsupported query kind {kind!r}.{guess} Supported kinds: "
+                f"{', '.join(SUPPORTED_KINDS)}",
                 supported=list(SUPPORTED_KINDS),
             )
     return _QUERY_ADAPTER.validate_python(data)
@@ -1132,169 +1106,46 @@ class InspectInput(ToolInput):
 
 
 # ---------------------------------------------------------------------------
-# Pagination — the shared paginator, bound to each query's identity
+# Whole collections — each kind computes its complete answer once; the
+# presenter cuts its lists to the reply's target (``handle_inspect``).
 # ---------------------------------------------------------------------------
 
 
-def _binding(
-    kind: str,
-    identity: dict[str, Any],
-    sources: Sequence[Path],
-    revision: str | None = None,
-) -> str:
-    """The cursor's view binding: the paginated ``kind``, this query's identity,
-    and the revision of every file the rows were derived from.
-
-    Folding a hash of ``identity`` into the binding means a cursor minted for one
-    query cannot resume a different one — a changed path/filter/prefix yields a
-    different binding, and the shared codec rejects the mismatch. ``sources``
-    extends that to the files themselves: a cursor carries a row offset into a
-    list the server re-derives on every page, so without their stamps a token
-    minted before an edit still validates and seeks into the NEW list, silently
-    skipping or repeating rows. With them the binding changes and the stale token
-    is rejected — a clean error instead of a wrong page.
-
-    ``sources`` is required rather than opt-in so a new file-backed kind cannot
-    forget it; a kind that pages something the server does not read off named
-    files passes ``()`` on purpose. ``revision`` stands in for the stamps of a
-    file set too large to stat on the event loop: a digest of them, taken off
-    the loop where the files were read. Stat granularity bounds the guarantee:
-    a rewrite of identical size within one filesystem clock tick still reads as
-    unchanged.
-    """
-    bound = dict(identity)
-    if revision is not None:
-        bound["sources"] = revision
-    elif sources:
-        bound["sources"] = [[str(path), _file_stamp(path)] for path in sources]
-    return f"{kind}:{canonical_hash(bound)}"
+def _whole(items: Sequence[Any]) -> dict[str, Any]:
+    """``items`` as one complete collection, with its counts."""
+    rows = list(items)
+    return {"items": rows, "total": len(rows), "returned": len(rows)}
 
 
-def _file_stamp(path: Path) -> list[int] | None:
-    """This file's revision marker, or ``None`` when it cannot be stat'd."""
-    try:
-        return list(file_stamp(path))
-    except OSError:
-        return None
-
-
-def _invalid_cursor(exc: PageCursorError) -> InvalidCursorError:
-    """A tampered, stale, or cross-query cursor, isolated to the one query.
-
-    The typed error every tool raises for one, so the item carries that
-    kind's code and recovery step as every other tool's refusal does."""
-    return InvalidCursorError(f"cursor is invalid or stale: {exc}")
-
-
-def _paginate(
-    items: Sequence[Any],
-    kind: str,
-    identity: dict[str, Any],
-    cursor: str | None,
-    sources: Sequence[Path],
-    view: _View,
-    revision: str | None = None,
-) -> dict[str, Any]:
-    """Page ``items`` through the shared paginator, bound to this query's identity
-    and to the revision of the ``sources`` the rows came from (or ``revision``,
-    see ``_binding``).
-
-    The limit comes from ``view``, so a budget that shrinks the page shrinks it
-    HERE — before the cursor is minted — and the token the caller gets back
-    always resumes at the row after the last one it was shown.
-    """
-    try:
-        return paginate_view(
-            items, _binding(kind, identity, sources, revision), cursor=cursor, limit=view.limit
-        )
-    except PageCursorError as exc:
-        raise _invalid_cursor(exc) from exc
-
-
-def _paginate_pair(
-    primary: Sequence[Any],
-    secondary: Sequence[Any],
-    kind: str,
-    identity: dict[str, Any],
-    cursor: str | None,
-    sources: Sequence[Path],
-    view: _View,
-    revision: str | None = None,
-    *,
-    secondary_limit: int | None = None,
-) -> dict[str, Any]:
-    """Page an item's two collections under its single cursor (both offsets ride in it).
-
-    The second collection pages by ``view.coord_limit`` unless ``secondary_limit``
-    says otherwise; ``revision`` is as for ``_paginate``.
-    """
-    try:
-        return paginate_pair(
-            primary,
-            secondary,
-            _binding(kind, identity, sources, revision),
-            cursor=cursor,
-            limit=view.limit,
-            secondary_limit=view.coord_limit if secondary_limit is None else secondary_limit,
-        )
-    except PageCursorError as exc:
-        raise _invalid_cursor(exc) from exc
+def _whole_pair(primary: Sequence[Any], secondary: Sequence[Any]) -> dict[str, Any]:
+    """An item's two complete collections, with their counts."""
+    first, second = _whole(primary), _whole(secondary)
+    return {
+        **first,
+        "secondary_items": second["items"],
+        "secondary_total": second["total"],
+        "secondary_returned": second["returned"],
+    }
 
 
 #: Per-collection restatement keys: collection name → the ``data`` keys that
-#: repeat its total, its returned count, and (where one exists) its truncation
-#: flag. Declared beside the handlers that emit them so a collector recomputing
-#: those counters cannot drift from what a page actually carries.
-COLLECTION_COUNTERS: dict[str, tuple[str, str, str | None]] = {
-    "symbols": ("total", "returned", None),
-    "members": ("total_members", "returned", None),
-    "pins": ("total_pins", "returned", None),
-    "coordinates": ("total_coordinates", "returned_coordinates", "coordinates_truncated"),
-    "components": ("total", "returned", None),
-    "instances": ("total", "returned", None),
-    "results": ("total", "returned", None),
-    "docs": ("total", "returned", None),
-    "sections": ("total", "returned", None),
+#: repeat its total and its returned count. Declared beside the handlers that
+#: emit them; a cut entry drops the returned count, which ``cut`` states
+#: (``_drop_counts_sent``).
+COLLECTION_COUNTERS: dict[str, tuple[str | None, str]] = {
+    "symbols": ("total", "returned"),
+    "members": ("total_members", "returned"),
+    "pins": ("total_pins", "returned"),
+    "coordinates": ("total_coordinates", "returned_coordinates"),
+    "components": ("total", "returned"),
+    "instances": ("total", "returned"),
+    "results": ("total", "returned"),
+    "docs": ("total", "returned"),
+    "sections": ("total", "returned"),
+    # A lookup's total counts every branch matched, beyond its limit: a cut
+    # of the matches changes only what was sent.
+    "matches": (None, "returned"),
 }
-
-
-def _page_meta(page: dict[str, Any], primary: str, secondary: str | None = None) -> dict[str, Any]:
-    """The paged-collection facts surfaced in each item's ``page`` field.
-
-    ``primary`` and ``secondary`` are the data keys this page carries, named
-    rather than positional so the two cannot be swapped into each other's
-    counters. The top-level counters describe BOTH: a ``.asc`` net pages pins and
-    wire-vertex coordinates under one cursor, and pins-only counters read
-    ``returned == total`` while hundreds of coordinates are still unfetched.
-    Summed instead, ``truncated`` implies ``returned < total`` on every page, and
-    ``collections`` says which collection is the one that continues.
-
-    ``collections`` is there for an item that pages one collection too: it is
-    what names the data key the cursor pages, which the kind alone does not
-    (a ``results`` page holds ``plots``, ``signals`` or ``table`` by view, a
-    ``simulator_docs`` page ``docs`` or ``sections``), and what the Python
-    API's collector joins pages by.
-    """
-    collections: dict[str, dict[str, Any]] = {
-        primary: {
-            "total": page["total"],
-            "returned": page["returned"],
-            "truncated": page["primary_truncated"],
-        }
-    }
-    if secondary is not None:
-        collections[secondary] = {
-            "total": page["secondary_total"],
-            "returned": page["secondary_returned"],
-            "truncated": page["secondary_truncated"],
-        }
-    meta: dict[str, Any] = {
-        "total": sum(c["total"] for c in collections.values()),
-        "returned": sum(c["returned"] for c in collections.values()),
-        "truncated": page["truncated"],
-    }
-    meta["collections"] = collections
-    return meta
 
 
 # ---------------------------------------------------------------------------
@@ -1425,9 +1276,7 @@ def _do_capabilities(
         "named_executables": named_executables,
         # As the selector a run names it by, beside the keys of simulators
         # (families) and named_executables (selectors).
-        "default_simulator": simulator_selector(
-            state.default_simulator, state.offered_simulators
-        ),
+        "default_simulator": simulator_selector(state.default_simulator, state.offered_simulators),
         # The .asc → LTspice netlist exporter needs LTspice itself.
         "exporter_available": "ltspice" in state.available_simulators,
         # Whether verify_circuit can draw a PNG, the only format it returns
@@ -1494,8 +1343,8 @@ def _do_capabilities(
             # null: a case with no execution.run_timeout_s runs until it ends.
             "run_timeout_s": state.config.run_timeout,
             "export_timeout_s": state.config.default_timeout,
-            "inspect_page_size": _PAGE_SIZE,
-            "inspect_coordinate_page_size": _COORD_PAGE_SIZE,
+            "inspect_page_size": MAX_PAGE_SIZE,
+            "inspect_coordinate_page_size": _COORDINATES_WITHOUT_TARGET,
             "dwell": _dwell_report(),
         },
         "linter_version": linter_version,
@@ -1509,10 +1358,11 @@ def _do_capabilities(
 
 def _symbols_payload(
     resolver: SymbolResolver, name_filter: str | None
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """The folders the sheet's lookups search, in their order, and the names
-    each offers (``SymbolResolver.listing``), the first folder's file of a name
-    standing for it; immutable I/O.
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """The folders the sheet's lookups search, in their order, the names each
+    offers (``SymbolResolver.listing``), the first folder's file of a name
+    standing for it, and every folder the listing read, a library's
+    subfolders included, whose entries a page checks; immutable I/O.
 
     The sheet's own folder (when a ``path`` is given) leads, then configured
     project libraries, then the LTspice build's own, each folder once however
@@ -1520,9 +1370,10 @@ def _symbols_payload(
     """
     prec_report: list[dict[str, Any]] = []
     names: list[str] = []
+    read: list[str] = []
     seen_names: set[str] = set()
     filt = name_filter.lower() if name_filter else None
-    for path, tier, files in resolver.listing():
+    for path, tier, files in resolver.listing(read):
         prec_report.append({"dir": str(path), "tier": tier, "exists": path.is_dir()})
         for asy in files:
             stem = asy.stem
@@ -1533,24 +1384,15 @@ def _symbols_payload(
                 continue
             names.append(stem)
     names.sort(key=str.lower)
-    return prec_report, names
+    return prec_report, names, read
 
 
-async def _do_symbols(q: SymbolsQuery, state: SessionState, view: _View) -> dict[str, Any]:
+async def _do_symbols(q: SymbolsQuery, state: SessionState) -> dict[str, Any]:
     asc_path = safe_path(q.path, state) if q.path is not None else None
     resolver = state.symbols.for_sheet(asc_path)
-    prec_report, names = await asyncio.to_thread(_symbols_payload, resolver, q.filter)
+    prec_report, names, read = await asyncio.to_thread(_symbols_payload, resolver, q.filter)
 
-    # No sources: the rows are directory listings, not the content of named
-    # files, so there is nothing here a stamp could bind (see _CURSOR_DESCRIPTION).
-    page = _paginate(
-        names,
-        "symbols",
-        {"path": str(asc_path.parent) if asc_path else None, "filter": q.filter},
-        q.cursor,
-        (),
-        view,
-    )
+    page = _whole(names)
     return {
         "data": {
             "precedence": prec_report,
@@ -1559,8 +1401,8 @@ async def _do_symbols(q: SymbolsQuery, state: SessionState, view: _View) -> dict
             "returned": page["returned"],
             "filter": q.filter,
         },
-        "next_cursor": page["next_cursor"],
-        "page": _page_meta(page, "symbols"),
+        # A symbol added to or removed from any folder read moves its stamp.
+        "_source": read,
     }
 
 
@@ -1611,7 +1453,7 @@ async def _do_symbol(q: SymbolQuery, state: SessionState) -> dict[str, Any]:
         raise _QueryError(
             "symbol_not_found",
             f"symbol '{q.name}' did not resolve against the active symbol libraries; "
-            "inspect(symbols) lists the legal names and their resolution precedence",
+            f"{inspect_call('symbols')} lists the legal names and their resolution precedence",
         )
     return {"data": payload}
 
@@ -1770,10 +1612,7 @@ def _deck_node(
             f" {unread} of the deck's own cards could not be read, so it may be on one of them."
         )
     # Compared as the deck spells each node, so ground spelled gnd is offered as gnd.
-    written = {fold_case(spelling): spelling for spelling in spellings.values()}
-    close = difflib.get_close_matches(fold_case(name), list(written), n=1)
-    if close:
-        message += f" Did you mean '{written[close[0]]}'?"
+    message += _did_you_mean(name, spellings.values())
     known = list(spellings.values())
     route = "inspect(queries=[{'kind': 'components', 'path': ..., 'detail': 'full'}]) lists each card's nodes"
     if len(known) > _NODES_LISTED:
@@ -1784,6 +1623,13 @@ def _deck_node(
     elif known:
         message += f" Its nodes are {', '.join(known)}; {route}."
     raise _QueryError("not_found", message)
+
+
+def _did_you_mean(name: str, written: Iterable[str]) -> str:
+    """The sentence offering the name of ``written`` (as the file spells it)
+    closest to ``name``, which a net query names nothing with; empty when none
+    is close."""
+    return did_you_mean(name, written, fold=fold_case, data=True)
 
 
 def _readable_global_names(card: SpiceCard) -> tuple[str, ...]:
@@ -1828,6 +1674,17 @@ def _subcircuits_using(key: str, cards: Sequence[SpiceCard]) -> list[str]:
         if any(name_key(node) == key for node in nodes):
             found[card.scope[-1]] = None
     return list(found)
+
+
+async def _circuit_is_there(given: str | None, state: SessionState) -> None:
+    """Refuse a query whose ``path`` names no circuit file: ``circuit_not_found``,
+    as every argument that names a circuit reports one that is not there
+    (``lib.circuit_file``), before the query reads or routes it."""
+    assert given is not None  # only a query that names a circuit asks
+    path = safe_path(given, state)
+    await asyncio.to_thread(
+        existing_circuit, path, given, state.relative_base(), "`queries[].path`"
+    )
 
 
 def _route_circuit_kind(path: Path, query: str) -> Literal["asc", "netlist"]:
@@ -1929,9 +1786,8 @@ def _net_netlist_payload(
     return payload
 
 
-async def _do_net(q: NetQuery, state: SessionState, view: _View) -> dict[str, Any]:
+async def _do_net(q: NetQuery, state: SessionState) -> dict[str, Any]:
     path = safe_path(q.path, state)
-    identity = {"path": str(path), "at": q.at}
 
     if _route_circuit_kind(path, "net") == "netlist":
         try:
@@ -1946,12 +1802,12 @@ async def _do_net(q: NetQuery, state: SessionState, view: _View) -> dict[str, An
         except _QueryError as exc:
             # A node the deck read as Windows-1252 may be spelled otherwise
             # here; the refusal lists its nodes as read (_deck_node).
-            eight_bit = unmatched_name_note(path, "deck")
+            eight_bit = unmatched_name_note(str(q.at), [path])
             if exc.code != "not_found" or eight_bit is None:
                 raise
             raise _QueryError("not_found", f"{exc.message} {eight_bit}") from exc
         members = payload.pop("members")
-        page = _paginate(members, "net", identity, q.cursor, [path], view)
+        page = _whole(members)
         return {
             "data": {
                 "source": "netlist",
@@ -1965,8 +1821,7 @@ async def _do_net(q: NetQuery, state: SessionState, view: _View) -> dict[str, An
                 # the read every page comes from.
                 **({"warnings": payload["warnings"]} if "warnings" in payload else {}),
             },
-            "next_cursor": page["next_cursor"],
-            "page": _page_meta(page, "members"),
+            "_source": [str(path)],
         }
 
     # .asc: a geometric trace of the sheet as the file holds it.
@@ -1977,11 +1832,7 @@ async def _do_net(q: NetQuery, state: SessionState, view: _View) -> dict[str, An
     pins = list(tdata.get("pins", []))
     coords = list(tdata.get("coordinates", []))
 
-    # Pins and wire vertices are two independently long collections of one net,
-    # and the item carries one cursor — so both offsets ride in it and both
-    # advance. A coordinate window that restarted every page would re-serve the
-    # same vertices forever while claiming more existed.
-    page = _paginate_pair(pins, coords, "net.asc", identity, q.cursor, [path], view)
+    page = _whole_pair(pins, coords)
     data: dict[str, Any] = {
         "source": "schematic",
         "sha256": digest,
@@ -1994,29 +1845,16 @@ async def _do_net(q: NetQuery, state: SessionState, view: _View) -> dict[str, An
         "coordinates": page["secondary_items"],
         "total_coordinates": page["secondary_total"],
         "returned_coordinates": page["secondary_returned"],
-        "coordinates_truncated": page["secondary_truncated"],
     }
     if "snapped_to_wire" in tdata:
         data["snapped_to_wire"] = tdata["snapped_to_wire"]
-    if page["secondary_truncated"]:
-        again = {
-            **q.model_dump(mode="json", exclude_defaults=True, exclude={"cursor"}),
-            "cursor": page["next_cursor"],
-        }
-        data["hint"] = (
-            f"{page['secondary_returned']} of {page['secondary_total']} wire-vertex "
-            "coordinates returned; read the rest with "
-            f"{call_to_continue('inspect', {'queries': [again]})} "
-            "(one cursor advances pins and coordinates independently)."
-        )
     if tdata.get("hint"):
-        data["hint"] = " ".join(filter(None, (tdata["hint"], data.get("hint"))))
+        data["hint"] = tdata["hint"]
     if tdata.get("warnings"):
         data["warnings"] = tdata["warnings"]
     return {
         "data": data,
-        "next_cursor": page["next_cursor"],
-        "page": _page_meta(page, "pins", "coordinates"),
+        "_source": [str(path)],
     }
 
 
@@ -2153,17 +1991,14 @@ def _component_row(part: SheetPart, detail: str) -> dict[str, Any]:
     return row
 
 
-async def _do_components(q: ComponentsQuery, state: SessionState, view: _View) -> dict[str, Any]:
+async def _do_components(q: ComponentsQuery, state: SessionState) -> dict[str, Any]:
     prefix = _check_prefix(q.prefix)
     path = safe_path(q.path, state)
-    # The answer rung revokes detail='full' — the one payload-growing opt-in
-    # inspect has. The cursor binds the detail it actually rendered, so a page
-    # taken under a budget cannot resume as an unbudgeted one at the same offset.
-    detail = "list" if view.lean else q.detail
-    identity = {"path": str(path), "prefix": prefix, "detail": detail}
+    detail = q.detail
     digest: str | None = None
     lex_notes: list[str] = []
     letter_unknown: list[str] = []
+    unresolved: list[dict[str, Any]] = []
     repeats: list[dict[str, object]] = []
 
     if _route_circuit_kind(path, "components") == "asc":
@@ -2182,11 +2017,17 @@ async def _do_components(q: ComponentsQuery, state: SessionState, view: _View) -
                 if part.element_known
                 and matches_prefix(exported_name(part.reference, part.element), prefix)
             ]
-        page = _paginate(parts, "components", identity, q.cursor, [path], view)
+        page = _whole(parts)
         rows = [_component_row(part, detail) for part in page["items"]]
         lex_notes = sheet.unread_notes(
             "this listing", "a part it holds is not listed", "a part they hold is not listed"
         )
+        # The sheet's symbols no part can use, each once with every part
+        # that names it: the sentence the sheet findings and a run give.
+        unresolved = [
+            {"symbol": symbol.symbol, "parts": list(symbol.references), "detail": symbol.detail}
+            for symbol in sheet.unresolved()
+        ]
     else:
         try:
             text, _ = await asyncio.to_thread(read_circuit_text, path)
@@ -2198,7 +2039,7 @@ async def _do_components(q: ComponentsQuery, state: SessionState, view: _View) -
             )
         except SpiceLexError as exc:
             raise _QueryError("parse_error", str(exc)) from exc
-        page = _paginate(all_rows, "components", identity, q.cursor, [path], view)
+        page = _whole(all_rows)
         rows = page["items"]
 
     data: dict[str, Any] = {
@@ -2212,6 +2053,7 @@ async def _do_components(q: ComponentsQuery, state: SessionState, view: _View) -
         data["sha256"] = digest
     if letter_unknown:
         data["letter_unknown"] = letter_unknown
+    data["unresolved_symbols"] = unresolved
     # Every page carries them, as it carries the warnings below.
     data["repeated_references"] = repeats
     if lex_notes:
@@ -2219,11 +2061,7 @@ async def _do_components(q: ComponentsQuery, state: SessionState, view: _View) -
         # came out of, and a caller who pages past the first one is reading the
         # same suspect scoping.
         data["warnings"] = lex_notes
-    return {
-        "data": data,
-        "next_cursor": page["next_cursor"],
-        "page": _page_meta(page, "components"),
-    }
+    return {"data": data, "_source": [str(path)]}
 
 
 # ---------------------------------------------------------------------------
@@ -2249,14 +2087,15 @@ def _search_libs(lib_paths: list[Path], query: str) -> list[dict[str, Any]]:
     return rank_models((parse_library_file_cached(lib) for lib in lib_paths), query)
 
 
-def _search_simulator_libraries(libraries: LibraryManager, query: str) -> tuple[list[dict], str]:
+def _search_simulator_libraries(
+    libraries: LibraryManager, query: str
+) -> tuple[list[dict], list[str]]:
     """Fuzzy-match ``query`` across the detected simulators' own libraries.
 
-    Returns the rows and a digest of the revisions of the files searched,
-    hashed here in the worker because a full install is thousands of files.
-    """
+    Returns the rows and every file searched, so a page of the answer sees a
+    library that changed, a row's or not."""
     rows, revisions = libraries.search(query)
-    return rows, canonical_hash(revisions)
+    return rows, [path for path, _stamp in revisions]
 
 
 async def _admit_libs(libs: list[str], state: SessionState) -> list[Path]:
@@ -2266,12 +2105,9 @@ async def _admit_libs(libs: list[str], state: SessionState) -> list[Path]:
     return await asyncio.to_thread(lambda: [safe_library_path(lib, state) for lib in libs])
 
 
-async def _do_model(q: ModelQuery, state: SessionState, view: _View) -> dict[str, Any]:
-    # The library files these rows were read from, so the cursor binds their
-    # revision: an edited library must reject a stale token, not page into the
-    # re-parsed list at the old offset.
-    sources: list[Path] = []
-    revision: str | None = None
+async def _do_model(q: ModelQuery, state: SessionState) -> dict[str, Any]:
+    sources: list[Path] | None = None
+    searched: list[str] = []
     if q.mode == "enumerate":
         sources = await _admit_libs(q.libs or [], state)
         try:
@@ -2283,14 +2119,8 @@ async def _do_model(q: ModelQuery, state: SessionState, view: _View) -> dict[str
             # response echoes is the one applied, unlike search's fuzzy score.
             needle = q.query.casefold()
             rows = [row for row in rows if needle in row["name"].casefold()]
-        identity: dict[str, Any] = {
-            "mode": "enumerate",
-            "libs": [str(p) for p in sources],
-            "query": q.query,
-        }
     else:
         assert q.query is not None  # guaranteed by the model validator
-        identity = {"mode": "search", "query": q.query, "libs": q.libs}
         if q.libs:
             sources = await _admit_libs(q.libs, state)
             try:
@@ -2303,13 +2133,13 @@ async def _do_model(q: ModelQuery, state: SessionState, view: _View) -> dict[str
             # rows reads back through 'libs'. Offloaded because the first search
             # parses the whole install.
             try:
-                rows, revision = await asyncio.to_thread(
+                rows, searched = await asyncio.to_thread(
                     _search_simulator_libraries, state.libraries, q.query
                 )
             except Exception as exc:
                 raise _QueryError("search_error", str(exc)) from exc
 
-    page = _paginate(rows, "model", identity, q.cursor, sources, view, revision)
+    page = _whole(rows)
     return {
         "data": {
             "mode": q.mode,
@@ -2318,8 +2148,9 @@ async def _do_model(q: ModelQuery, state: SessionState, view: _View) -> dict[str
             "total": page["total"],
             "returned": page["returned"],
         },
-        "next_cursor": page["next_cursor"],
-        "page": _page_meta(page, "results"),
+        # The files read: the libraries named, or every library of the
+        # simulators' own that the search read.
+        "_source": [str(lib) for lib in sources] if sources is not None else searched,
     }
 
 
@@ -2330,42 +2161,39 @@ async def _do_model(q: ModelQuery, state: SessionState, view: _View) -> dict[str
 _REFERENCE_CONTENTS_HINT = (
     "Ask again with a 'query' in plain words — "
     f"{inspect_call('reference', query='phase margin')} — for a branch's fields, types, "
-    "defaults and units."
+    "defaults and units. Lint and sheet rules are not listed here: a query with a "
+    "rule's id gives the check that reports it, and its remedy where it has one."
 )
 
 
-def _do_reference(q: ReferenceQuery, view: _View, served: frozenset[str]) -> dict[str, Any]:
+def _do_reference(q: ReferenceQuery, served: frozenset[str]) -> dict[str, Any]:
     """Search the tools' branch vocabulary, or list it when no query is given.
 
-    Nothing here reads a file, so there is no path to resolve, no cursor to
-    bind and nothing to offload: the index is derived from the input models
-    once per process and searched in memory. ``served`` is the one thing read
-    off the session — the tools it dispatches — so a tool the operator did not
-    turn on is not in the table a session that would refuse it hands out.
-
-    ``view`` is how a caller's ``budget`` reaches this kind. The shrink rung
-    lowers the page size, and taking the smaller of it and the caller's own
-    ``limit`` is what lets a tight budget return fewer branches instead of
-    reporting that it could not be met. There is no cursor to leave pointing
-    past rows nobody saw, because the caller's own ``limit`` is the handle —
-    and when the budget rather than that limit is what cut the page (the view
-    says whether the budget acted, and the page says whether it cut), the hint
-    names the budget instead of a knob the caller already set.
+    Nothing here reads a file, so there is no path to resolve and nothing to
+    offload: the index is derived from the input models once per process and
+    searched in memory. ``served`` is the one thing read off the session — the
+    tools it dispatches — so a tool the operator did not turn on is not in the
+    table a session that would refuse it hands out. The ``limit`` closest
+    matches are the whole answer; a reply too long for its target cuts them
+    with a cursor. A field entry two matches of one tool share is given once,
+    in ``shared_fields``, and named in each match (``shared_view``).
     """
     if q.query is None:
+        contents = table_of_contents(served)
         return {
             "data": {
-                "contents": table_of_contents(served),
-                "total_branches": sum(1 for entry in build_index() if entry.tool in served),
+                "contents": contents,
+                "total_branches": sum(len(group["branches"]) for group in contents),
                 "hint": _REFERENCE_CONTENTS_HINT,
             }
         }
 
-    page_limit = min(q.limit, view.limit)
-    matches, total = search_branches(q.query, limit=page_limit, tools=served)
+    matches, total = search_branches(q.query, limit=q.limit, tools=served)
+    shown, shared = shared_view(matches)
     data: dict[str, Any] = {
         "query": q.query,
-        "matches": [entry.as_dict() for entry in matches],
+        "shared_fields": shared,
+        "matches": shown,
         "total_matches": total,
         "returned": len(matches),
     }
@@ -2375,19 +2203,10 @@ def _do_reference(q: ReferenceQuery, view: _View, served: frozenset[str]) -> dic
             f"for the whole vocabulary, or read the guide: {inspect_call('guide')}."
         )
     elif total > len(matches):
-        # Name the lever that is actually free. Under a response budget the
-        # page was cut below what the caller asked for, so 'limit' is not the
-        # handle; at the cap, raising 'limit' is not possible at all.
-        if view.shrunk and page_limit < q.limit:
-            lever = (
-                f"The response 'budget' cut this page to {page_limit}; raise it, "
-                "or narrow the query."
-            )
-        elif q.limit < REFERENCE_LIMIT_CAP:
-            lever = f"Raise 'limit' (up to {REFERENCE_LIMIT_CAP}) or narrow the query."
-        else:
-            lever = f"'limit' is already at its cap of {REFERENCE_LIMIT_CAP}; narrow the query."
-        data["hint"] = f"{total} branches matched; the {len(matches)} closest are shown. {lever}"
+        data["hint"] = (
+            f"{total} branches matched; 'limit' took the {len(matches)} closest. "
+            "Raise 'limit' or narrow the query."
+        )
     return {"data": data}
 
 
@@ -2416,9 +2235,7 @@ def _reference_directory(state: SessionState) -> Path:
     )
 
 
-def _simulator_docs_page(
-    q: SimulatorDocsQuery, state: SessionState, view: _View
-) -> dict[str, Any]:
+def _simulator_docs_page(q: SimulatorDocsQuery, state: SessionState) -> dict[str, Any]:
     """The list of reference documents, or one of them in sections. Blocking."""
     directory = _reference_directory(state)
     if q.name is None:
@@ -2426,7 +2243,7 @@ def _simulator_docs_page(
             {"name": doc.name, "title": doc.title, "description": doc.description}
             for doc in simulator_docs.documents(directory)
         ]
-        page = _paginate(rows, "simulator_docs", {"name": None}, q.cursor, (), view)
+        page = _whole(rows)
         return {
             "data": {
                 "source": str(directory),
@@ -2438,8 +2255,6 @@ def _simulator_docs_page(
                     "authority on the program itself; the guide is about this server."
                 ),
             },
-            "next_cursor": page["next_cursor"],
-            "page": _page_meta(page, "docs"),
         }
     found = simulator_docs.read(directory, q.name)
     if found is None:
@@ -2450,9 +2265,7 @@ def _simulator_docs_page(
         )
     document, sections = found
     rows = [{"heading": section.heading, "text": section.text} for section in sections]
-    page = _paginate(
-        rows, "simulator_docs", {"name": document.name}, q.cursor, (document.path,), view
-    )
+    page = _whole(rows)
     return {
         "data": {
             "name": document.name,
@@ -2461,8 +2274,7 @@ def _simulator_docs_page(
             "total": page["total"],
             "returned": page["returned"],
         },
-        "next_cursor": page["next_cursor"],
-        "page": _page_meta(page, "sections"),
+        "_source": [str(document.path)],
     }
 
 
@@ -2498,6 +2310,22 @@ def _design_row(design: OpenDesign, resolved: Path | None) -> dict[str, Any]:
     on_disk = resolved.read_bytes()
     row["sha256"] = hashlib.sha256(on_disk).hexdigest()
     row.update(window_difference(on_disk, design.text, entries=_DIFFERENCE_ENTRIES_LIMIT))
+    if row.get("difference_omitted"):
+        # The rest of each side is read whole by the query on this sheet and
+        # window, which the presenter cuts and continues like any other list.
+        difference = file_difference(on_disk, design.text)
+        assert difference is not None
+        sides = {
+            "only_in_window": difference.only_in_window,
+            "only_in_file": difference.only_in_file,
+        }
+        row["difference_referral"] = {
+            "call": inspect_call("open_in_ltspice", path=design.path, pid=design.pid),
+            "omitted": {
+                side: max(0, len(entries) - _DIFFERENCE_ENTRIES_LIMIT)
+                for side, entries in sides.items()
+            },
+        }
     return row
 
 
@@ -2518,28 +2346,25 @@ def _windows_error(exc: BridgeError) -> _QueryError:
 _DIFFERING_ROW_HINT = (
     "A sheet whose window differs from its file is refused by edit_schematic until "
     "the user chooses which to keep; then "
-    + open_window_call("its row's path", "its row's sha256", "'save'|'discard'")
+    + open_window_call("its row's path", "its row's sha256", None)
     + " saves or drops the window's copy, a save with window_pid set to its row's pid "
     "where other windows hold other copies. A run or a check reads the file, not the "
     "window. only_in_window and only_in_file list where the two differ."
 )
 
 
-async def _do_open_in_ltspice(
-    q: OpenInLtspiceQuery, state: SessionState, view: _View
-) -> dict[str, Any]:
-    """What LTspice has open, asked of LTspice (``OpenWindows.designs``), a
-    page of documents at a time; or with ``path``, where one window's copy of
-    that sheet differs from the file.
+async def _do_open_in_ltspice(q: OpenInLtspiceQuery, state: SessionState) -> dict[str, Any]:
+    """What LTspice has open, asked of LTspice (``OpenWindows.designs``); or
+    with ``path``, where one window's copy of that sheet differs from the file.
 
     A sheet's copy in the window is read only for a file the sandbox admits,
     and compared with that file by content. Both the bridge and the files are
-    read off the loop. The cursor binds the documents open, by window and
-    path, so a page asked after one was opened or closed is refused rather
-    than read from an offset into a different list.
+    read off the loop.
     """
     if q.path is not None:
-        return await _window_difference_page(q, safe_path(q.path, state), state, view)
+        return await _window_difference_page(q, safe_path(q.path, state), state)
+
+    files_read: list[str] = []
 
     def read() -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
         # Where the sandbox admits each document, decided once: it says which
@@ -2551,9 +2376,14 @@ async def _do_open_in_ltspice(
             return admitted[spelled] is not None and _design_kind(spelled) == "schematic"
 
         count, designs = state.open_windows.designs(is_readable_sheet)
-        revision = canonical_hash([[design.pid, design.path] for design in designs])
-        page = _paginate(designs, "open_in_ltspice", {}, q.cursor, (), view, revision)
-        return count, page, [_design_row(d, admitted[d.path]) for d in page["items"]]
+        page = _whole(designs)
+        rows = [_design_row(d, admitted[d.path]) for d in page["items"]]
+        files_read.extend(
+            str(admitted[d.path])
+            for d, row in zip(page["items"], rows, strict=True)
+            if "sha256" in row
+        )
+        return count, page, rows
 
     try:
         count, page, rows = await asyncio.to_thread(read)
@@ -2569,7 +2399,38 @@ async def _do_open_in_ltspice(
         )
     if hints:
         data["hint"] = " ".join(hints)
-    return {"data": data, "next_cursor": page["next_cursor"], "page": _page_meta(page, "designs")}
+    # The documents listed, and the window copies the rows were read against,
+    # which a page of a stored listing asks LTspice for again.
+    texts = sorted({d.path for d in page["items"] if d.text is not None})
+    listing = _listing_digest(page["items"])
+    return {
+        "data": data,
+        "_window": {"listing": listing, "texts": texts},
+        # The files the rows were read against, so a page sees one that changed.
+        "_source": files_read,
+    }
+
+
+def _text_digest(text: str) -> str:
+    """The digest of a window's copy of a document."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _listing_digest(listed: Iterable[OpenDesign]) -> str:
+    """One digest of the documents LTspice lists, by pid, path, version and
+    the digest of each window copy that was read: what a stored listing keeps
+    of them, whatever their number."""
+    return canonical_hash(
+        sorted(
+            [
+                design.pid,
+                design.path,
+                design.version,
+                None if design.text is None else _text_digest(design.text),
+            ]
+            for design in listed
+        )
+    )
 
 
 def _held_by(holding: Sequence[OpenSheet]) -> str:
@@ -2577,15 +2438,10 @@ def _held_by(holding: Sequence[OpenSheet]) -> str:
 
 
 async def _window_difference_page(
-    q: OpenInLtspiceQuery, target: Path, state: SessionState, view: _View
+    q: OpenInLtspiceQuery, target: Path, state: SessionState
 ) -> dict[str, Any]:
     """Where one window's copy of the sheet ``target`` differs from the file:
-    every entry, the two sides paged under one cursor.
-
-    The window and the file are read again for every page, and the cursor binds
-    the difference itself, so a page asked after either copy changed is refused
-    rather than read from offsets into a different list.
-    """
+    every entry of both sides."""
 
     def read() -> tuple[list[OpenSheet], bytes]:
         return state.open_windows.holding(target), target.read_bytes()
@@ -2618,18 +2474,7 @@ async def _window_difference_page(
     (sheet,) = chosen
     difference = file_difference(on_disk, sheet.text)
     sides = (difference.only_in_window, difference.only_in_file) if difference else ((), ())
-    # Paged even when nothing differs, so a cursor minted while the copies
-    # differed is refused once they no longer do.
-    page = _paginate_pair(
-        *sides,
-        "open_in_ltspice",
-        {"path": str(target), "pid": sheet.pid},
-        q.cursor,
-        (),
-        view,
-        canonical_hash(sides),
-        secondary_limit=view.limit,
-    )
+    page = _whole_pair(*sides)
     data: dict[str, Any] = {
         "path": sheet.path,
         "pid": sheet.pid,
@@ -2637,8 +2482,15 @@ async def _window_difference_page(
         "sha256": hashlib.sha256(on_disk).hexdigest(),
         "differs_from_file": difference is not None,
     }
+    # The window's copy the answer was read from: a page of a stored answer
+    # checks that window still holds this copy.
+    window = {
+        "pid": sheet.pid,
+        "path": str(target),
+        "sha256": _text_digest(sheet.text),
+    }
     if difference is None:
-        return {"data": data}
+        return {"data": data, "_window": window, "_source": [str(target)]}
     data.update(
         difference=difference.summary(),
         only_in_window=page["items"],
@@ -2646,8 +2498,8 @@ async def _window_difference_page(
     )
     return {
         "data": data,
-        "next_cursor": page["next_cursor"],
-        "page": _page_meta(page, "only_in_window", "only_in_file"),
+        "_window": window,
+        "_source": [str(target)],
     }
 
 
@@ -2696,13 +2548,16 @@ def _hierarchy_simulator(selector: str, state: SessionState) -> type | None:
     return simulator
 
 
-def _hierarchy_page(q: HierarchyQuery, state: SessionState, view: _View) -> dict[str, Any]:
+def _hierarchy_page(q: HierarchyQuery, state: SessionState) -> dict[str, Any]:
     prefix = _check_prefix(q.prefix)
     family = q.family
     simulator = _hierarchy_simulator(q.simulator, state)
     profile = SemanticProfile.of(
         services.deck_producer(state, family, simulator),
         run_ngbehavior(simulator, q.ngbehavior) if family == "ngspice" else None,
+        # Where that LTspice finds a bare name, with or without a sandbox.
+        library=ltspice_library_of(simulator),
+        search_path=ltspice_search_path_of(simulator, state.config.ltspice_ini),
     )
     sandbox = state.allowed_paths()
     hierarchy = load_hierarchy(
@@ -2727,25 +2582,22 @@ def _hierarchy_page(q: HierarchyQuery, state: SessionState, view: _View) -> dict
     if selected and not any(
         tuple(p.casefold() for p in row.instance) == selected for row in hierarchy.instances
     ):
-        raise NetlistError(f"instance segments not found: {q.instance}")
+        note = unmatched_name_note(q.instance or (), [file.path for file in hierarchy.inputs])
+        message = f"instance segments not found: {q.instance}"
+        raise NetlistError(message if note is None else f"{message}. {note}")
     rows = [
         row
         for row in hierarchy.instances
         if tuple(p.casefold() for p in row.instance[: len(selected)]) == selected
         and (prefix is None or matches_prefix(row.reference, prefix))
     ]
-    identity = {
-        **hierarchy.binding(),
-        "instance": selected,
-        "prefix": prefix,
-    }
-    page = _paginate(rows, "hierarchy", identity, q.cursor, (), view)
-    metadata = _page_meta(page, "instances")
+    inputs = hierarchy.binding()["inputs"]
+    page = _whole(rows)
     return {
         "data": {
             "instances": [row.row() for row in page["items"]],
             "profile": hierarchy.profile.reply(),
-            "inputs": identity["inputs"],
+            "inputs": inputs,
             "ngspice_check": check.payload() if check is not None else None,
             # Deck-level, carried on every page as profile and inputs are: one
             # summary per file and build, whatever the number of values.
@@ -2755,8 +2607,8 @@ def _hierarchy_page(q: HierarchyQuery, state: SessionState, view: _View) -> dict
             "total": page["total"],
             "returned": page["returned"],
         },
-        "next_cursor": page["next_cursor"],
-        "page": metadata,
+        # Every file the deck reads, known only once it is read.
+        "_source": [entry["path"] for entry in inputs],
     }
 
 
@@ -2894,7 +2746,7 @@ class _LogRows(Sequence[dict[str, Any]]):
 
 
 async def _log_results_page(
-    query: ResultsQuery, source: services.AnalysisSource, state: SessionState, view: _View
+    query: ResultsQuery, source: services.AnalysisSource, state: SessionState
 ) -> dict[str, Any]:
     artifacts = await services.load_artifacts(source, state, require_raw=False)
     logs = artifacts.logs
@@ -2908,19 +2760,7 @@ async def _log_results_page(
     if query.view == "measurements" and facts is not None:
         # Each measurement names the field holding its result.
         facts = await services.answer_measurements(source, facts)
-    rows = _LogRows(facts, query.view, _check_prefix(query.prefix))
-    identity = {
-        **query.model_dump(exclude={"cursor", "limit"}),
-        "snapshot_id": artifacts.snapshot_id,
-    }
-    page = _paginate(
-        rows,
-        "results",
-        identity,
-        query.cursor,
-        (),
-        _View(limit=min(query.limit, view.limit), lean=view.lean, shrunk=view.shrunk),
-    )
+    page = _bounded_rows(query, _LogRows(facts, query.view, _check_prefix(query.prefix)))
     data = {
         "snapshot_id": artifacts.snapshot_id,
         "capture_facts": logs.capture_facts,
@@ -2931,9 +2771,59 @@ async def _log_results_page(
     if query.view == "measurements" and facts is not None:
         data.update({key: value for key, value in facts.items() if key != "measurements"})
     return _with_observations(
-        {"data": data, "next_cursor": page["next_cursor"], "page": _page_meta(page, query.view)},
-        [*source.observations, *services.pairing_observations(source, logs, reads_log=True)],
+        {"data": data, "_source": _read_from(query, source)},
+        [
+            *source.observations,
+            *services.pairing_observations(source, logs, reads_log=True),
+            *await services.run_end_observations(source, logs, state),
+        ],
     )
+
+
+#: The most rows a ``results`` view is read whole into. An answer is computed
+#: whole before it is presented, so a bigger view is refused, by its count,
+#: before any of its rows is built.
+RESULTS_VIEW_ROWS_BOUND = 100_000
+
+_NARROWER_VIEW = {
+    "measurements": (
+        "Name fewer measurements with `prefix`, or read them with `analyze_results` "
+        "(recipe `measurements`), or `api.measurements(path)`."
+    ),
+    "native_tables": (
+        "Name fewer quantities with `prefix`, or read them with `api.load_raw` "
+        "or the log in Python."
+    ),
+}
+_NARROWER_SIGNALS = (
+    "Name fewer signals with `prefix`, or read the values with `analyze_results` "
+    "(recipe `value`), or in Python with `api.load_raw(path, signals=[...])`, "
+    "which returns arrays."
+)
+
+
+def _bounded_rows(query: ResultsQuery, rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """``rows`` whole, or ``view_too_large`` when there are more than the bound;
+    counted before a row is built."""
+    count = len(rows)
+    if count > RESULTS_VIEW_ROWS_BOUND:
+        # A job's view reads one case's files whichever case is named, so
+        # naming a case is no fix.
+        fixes = _NARROWER_VIEW.get(query.view, _NARROWER_SIGNALS)
+        raise _QueryError(
+            "view_too_large",
+            f"The {query.view} view holds {count:,} rows, more than the {RESULTS_VIEW_ROWS_BOUND:,} "
+            f"a results view is read whole into. {fixes}",
+        )
+    return _whole(rows)
+
+
+def _read_from(query: ResultsQuery, source: services.AnalysisSource) -> list[str]:
+    """The files a results answer was read from, which its pages are checked
+    against: none for a job's results, which a job never rewrites."""
+    if query.job_id is not None:
+        return []
+    return [str(path) for path in (source.raw, source.log) if path]
 
 
 def _with_observations(
@@ -2945,7 +2835,7 @@ def _with_observations(
     return page
 
 
-async def _results_page(query: ResultsQuery, state: SessionState, view: _View) -> dict[str, Any]:
+async def _results_page(query: ResultsQuery, state: SessionState) -> dict[str, Any]:
     log_view = query.view in ("measurements", "native_tables")
     if query.path is not None:
         source = await asyncio.to_thread(
@@ -2971,7 +2861,7 @@ async def _results_page(query: ResultsQuery, state: SessionState, view: _View) -
             run, plot_index=query.plot_index or 0, dialect=query.dialect
         )
     if log_view:
-        return await _log_results_page(query, source, state, view)
+        return await _log_results_page(query, source, state)
     raw = await services.load_raw(source, state)
     descriptor = raw.descriptor
     prefix = _check_prefix(query.prefix)
@@ -2982,7 +2872,7 @@ async def _results_page(query: ResultsQuery, state: SessionState, view: _View) -
     ]
     rows: Sequence[dict[str, Any]]
     if query.view == "plots":
-        rows = [asdict(plot.descriptor) for plot in raw.plots]
+        rows = [descriptor_shown(plot.descriptor) for plot in raw.plots]
     elif query.view == "signals":
         rows = [
             {
@@ -2996,20 +2886,8 @@ async def _results_page(query: ResultsQuery, state: SessionState, view: _View) -
             raise _QueryError("no_table", "table view requires a plot with no sampled axis")
 
         rows = await asyncio.to_thread(_TableRows, raw, traces)
-    observations = await asyncio.to_thread(services.read_observations, source, raw)
-    identity = {
-        **query.model_dump(exclude={"cursor", "limit"}),
-        "snapshot_id": descriptor.snapshot_id,
-        "resolved_dialect": descriptor.dialect,
-    }
-    page = _paginate(
-        rows,
-        "results",
-        identity,
-        query.cursor,
-        (),
-        _View(limit=min(query.limit, view.limit), lean=view.lean, shrunk=view.shrunk),
-    )
+    observations = await services.read_observations(source, raw, state)
+    page = await asyncio.to_thread(_bounded_rows, query, rows)
     data = {
         "snapshot_id": descriptor.snapshot_id,
         "plot_index": raw.plot_index,
@@ -3019,14 +2897,14 @@ async def _results_page(query: ResultsQuery, state: SessionState, view: _View) -
         query.view: page["items"],
     }
     return _with_observations(
-        {"data": data, "next_cursor": page["next_cursor"], "page": _page_meta(page, query.view)},
+        {"data": data, "_source": _read_from(query, source)},
         observations,
     )
 
 
-async def _dispatch(query: Query, state: SessionState, view: _View) -> dict[str, Any]:
+async def _dispatch(query: Query, state: SessionState) -> dict[str, Any]:
     if isinstance(query, ResultsQuery):
-        return await _results_page(query, state, view)
+        return await _results_page(query, state)
     if isinstance(query, CapabilitiesQuery):
         wanted = set(query.fields) if query.fields is not None else None
         # Executables are identified only for a report that shows them. A
@@ -3050,25 +2928,31 @@ async def _dispatch(query: Query, state: SessionState, view: _View) -> dict[str,
             report = {key: value for key, value in report.items() if key in wanted}
         return {"data": report}
     if isinstance(query, SymbolsQuery):
-        return await _do_symbols(query, state, view)
+        return await _do_symbols(query, state)
     if isinstance(query, SymbolQuery):
         return await _do_symbol(query, state)
+    if isinstance(query, NetQuery | ComponentsQuery | HierarchyQuery) or (
+        isinstance(query, OpenInLtspiceQuery) and query.path is not None
+    ):
+        await _circuit_is_there(query.path, state)
     if isinstance(query, NetQuery):
-        return await _do_net(query, state, view)
+        return await _do_net(query, state)
     if isinstance(query, ComponentsQuery):
-        return await _do_components(query, state, view)
+        return await _do_components(query, state)
     if isinstance(query, HierarchyQuery):
-        return await asyncio.to_thread(_hierarchy_page, query, state, view)
+        return await asyncio.to_thread(_hierarchy_page, query, state)
     if isinstance(query, ReferenceQuery):
-        return _do_reference(query, view, frozenset(state.tool_dispatch))
+        return _do_reference(query, frozenset(state.tool_dispatch))
     if isinstance(query, GuideQuery):
         return _do_guide(query, state)
     if isinstance(query, SimulatorDocsQuery):
-        return await asyncio.to_thread(_simulator_docs_page, query, state, view)
+        return await asyncio.to_thread(_simulator_docs_page, query, state)
     if isinstance(query, OpenInLtspiceQuery):
-        return await _do_open_in_ltspice(query, state, view)
+        return await _do_open_in_ltspice(query, state)
+    # A page is read by _answer_batch, never dispatched as a lookup.
+    assert not isinstance(query, PageQuery)
     # Exhaustive over the sealed union: ModelQuery is the only remaining member.
-    return await _do_model(query, state, view)
+    return await _do_model(query, state)
 
 
 _ERROR_SCHEMA: dict[str, Any] = {
@@ -3086,7 +2970,7 @@ _ERROR_SCHEMA: dict[str, Any] = {
 #: ``data``. ``matches`` and ``contents`` are names no other kind returns, so
 #: declaring them here says what a reference answer looks like without saying
 #: anything about a net trace or a component list.
-_REFERENCE_FIELD_SCHEMA: dict[str, Any] = {
+_REFERENCE_FIELD_ENTRY_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "name": {"type": "string", "description": "Argument name; dotted inside a nested object."},
@@ -3105,6 +2989,22 @@ _REFERENCE_FIELD_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["name", "type"],
+}
+
+#: A match's field: its entry, or, for an entry two matches of its tool carry
+#: alike, its name, which names the entry in ``data.shared_fields`` of the
+#: reply that gives the matches (the first reply, for a page of them).
+_REFERENCE_FIELD_SCHEMA: dict[str, Any] = {
+    "anyOf": [
+        _REFERENCE_FIELD_ENTRY_SCHEMA,
+        {
+            "type": "string",
+            "description": (
+                "The name of an entry given once, in data.shared_fields[tool] of the "
+                "first reply: two or more matches of this tool carry it alike."
+            ),
+        },
+    ]
 }
 
 _REFERENCE_BRANCH_SCHEMA: dict[str, Any] = {
@@ -3127,11 +3027,27 @@ _REFERENCE_DATA_PROPERTIES: dict[str, Any] = {
     # Echoed by the 'reference' and 'model' kinds alike, and null on a 'model'
     # enumerate that lists everything rather than the names containing it.
     "query": {"type": ["string", "null"]},
+    # A map, which the presenter never cuts: it is bounded by the fields of
+    # the tools the matches are of, and a page of matches leaves it out.
+    "shared_fields": {
+        "type": "object",
+        "additionalProperties": {
+            "type": "object",
+            "additionalProperties": _REFERENCE_FIELD_ENTRY_SCHEMA,
+        },
+        "description": (
+            "Each field entry two or more matches of one tool carry alike, by tool and "
+            "name; each such match lists the name, a string, in its place."
+        ),
+    },
     "matches": {
         "type": "array",
         CUT: ITEMS,
         "items": _REFERENCE_BRANCH_SCHEMA,
-        "description": "Best matches first, each with its full field table.",
+        "description": (
+            "Best matches first, each with its field table; a field given as a bare "
+            "name is in shared_fields."
+        ),
     },
     "total_matches": {"type": "integer"},
     "contents": {
@@ -3229,14 +3145,21 @@ _OPEN_SHEET_PROPERTIES: dict[str, Any] = {
     "difference": {"type": "string"},
 }
 
+#: Where a listed document's window differs from its file: at most
+#: ``_DIFFERENCE_ENTRIES_LIMIT`` entries a side, made so in ``_design_row``,
+#: whose ``difference_referral`` names the call that reads every one.
+_LISTED_DIFFERENCE: dict[str, Any] = {
+    side: LTSPICE_DIFFERENCE_ENTRIES[side] for side in ("only_in_window", "only_in_file")
+}
+
 #: The ``open_in_ltspice`` kind's payload: the documents open, or, for a query
-#: naming a sheet, that sheet with a page of the entries where it differs.
+#: naming a sheet, that sheet with every entry where it differs.
 _OPEN_DESIGNS_DATA_PROPERTIES: dict[str, Any] = {
     "windows": {"type": "integer", "description": "How many LTspice windows are running."},
     "total": {"type": "integer", "description": "How many documents they have open in all."},
     "designs": {
         "type": "array",
-        CUT: ITEMS,
+        CUT: rows("pid", "path"),
         "items": {
             "type": "object",
             "properties": {
@@ -3250,7 +3173,28 @@ _OPEN_DESIGNS_DATA_PROPERTIES: dict[str, Any] = {
                     "type": "boolean",
                     "description": "Whether this server may read and edit the file.",
                 },
-                **LTSPICE_DIFFERENCE_ENTRIES,
+                **_LISTED_DIFFERENCE,
+                "difference_omitted": LTSPICE_DIFFERENCE_ENTRIES["difference_omitted"],
+                "hint": LTSPICE_DIFFERENCE_ENTRIES["hint"],
+                "difference_referral": {
+                    "type": "object",
+                    "description": (
+                        "Where more entries differ than the row lists: the call that "
+                        "reads every one, and how many of each side the row left out."
+                    ),
+                    "properties": {
+                        "call": {"type": "string"},
+                        "omitted": {
+                            "type": "object",
+                            "properties": {
+                                "only_in_window": {"type": "integer"},
+                                "only_in_file": {"type": "integer"},
+                            },
+                            "required": ["only_in_window", "only_in_file"],
+                        },
+                    },
+                    "required": ["call", "omitted"],
+                },
             },
             "required": ["path", "kind", "active", "pid", "version", "in_sandbox"],
         },
@@ -3329,6 +3273,299 @@ _MEASUREMENTS_DATA_PROPERTIES: dict[str, Any] = {
     },
 }
 
+#: The lists of the kinds that list rows of a circuit or of a search: each
+#: declared once, with how the presenter may cut it.
+_LISTING_DATA_PROPERTIES: dict[str, Any] = {
+    "symbols": {
+        "type": "array",
+        "items": {"type": "string"},
+        CUT: ITEMS,
+        "description": "symbols: every symbol name found, sorted.",
+    },
+    "precedence": {
+        "type": "array",
+        "items": {"type": "object"},
+        CUT: NEVER,
+        "description": "symbols: the folders searched, in the order a name is looked up.",
+    },
+    "members": {
+        "type": "array",
+        CUT: rows("reference", "terminal"),
+        "items": {
+            "type": "object",
+            "properties": {"reference": {"type": "string"}, "terminal": {"type": "integer"}},
+            "required": ["reference", "terminal"],
+        },
+        "description": "net on a netlist: every card terminal on the node.",
+    },
+    "labels": {
+        "type": "array",
+        "items": {"type": "string"},
+        CUT: ITEMS,
+        "description": "net on a sheet: every net label on the trace.",
+    },
+    "pins": {
+        "type": "array",
+        CUT: rows("reference", "pin"),
+        "items": {
+            "type": "object",
+            "properties": {"reference": {"type": "string"}, "pin": {"type": "string"}},
+            "required": ["reference", "pin"],
+        },
+        "description": "net on a sheet: every pin on the trace.",
+    },
+    "coordinates": {
+        "type": "array",
+        CUT: ITEMS,
+        "items": {"type": "object"},
+        "description": "net on a sheet: every wire vertex on the trace.",
+    },
+    "components": {
+        "type": "array",
+        # A part inside a subcircuit also carries its subcircuit path, which
+        # names it in entries_not_shown beside its reference.
+        CUT: rows("reference"),
+        "items": {
+            "type": "object",
+            "properties": {
+                "reference": {"type": "string"},
+                "subcircuit": {"type": "array", "items": {"type": "string"}, CUT: NEVER},
+            },
+            "required": ["reference"],
+        },
+    },
+    "instances": {
+        "type": "array",
+        CUT: rows("instance"),
+        "items": {
+            "type": "object",
+            "properties": {"instance": {"type": "array", "items": {"type": "string"}, CUT: NEVER}},
+            "required": ["instance"],
+        },
+        "description": "hierarchy: every selected instance.",
+    },
+    "inputs": {
+        "type": "array",
+        "items": {"type": "object"},
+        CUT: NEVER,
+        "description": "hierarchy: the files the deck reads, one each.",
+    },
+    "results": {
+        "type": "array",
+        CUT: rows("name", "source_path"),
+        "items": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "source_path": {"type": "string"}},
+            "required": ["name", "source_path"],
+        },
+        "description": "model: every model found.",
+    },
+    "pins_by_rotation": {
+        "type": "object",
+        "description": "symbol: the pins at each rotation asked, by rotation.",
+        "additionalProperties": {
+            "type": "array",
+            "items": {"type": "object"},
+            CUT: NEVER,
+        },
+    },
+}
+
+#: The ``capabilities`` report's lists: what went wrong at startup, and the
+#: sandbox (null when none is set).
+_CAPABILITIES_DATA_PROPERTIES: dict[str, Any] = {
+    "diagnostics": {"type": "array", "items": {"type": "string"}, CUT: NEVER},
+    "allowed_paths": {"type": ["array", "null"], "items": {"type": "string"}, CUT: NEVER},
+    "limits": {
+        "type": "object",
+        "description": "capabilities: the limits this session runs under.",
+        "properties": {
+            "inspect_page_size": {
+                "type": "integer",
+                "description": (
+                    "The most entries of a list an inspect reply sends when no size "
+                    "target is set; with a target, a reply holds as many as fit it."
+                ),
+            },
+            "inspect_coordinate_page_size": {
+                "type": "integer",
+                "description": (
+                    "The most wire vertices of a .asc net an inspect reply sends when no "
+                    "size target is set; with a target, a reply holds as many as fit it."
+                ),
+            },
+        },
+    },
+}
+
+#: Every list an entry's ``data`` may hold, of every kind.
+_DATA_PROPERTIES: dict[str, Any] = {
+    **_REFERENCE_DATA_PROPERTIES,
+    **_GUIDE_DATA_PROPERTIES,
+    **_SIMULATOR_DOCS_DATA_PROPERTIES,
+    **_OPEN_DESIGNS_DATA_PROPERTIES,
+    **_LISTING_DATA_PROPERTIES,
+    **_CAPABILITIES_DATA_PROPERTIES,
+    **_MEASUREMENTS_DATA_PROPERTIES,
+    "values_read_otherwise": stored_values.SUMMARIES_SCHEMA,
+    "letter_unknown": {
+        "type": "array",
+        "items": {"type": "string"},
+        CUT: NEVER,
+        "description": (
+            "components with a prefix on a .asc: the parts whose "
+            "element letter is not known, since neither the part nor "
+            "a symbol found for it gives a Prefix. The prefix could "
+            "not be applied to them, so they are not listed."
+        ),
+    },
+    "unresolved_symbols": {
+        "type": "array",
+        CUT: NEVER,
+        "description": (
+            "components on a .asc: each symbol named on the sheet that no part "
+            "can use (not found, or found and unusable), with every part that "
+            "names it, whether listed or not, and why."
+        ),
+        "items": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "parts": {"type": "array", "items": {"type": "string"}, CUT: NEVER},
+                "detail": {"type": "string"},
+            },
+            "required": ["symbol", "parts", "detail"],
+        },
+    },
+    "plot_index": {"type": "integer", "minimum": 0},
+    "snapshot_id": {"type": "string"},
+    "dialect": {"type": "string"},
+    "analysis": {"type": "string"},
+    "axis": {"type": ["object", "null"]},
+    "plots": {"type": "array", "items": {"type": "object"}, CUT: ITEMS},
+    "signals": {"type": "array", "items": {"type": "object"}, CUT: ITEMS},
+    "table": {"type": "array", "items": {"type": "object"}, CUT: ITEMS},
+    "native_tables": {"type": "array", "items": {"type": "object"}, CUT: ITEMS},
+    "capture_facts": {"type": "object"},
+    "scan": {"type": "object"},
+    "observations": {
+        "type": "array",
+        "items": {"type": "object"},
+        CUT: NEVER,
+        "description": (
+            "What the results read say of themselves: partial_raw for a stopped "
+            "case's kept raw; and, in a stored answer, how the files it was "
+            "computed from were read (read_as_windows_1252)."
+        ),
+    },
+    "repeated_references": {
+        "type": "array",
+        CUT: ITEMS,
+        "description": (
+            "A netlist's references that more than one card of "
+            "one scope carries, each with the first line of every "
+            "such card and, inside a body, its subcircuit."
+        ),
+        "items": REPEATED_REFERENCE_SCHEMA,
+    },
+    "warnings": WARNINGS_SCHEMA,
+    "section": {
+        "anyOf": [
+            _GUIDE_DATA_PROPERTIES["section"],
+            {"type": "object"},
+        ]
+    },
+}
+
+#: What ``entries_not_shown`` holds: by list, the facts the entries left out carry.
+_ENTRIES_NOT_SHOWN_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "Present when entries of a list were left out and some carry a fact: by "
+        "list, counts per kind ('symbol_problem', 'repeated_params', 'failed', "
+        "'model.reason', ...) over the entries after those sent, and entries naming "
+        "a few, each with a cursor that starts at it (read it with inspect kind "
+        "'page'). A kind every entry carries is given by its count. '*' sums the "
+        "lists the part's bound left out. Never cut."
+    ),
+    "additionalProperties": {
+        "type": "object",
+        "properties": {
+            "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "groups": {"type": "integer", "minimum": 1},
+            "entries": {
+                "type": "array",
+                CUT: NEVER,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kinds": {"type": "array", "items": {"type": "string"}, CUT: NEVER},
+                        "cursor": {"type": "string"},
+                    },
+                    "required": ["kinds"],
+                },
+            },
+        },
+        "required": ["counts"],
+    },
+}
+
+#: The fields of both forms of an entry. ``kind`` is None on a query refused
+#: before its kind was read, which the reply leaves out.
+_ENTRY_COMMON_PROPERTIES: dict[str, Any] = {
+    "index": {"type": "integer"},
+    "kind": {"type": ["string", "null"]},
+}
+
+#: A query that failed: its error, and nothing of an answer.
+_FAILED_ENTRY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **_ENTRY_COMMON_PROPERTIES,
+        "ok": {"const": False},
+        "error": _ERROR_SCHEMA,
+    },
+    "required": ["index", "kind", "ok", "error"],
+    "additionalProperties": False,
+}
+
+#: A query that was answered: its answer, and no error.
+_ANSWERED_ENTRY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **_ENTRY_COMMON_PROPERTIES,
+        "ok": {"const": True},
+        "tool": {
+            "type": "string",
+            "description": "On a 'page' entry: the tool whose reply the page is of.",
+        },
+        "reply": {
+            "type": "object",
+            "description": "On a 'page' entry: the page, in that tool's output schema.",
+        },
+        # Kind-specific payload; its shape is documented per kind in the
+        # module docstring, and every list it may hold is declared.
+        "data": {"type": "object", "properties": _DATA_PROPERTIES},
+        "cut": CUT_SCHEMA,
+        "stored_answer": STORED_ANSWER_SCHEMA,
+        "page_of": PAGE_OF_SCHEMA,
+        "source_changed": SOURCE_CHANGED_SCHEMA,
+        "source_not_checked": SOURCE_NOT_CHECKED_SCHEMA,
+        "entries_not_shown": _ENTRIES_NOT_SHOWN_SCHEMA,
+    },
+    "required": ["index", "kind", "ok"],
+    "additionalProperties": False,
+}
+
+#: One entry of ``results``: one query's answer, or its error, by ``ok``.
+_ENTRY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    # Declared again here for a client that reads ``properties`` and never
+    # looks at ``oneOf``: the fields every entry carries.
+    "properties": {**_ENTRY_COMMON_PROPERTIES, "ok": {"type": "boolean"}},
+    "oneOf": [_ANSWERED_ENTRY_SCHEMA, _FAILED_ENTRY_SCHEMA],
+}
+
 _OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -3340,145 +3577,18 @@ _OUTPUT_SCHEMA: dict[str, Any] = {
         # with isError and no structuredContent, so it is never carried by
         # this envelope.
         "outcome": outcome_schema("complete", "partial"),
-        "results": {
-            "type": "array",
-            CUT: NEVER,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "index": {"type": "integer"},
-                    "kind": {"type": ["string", "null"]},
-                    "ok": {"type": "boolean"},
-                    "error": _ERROR_SCHEMA,
-                    # Kind-specific payload; its shape is documented per kind in
-                    # the module docstring and stays open here by design.
-                    "data": {
-                        "type": "object",
-                        "properties": {
-                            **_REFERENCE_DATA_PROPERTIES,
-                            **_GUIDE_DATA_PROPERTIES,
-                            **_SIMULATOR_DOCS_DATA_PROPERTIES,
-                            **_OPEN_DESIGNS_DATA_PROPERTIES,
-                            **_MEASUREMENTS_DATA_PROPERTIES,
-                            "values_read_otherwise": stored_values.SUMMARIES_SCHEMA,
-                            "letter_unknown": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                CUT: NEVER,
-                                "description": (
-                                    "components with a prefix on a .asc: the parts whose "
-                                    "element letter is not known, since neither the part nor "
-                                    "a symbol found for it gives a Prefix. The prefix could "
-                                    "not be applied to them, so they are not listed."
-                                ),
-                            },
-                            "plot_index": {"type": "integer", "minimum": 0},
-                            "snapshot_id": {"type": "string"},
-                            "dialect": {"type": "string"},
-                            "analysis": {"type": "string"},
-                            "axis": {"type": ["object", "null"]},
-                            "plots": {"type": "array", "items": {"type": "object"}, CUT: ITEMS},
-                            "signals": {
-                                "type": "array",
-                                "items": {"type": "object"},
-                                CUT: ITEMS,
-                            },
-                            "table": {
-                                "type": "array",
-                                "items": {"type": "object"},
-                                CUT: ITEMS,
-                            },
-                            "native_tables": {
-                                "type": "array",
-                                "items": {"type": "object"},
-                                CUT: ITEMS,
-                            },
-                            "capture_facts": {"type": "object"},
-                            "scan": {"type": "object"},
-                            "observations": {
-                                "type": "array",
-                                "items": {"type": "object"},
-                                CUT: NEVER,
-                                "description": (
-                                    "What the results read say of themselves: partial_raw "
-                                    "for a stopped case's kept raw."
-                                ),
-                            },
-                            "repeated_references": {
-                                "type": "array",
-                                CUT: ITEMS,
-                                "description": (
-                                    "A netlist's references that more than one card of "
-                                    "one scope carries, each with the first line of every "
-                                    "such card and, inside a body, its subcircuit."
-                                ),
-                                "items": REPEATED_REFERENCE_SCHEMA,
-                            },
-                            "section": {
-                                "anyOf": [
-                                    _GUIDE_DATA_PROPERTIES["section"],
-                                    {"type": "object"},
-                                ]
-                            },
-                        },
-                    },
-                    "next_cursor": {"type": ["string", "null"]},
-                    "page": {
-                        "type": "object",
-                        "description": (
-                            "Paging counters for this item, summed over every collection "
-                            "it pages (a .asc net pages pins and coordinates under one "
-                            "cursor)."
-                        ),
-                        "properties": {
-                            "total": {
-                                "type": "integer",
-                                "description": "Rows this item has in all, across all pages.",
-                            },
-                            "returned": {
-                                "type": "integer",
-                                "description": "Rows in this page.",
-                            },
-                            "truncated": {
-                                "type": "boolean",
-                                "description": (
-                                    "More rows remain somewhere in this item; always equals "
-                                    "next_cursor being non-null. Stop on next_cursor, not on "
-                                    "returned == total."
-                                ),
-                            },
-                            "collections": {
-                                "type": "object",
-                                "description": (
-                                    "Per-collection counters, keyed by the data key they page: "
-                                    "which list the cursor pages, and where an item pages two "
-                                    "(a .asc net's pins and coordinates), which still has rows."
-                                ),
-                                "additionalProperties": {
-                                    "type": "object",
-                                    "properties": {
-                                        "total": {"type": "integer"},
-                                        "returned": {"type": "integer"},
-                                        "truncated": {"type": "boolean"},
-                                    },
-                                },
-                            },
-                        },
-                    },
-                },
-                "required": ["index", "kind", "ok"],
-                "additionalProperties": False,
-            },
-        },
+        "results": {"type": "array", CUT: NEVER, "items": _ENTRY_SCHEMA},
         "count": {"type": "integer"},
         "ok_count": {"type": "integer"},
         "error_count": {"type": "integer"},
-        # Emitted only when a caller-set 'budget' degraded the response — the
-        # one call-level fact inspect can reach. Per-query faults stay on their
-        # own item's 'error' and never surface here.
+        # Per-query faults stay on their own entry's 'error' and never surface here.
         "observations": {
             "type": "array",
             CUT: NEVER,
+            "description": (
+                "budget_not_met when the reply is over its target, and the 8-bit "
+                "reading of the files the call read (read_as_windows_1252)."
+            ),
             "items": {
                 "type": "object",
                 "properties": {
@@ -3499,16 +3609,707 @@ INSPECT_DESCRIPTION = (
     "Read-only lookups over the server and the circuits it can reach, batched as "
     "independent 'queries'. Kinds: 'capabilities', 'symbols', 'symbol', 'net', "
     "'components', 'hierarchy', 'model', 'results', 'reference', 'guide', 'simulator_docs', "
-    "'open_in_ltspice' "
+    "'open_in_ltspice', 'page' "
     "— each with its own arguments, "
     "described on its branch of the query schema. 'reference' searches every tool's "
     "recipes, ops, checks and their fields in plain words ('phase margin'). 'guide' "
     "returns the guide's core, one 'section' its index names, or one 'heading' of it; "
-    "'symbol' every rotation or one 'rotation'. A "
-    "denied path, a stale cursor, an unknown kind, or a malformed query fails "
-    "only that item; every other query still returns, and paginated kinds resume "
-    "via 'cursor'. It is the only tool on this surface that never writes."
+    "'symbol' every rotation or one 'rotation'. Each query's answer is computed "
+    "whole; a reply too long for its target cuts the answer's lists, and 'page' "
+    "with a cut entry's next reads on a cut reply of any tool. A denied path, a stale "
+    "cursor, an unknown kind, or a malformed query fails only that item; every "
+    "other query still returns. It is the only tool on this surface that never writes."
 )
+
+# ---------------------------------------------------------------------------
+# The reply: each query's complete answer, presented under one target
+# ---------------------------------------------------------------------------
+
+#: The most wire vertices of a ``.asc`` net an MCP reply with no target
+#: sends; every other list it may cut holds ``MAX_PAGE_SIZE``.
+_COORDINATES_WITHOUT_TARGET = 500
+
+#: The kinds of fact an entry of a cut list may carry, which
+#: ``entries_not_shown`` counts for the entries left out (``_entry_facts``).
+_FACT_KINDS: tuple[str, ...] = (
+    "symbol_problem",
+    "repeated_params",
+    "repeated_reference",
+    "only_in_window",
+    "only_in_file",
+    "connectivity_reason",
+    "model.reason",
+    "address.reason",
+    "failed",
+    "unreadable",
+    "not_established",
+    "differs_from_file",
+    "not_in_sandbox",
+)
+
+#: The most ``entries_not_shown`` takes, in estimated tokens: every kind
+#: counted in one list and in the lists summed after it, and three entries
+#: named by an identity and a cursor of ordinary length (``lib/not_shown.py``).
+_NOT_SHOWN_BOUND_TOKENS: int = not_shown.worst_bound(
+    _FACT_KINDS,
+    identity={"reference": "r" * 32, "subcircuit": ["s" * 16, "s" * 16]},
+    cursor="c" * 160,
+    field="entries_not_shown",
+    entries="entries",
+    group="repeated_references",
+    folded=True,
+)
+
+
+def _entry_facts(name: str, row: Any) -> tuple[str, ...]:
+    """The facts one entry of the list ``name`` carries: what it states of a
+    problem, which a reply that leaves the entry out counts
+    (``entries_not_shown``). The one place that says it, for every kind; a
+    list whose rows state no problem gives none."""
+    if name in ("repeated_references", "only_in_window", "only_in_file"):
+        # Each entry of these is itself the fact.
+        return ("repeated_reference",) if name == "repeated_references" else (name,)
+    if not isinstance(row, Mapping):
+        return ()
+    if name == "components":
+        return tuple(kind for kind in ("symbol_problem", "repeated_params") if row.get(kind))
+    if name == "instances":
+        facts = ["connectivity_reason"] if row.get("connectivity_reason") else []
+        for part in ("model", "address"):
+            held = row.get(part)
+            if isinstance(held, Mapping) and held.get("reason"):
+                facts.append(f"{part}.reason")
+        return tuple(facts)
+    if name == "measurements":
+        return tuple(kind for kind in ("failed", "unreadable", "not_established") if row.get(kind))
+    if name == "designs":
+        facts = ["differs_from_file"] if row.get("differs_from_file") else []
+        if row.get("in_sandbox") is False:
+            facts.append("not_in_sandbox")
+        return tuple(facts)
+    return ()
+
+
+def _entry_identity(name: str, index: int, row: Any) -> dict[str, Any]:
+    """What names an entry of the list ``name`` in ``entries_not_shown``."""
+    keys = (_DATA_PROPERTIES.get(name) or {}).get(CUT)
+    if isinstance(keys, Mapping) and isinstance(row, Mapping):
+        named = (*keys.get("rows", ()), "subcircuit")
+        return {key: row[key] for key in named if key in row}
+    return {"index": index}
+
+
+def _last(pointer: str) -> str:
+    return split_pointer(pointer)[-1]
+
+
+#: What a cut entry adds to ask for less, by kind, after the call that reads on.
+_NARROWER_COMPONENT_LIST = "Or ask for fewer rows with a prefix."
+_NARROWER: dict[str, str] = {
+    "components": "Or ask for fewer rows with a prefix, or detail='list'.",
+    "symbols": "Or ask for fewer names with a filter.",
+    "hierarchy": "Or ask for fewer instances with an instance path or a prefix.",
+    "model": "Or ask for fewer models with a narrower query, or libs.",
+    "results": "Or ask for fewer rows with a prefix.",
+    "simulator_docs": "Or read one document with name.",
+    "open_in_ltspice": "Or read one sheet with path.",
+    "reference": "Or ask for fewer matches with a smaller limit or a narrower query.",
+    "net": "No narrower query of one net can be asked: read on with the cursor.",
+}
+
+#: What a last page of a sheet net's pins adds where the first reply cut the
+#: coordinates, which the stored answer keeps (``StoredAnswer.first_cut``).
+_COORDINATES_CUT = (
+    "Every pin is read. The coordinates continue from the first reply's "
+    "cut['/data/coordinates'].next."
+)
+
+#: The same, for an answer stored before it kept what its first reply cut.
+_EVERY_PIN_READ = (
+    "Every pin is read. Where the first reply cut the coordinates, they continue "
+    "from its cut['/data/coordinates'].next."
+)
+
+_SHARED_IN_FIRST_REPLY = (
+    "A field given as a bare name is in data.shared_fields[tool][name] of the "
+    "first reply; a page does not repeat it."
+)
+
+
+def _holds_a_shared_stub(held: ListCut, whole: Mapping) -> bool:
+    """Whether the matches a page of a reference answer holds list a field
+    by its name alone, naming an entry of ``data.shared_fields``, which the
+    page leaves out."""
+    matches = (whole.get("data") or {}).get("matches") or []
+    return any(
+        isinstance(field, str)
+        for match in matches[held.offset : held.offset + held.returned]
+        for field in match.get("fields") or ()
+    )
+
+
+def _drop_counts_sent(
+    entry: dict[str, Any], cut: Mapping[str, ListCut], paged: str | None, whole: Mapping
+) -> None:
+    """Drop from a cut entry's ``data`` the counters of entries sent
+    (``COLLECTION_COUNTERS``), counted on the whole answer: ``cut`` states
+    what each cut list sent. A page holds one list, so it drops those of the
+    others too. ``whole`` is the complete answer; the totals stay."""
+    data = entry["data"]
+    names = {_last(pointer) for pointer in cut}
+    if paged is not None:
+        names |= set(whole.get("data") or {})
+    for name in names:
+        counters = COLLECTION_COUNTERS.get(name)
+        if counters is not None:
+            data.pop(counters[1], None)
+
+
+def _cut_sentences(
+    kind: str,
+    asked: Mapping[str, Any],
+    cut: Mapping[str, ListCut],
+    paged: str | None,
+    whole: Mapping,
+    stored: StoredAnswer | None,
+) -> list[str]:
+    """What a cut entry's ``data.hint`` says first: for each list cut, what
+    it holds, then the call that reads the rest; then how to ask for less."""
+    said: list[str] = []
+    for pointer, held in cut.items():
+        name = _last(pointer)
+        if held.next is not None:
+            sent = (
+                f"{held.returned} of {held.total}"
+                if not held.offset
+                else f"{held.offset + 1}-{held.offset + held.returned} of {held.total}"
+            )
+            said.append(f"{name}: {sent} sent.")
+        elif held.left_out:
+            said.append(f"{name}: {not_sent({name: held.after}, kept=False)}")
+    if any(held.next is not None for held in cut.values()):
+        said.append(f"Read the rest with {PAGE_CALL}.")
+    pins = cut.get("/data/pins")
+    if (
+        paged == "/data/pins"
+        and pins is not None
+        and pins.next is None
+        and (whole.get("data") or {}).get("coordinates")
+    ):
+        first_cut = None if stored is None else stored.first_cut
+        if first_cut is None:
+            said.append(_EVERY_PIN_READ)
+        elif "/data/coordinates" in first_cut:
+            said.append(_COORDINATES_CUT)
+    matches = cut.get("/data/matches")
+    if paged == "/data/matches" and matches is not None and _holds_a_shared_stub(matches, whole):
+        said.append(_SHARED_IN_FIRST_REPLY)
+    if any(held.left_out for held in cut.values()):
+        narrower = _NARROWER.get(kind)
+        # A lever the query already pulled is no way to ask for less.
+        if kind == "components" and asked.get("detail") != "full":
+            narrower = _NARROWER_COMPONENT_LIST
+        if (
+            (kind == "open_in_ltspice" and asked.get("path") is not None)
+            or (kind == "simulator_docs" and asked.get("name") is not None)
+            or (kind == "reference" and asked.get("query") is None)
+        ):
+            narrower = None
+        if narrower:
+            said.append(narrower)
+    return said
+
+
+def _say_how_to_read_on(
+    kind: str, asked: Mapping[str, Any], index: int, whole: Mapping[str, Any]
+) -> tuple[Annotate, dict[str, int]]:
+    """The words a cut of ``whole``, one query's complete answer, adds to its
+    entry at ``index`` of the batch, and the bound ``entries_not_shown``
+    reserves of the target. ``asked`` is the query as the caller sent it."""
+    lists = {
+        f"/data/{name}": entries
+        for name, entries in (whole.get("data") or {}).items()
+        if isinstance(entries, list)
+    }
+    facts = {
+        pointer: table
+        for pointer, entries in lists.items()
+        if (
+            table := not_shown.Facts.of(
+                entries,
+                functools.partial(_entry_facts, _last(pointer)),
+                functools.partial(_entry_identity, _last(pointer)),
+            )
+        ).entries
+    }
+
+    def left_out(cut: Mapping[str, ListCut], stored: StoredAnswer | None) -> dict[str, Any]:
+        groups: dict[str, not_shown.LeftOut] = {}
+        for pointer, table in facts.items():
+            held = cut.get(pointer)
+            if held is None or not held.left_out:
+                continue
+            groups[_last(pointer)] = not_shown.LeftOut(
+                table,
+                held.offset + held.returned,
+                (lambda at, pointer=pointer: stored_cursor(stored, pointer, at))
+                if stored is not None
+                else (lambda _at: None),
+            )
+        return not_shown.not_shown(
+            groups, bound=_NOT_SHOWN_BOUND_TOKENS, field="entries_not_shown", entries="entries"
+        )
+
+    # The presenter builds the reply once per step of its fit, and a step
+    # changes the cut of one list: an entry whose cut is as before is
+    # annotated as before, so its fields are kept by the cut they follow from.
+    made: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    def annotate(
+        node: dict[str, Any],
+        cut: Mapping[str, ListCut],
+        stored: StoredAnswer | None,
+        paged: str | None,
+    ) -> None:
+        key = (
+            tuple(sorted((p, c.total, c.returned, c.offset, c.next) for p, c in cut.items())),
+            paged,
+            None if stored is None else stored.id,
+        )
+        if key in made:
+            node.clear()
+            node.update(made[key])
+            return
+        annotate_afresh(node, cut, stored, paged)
+        made[key] = dict(node)
+
+    def annotate_afresh(
+        node: dict[str, Any],
+        cut: Mapping[str, ListCut],
+        stored: StoredAnswer | None,
+        paged: str | None,
+    ) -> None:
+        node["index"] = index
+        if not cut:
+            # Sent whole beside entries that were cut: as computed.
+            node.pop("cut", None)
+            return
+        data = node["data"] = dict(node.get("data") or {})
+        _drop_counts_sent(node, cut, paged, whole)
+        said = _cut_sentences(kind, asked, cut, paged, whole, stored)
+        if said:
+            hint = data.get("hint")
+            data["hint"] = " ".join([*said, *([hint] if hint else [])])
+        part = left_out(cut, stored)
+        if part:
+            node["entries_not_shown"] = part
+
+    reserve = 0
+    first = left_out(
+        {pointer: ListCut(len(entries), 1) for pointer, entries in lists.items()}, None
+    )
+    if first:
+        reserve = min(
+            estimate_tokens({"entries_not_shown": first}) + not_shown.RESERVE_MARGIN,
+            _NOT_SHOWN_BOUND_TOKENS,
+        )
+    return annotate, ({"entries_not_shown": reserve} if reserve else {})
+
+
+def _over_target(queries: Sequence[Query]) -> Over:
+    """What a reply over its target says, beside what it cut: the argument
+    that narrows each answer of the batch the presenter cannot cut."""
+    more: list[str] = []
+    if any(isinstance(q, GuideQuery) and q.section and q.heading is None for q in queries):
+        more.append("A guide section reads one part at a time with heading.")
+    if any(isinstance(q, SymbolQuery) and q.rotation is None for q in queries):
+        more.append("A symbol reads at one rotation with rotation.")
+    if any(isinstance(q, ReferenceQuery) and q.query is not None for q in queries):
+        more.append("A reference search sends fewer matches with a smaller limit.")
+    return functools.partial(say_over_target, more=" ".join(more))
+
+
+def _as_asked(raw: Any) -> dict[str, Any]:
+    """A query as the caller sent it."""
+    if isinstance(raw, BaseModel):
+        raw = raw.model_dump(mode="json", exclude_unset=True)
+    return dict(raw) if isinstance(raw, Mapping) else {}
+
+
+def _question(query: Query) -> dict[str, Any]:
+    """What a stored answer was computed for: the query's fields as given,
+    without a results view's limit, which says only how many rows a reply
+    sends. A lookup's limit is how many matches the answer holds, so it stays."""
+    left_out = {"limit"} if isinstance(query, ResultsQuery) else set()
+    return query.model_dump(mode="json", exclude_defaults=True, exclude=left_out) | {
+        "kind": query.kind
+    }
+
+
+def _asked_of(stored: StoredAnswer) -> dict[str, Any]:
+    """The query a stored inspect answer was computed for, without its kind."""
+    asked = dict(stored.snapshot.get("query") or {})
+    asked.pop("kind", None)
+    return asked
+
+
+def _again(stored: StoredAnswer) -> str | None:
+    """The call that gives the current answer of a stored inspect answer."""
+    asked = dict(stored.snapshot.get("query") or {})
+    kind = asked.pop("kind", None)
+    return inspect_call(kind, **asked) if isinstance(kind, str) else None
+
+
+def _page_caps(stored: StoredAnswer, target: int | None) -> dict[str, int]:
+    """The most entries a page of a stored inspect answer sends of each list
+    at ``target``: with none, on an MCP reply, as a first reply holds them."""
+    if target is not None or in_automatic_door():
+        return {}
+    return caps_without_target(
+        stored.answer, _ENTRY_SCHEMA, named={"/data/coordinates": _COORDINATES_WITHOUT_TARGET}
+    )
+
+
+def _window_check(window: Mapping[str, Any], windows: OpenWindows) -> SourceCheck:
+    """Whether the LTspice windows a stored answer was read from hold what
+    they held: the documents listed, or one window's copy of a sheet.
+    Blocking: asks the bridge once."""
+    try:
+        if "listing" in window:
+            texts = set(window.get("texts") or ())
+            _count, designs = windows.designs(lambda spelled: spelled in texts)
+            now = _listing_digest(designs)
+            if now == window["listing"]:
+                return SourceCheck()
+            return SourceCheck(
+                ("the documents open in LTspice",),
+                "This page is of the answer computed before the documents open in LTspice changed.",
+            )
+        path, pid = str(window["path"]), window["pid"]
+        held = [sheet for sheet in windows.holding(Path(path)) if sheet.pid == pid]
+    except WindowsUnavailable as exc:
+        reason, why = "bridge_unavailable", f"LTspice cannot be asked here ({exc})"
+    except BridgeError as exc:
+        reason, why = "unreadable", f"LTspice did not answer ({exc})"
+    else:
+        if not held:
+            reason, why = "window_closed", f"no window of LTspice process {pid} has it open now"
+        elif _text_digest(held[0].text) == window["sha256"]:
+            return SourceCheck()
+        else:
+            named = f"the window of LTspice process {pid} holding {path}"
+            return SourceCheck(
+                (named,), f"This page is of the answer computed before {named} changed."
+            )
+    subject = "the documents open in LTspice" if "listing" in window else window.get("path")
+    return SourceCheck(
+        reason=reason,
+        unchecked_detail=(
+            f"Whether {subject} changed since this answer was computed was not checked: {why}."
+        ),
+    )
+
+
+#: The session's LTspice windows while a page of an inspect answer is read:
+#: what its source check asks (``_sources_of``). Set by ``_answer_batch``.
+_WINDOWS: ContextVar[OpenWindows | None] = ContextVar("_WINDOWS", default=None)
+
+
+def _sources_of(stored: StoredAnswer) -> SourceCheck:
+    """Whether the files and windows a stored inspect answer was read from
+    are as they were: one stat per file, and the bridge asked once for a
+    window. A job's results are not stamped, so not checked."""
+    files = check_stamps(stored.stamps)
+    window = (stored.snapshot.get("source") or {}).get("window")
+    if not isinstance(window, Mapping):
+        return files
+    windows = _WINDOWS.get()
+    seen = (
+        _window_check(window, windows)
+        if windows is not None
+        else SourceCheck(
+            reason="bridge_unavailable",
+            unchecked_detail="Whether the window changed was not checked: no bridge was asked.",
+        )
+    )
+    changed = (*files.changed, *seen.changed)
+    detail = " ".join(part for part in (files.changed_detail, seen.changed_detail) if part)
+    return SourceCheck(
+        changed,
+        detail,
+        files.reason or seen.reason,
+        files.unchecked_detail or seen.unchecked_detail,
+    )
+
+
+def _admits(stored: StoredAnswer, state: SessionState) -> None:
+    """Refuse a page of ``stored`` when the sandbox now refuses the file or a
+    library its query named, as the query sent now would be refused."""
+    path = stored.snapshot.get("path")
+    if isinstance(path, str):
+        safe_path(path, state)
+    for library in (stored.snapshot.get("query") or {}).get("libs") or ():
+        if isinstance(library, str):
+            safe_library_path(library, state)
+
+
+register_page_reader(
+    "inspect",
+    schema=_ENTRY_SCHEMA,
+    gone="Send the query again to read it afresh.",
+    again=_again,
+    # A page's words are its call's: the page call places it at the index of
+    # the entry it continues (_page_of_any_tool).
+    annotate=lambda _stored: (None, None),
+    caps=_page_caps,
+    sources=_sources_of,
+    admits=_admits,
+)
+
+
+async def _fresh_answer(
+    query: Query,
+    asked: Mapping[str, Any],
+    index: int,
+    state: SessionState,
+    target: int | None,
+) -> tuple[dict[str, Any], Answer]:
+    """One query's complete answer, as entry ``index`` of the batch, and what
+    presenting it needs: its snapshot, the stamps of the files it was read
+    from, its caps and its words about a cut."""
+    # The files the query names are stamped before it reads them, so a write
+    # made while it reads is a change its pages report; a file found only by
+    # reading (an include, a simulator library) is stamped once found.
+    named = [
+        p
+        for p in (getattr(query, "path", None), *(getattr(query, "libs", None) or ()))
+        if isinstance(p, str)
+    ]
+    before = await asyncio.to_thread(
+        lambda: {
+            stamp[0]: stamp
+            for stamp in stamp_sources(
+                found for found in (sandboxed(p, state) for p in named) if found is not None
+            )
+        }
+    )
+    with recording_reads_apart() as reading:
+        outcome = await _dispatch(query, state)
+        statement = reading()
+    entry: dict[str, Any] = {"index": index, "kind": query.kind, "ok": True}
+    entry.update((key, value) for key, value in outcome.items() if not key.startswith("_"))
+    data = entry.setdefault("data", {})
+    # A value served at its cap rather than as asked says so on its item.
+    held = query.argument_notes() if isinstance(query, NotedModel) else []
+    if held:
+        data["warnings"] = [*data.get("warnings", []), *held]
+    if statement is not None:
+        # Kept with a stored answer; the reply states it once, in the envelope.
+        data["observations"] = [*data.get("observations", []), reading_observation(statement)]
+    files = [str(path) for path in outcome.get("_source") or ()]
+    window = outcome.get("_window")
+    path = getattr(query, "path", None)
+    automatic = in_automatic_door()
+
+    def prepared() -> tuple[Answer, dict[str, Any]]:
+        # Off the loop: a stat per file, and the facts over every row.
+        taken = tuple(before.get(stamp[0], stamp) for stamp in stamp_sources(files))
+        resolved = sandboxed(path, state) if isinstance(path, str) else None
+        snapshot = {
+            "path": None if resolved is None else str(resolved),
+            "query": _question(query),
+            # What the answer was read from, kept small: the files are in its
+            # stamps, which no reply sends.
+            "source": {
+                **({"sha256": data["sha256"]} if isinstance(data.get("sha256"), str) else {}),
+                **({"window": window} if window else {}),
+            },
+        }
+        caps: dict[str, int] = {}
+        if not automatic:
+            if target is None:
+                caps = caps_without_target(
+                    entry,
+                    _ENTRY_SCHEMA,
+                    named={"/data/coordinates": _COORDINATES_WITHOUT_TARGET},
+                )
+            if isinstance(query, ResultsQuery):
+                caps[f"/data/{query.view}"] = query.limit
+        annotate, apart = _say_how_to_read_on(query.kind, asked, index, entry)
+        answer = Answer(
+            f"/results/{index}",
+            _ENTRY_SCHEMA,
+            "inspect",
+            snapshot,
+            annotate,
+            None,
+            caps or None,
+            apart,
+            stamps=taken,
+        )
+        return answer, entry
+
+    answer, entry = await asyncio.to_thread(prepared)
+    return entry, answer
+
+
+#: The arguments a query no longer takes, keyed by their place in a query
+#: (``REMOVED_ARGUMENTS`` keys them under ``queries[]``).
+_REMOVED_IN_A_QUERY: dict[str, str] = {
+    place.removeprefix("queries[]."): why
+    for place, why in REMOVED_ARGUMENTS["inspect"].items()
+    if place.startswith("queries[].")
+}
+
+
+def _failure(index: int, raw: Any, exc: BaseException, state: SessionState) -> dict[str, Any]:
+    """The entry of a query that failed, isolated from the rest of the batch."""
+    if isinstance(exc, _QueryError):
+        error: dict[str, Any] = {"code": exc.code, "message": exc.message}
+        if exc.supported is not None:
+            error["supported"] = exc.supported
+    elif isinstance(exc, ValidationError):
+        error = {
+            "code": "invalid_query",
+            # Each kind with its fields, which a validation error's place
+            # carries and a query's fields do not, and which the closest name
+            # of an unknown field is found among.
+            "message": compact_validation_error(
+                exc, removed=_REMOVED_IN_A_QUERY, branches=branch_fields("inspect")
+            ),
+        }
+    elif isinstance(exc, LTSpiceMCPError):
+        # The error's own code (errors.py) and its kind's recovery step, as
+        # every other tool reports it: a refused path's, whichever resolver
+        # raised it (the hierarchy loader checks each file it opens), is the
+        # sandbox guidance.
+        error = {"code": exc.code, "message": str(exc)}
+        if (hint := recovery_hint(exc, state.sandbox_guidance)) is not None:
+            error["hint"] = hint
+    else:
+        # Last-resort isolation: an unexpected fault in one query must not
+        # sink the batch — the per-item contract is that others still return.
+        error = {"code": "internal_error", "message": str(exc)}
+    return {"index": index, "kind": _kind_of(raw), "ok": False, "error": error}
+
+
+async def _page_of_any_tool(
+    query: PageQuery, index: int, state: SessionState, target: int | None
+) -> tuple[dict[str, Any], Answer, Series | None]:
+    """A page of a cut reply of any tool, as entry ``index`` of the batch: the
+    page sits under the entry's ``reply``, in its tool's output schema."""
+    found = await read_any_page(query.cursor, state, target=target)
+    entry = {"index": index, "kind": "page", "ok": True, "tool": found.tool}
+    answer = dataclasses.replace(found.answer, root=f"/results/{index}/reply")
+    if found.tool == "inspect":
+        assert isinstance(answer.page, PageOf)
+        stored = answer.page.stored
+        annotate, apart = await asyncio.to_thread(
+            _say_how_to_read_on,
+            stored.answer["kind"],
+            _asked_of(stored),
+            stored.answer["index"],
+            stored.answer,
+        )
+        answer = dataclasses.replace(answer, annotate=annotate, apart=apart)
+    return entry, answer, found.series
+
+
+async def _answer_batch(args: InspectInput, state: SessionState) -> dict[str, Any]:
+    """Every query of the batch answered, isolated from each other, and
+    presented under one target: the call's budget, else the session's
+    default (``reply_target``), none in the Python API's automatic mode.
+
+    A ``page`` query reads a page of any tool's cut reply (``read_any_page``);
+    any other is computed once, whole. One ``present_many`` places every entry
+    at ``/results/<index>`` and cuts the lists of every answer together, each
+    cut answer stored under its own id. The one function of this tool that
+    reads the budget.
+    """
+    target = resolve_response_budget(args.budget, state).tokens
+    entries: list[dict[str, Any]] = []
+    answers: list[Answer] = []
+    queries: list[Query] = []
+    # How the pages of another tool's reply redraw a series it declares
+    # (only analyze_results declares one).
+    series: Series | None = None
+    sheets = _SHEETS_READ.set({})
+    windows = _WINDOWS.set(state.open_windows)
+    try:
+        for index, raw in enumerate(args.queries):
+            try:
+                query = _validate_query(raw)
+                asked = _as_asked(raw)
+                if isinstance(query, PageQuery):
+                    entry, answer, redraw = await _page_of_any_tool(query, index, state, target)
+                    series = series or redraw
+                else:
+                    entry, answer = await _fresh_answer(query, asked, index, state, target)
+            except Exception as exc:  # isolated: see _failure
+                entries.append(_failure(index, raw, exc, state))
+                continue
+            entries.append(entry)
+            answers.append(answer)
+            queries.append(query)
+    finally:
+        _WINDOWS.reset(windows)
+        _SHEETS_READ.reset(sheets)
+
+    def presented() -> dict[str, Any]:
+        # Off the loop: the reply rule walks every complete answer, up to a
+        # results view's bound of rows, before the presenter sizes it.
+        shown = present_many(
+            reply_payload(inspect_envelope(entries)),
+            answers,
+            target=target,
+            store=state.store,
+            ttl_hours=state.config.result_set_ttl_hours,
+            max_stored_mb=state.config.max_stored_answers_mb,
+            over=_over_target(queries),
+            series=series,
+        )
+        return _pages_as_their_tools_send(_without_entry_readings(shown.reply))
+
+    # The thread runs in a copy of this context, so the reply rule sees the
+    # tool replying and the files the call read.
+    return await asyncio.to_thread(presented)
+
+
+def _without_entry_readings(reply: dict[str, Any]) -> dict[str, Any]:
+    """``reply`` with each entry's statement of its 8-bit reading left out:
+    a stored answer keeps it, and the envelope states the call's once."""
+    results = []
+    for entry in reply.get("results") or []:
+        data = entry.get("data") if isinstance(entry, dict) else None
+        notes = data.get("observations") if isinstance(data, dict) else None
+        if (
+            isinstance(data, dict)
+            and isinstance(notes, list)
+            and any(is_reading_observation(note) for note in notes)
+        ):
+            kept = [note for note in notes if not is_reading_observation(note)]
+            entry = {**entry, "data": {**data, "observations": kept}}
+        results.append(entry)
+    return {**reply, "results": results}
+
+
+def _pages_as_their_tools_send(reply: dict[str, Any]) -> dict[str, Any]:
+    """``reply`` with each page entry's page without the fields that say
+    nothing under its own tool's rule, not under inspect's: a page keeps what
+    its tool keeps, as the tool's own reply would. A tool with no rule of its
+    own keeps what any tool keeps."""
+    results = [
+        {
+            **entry,
+            "reply": omit_silent(
+                entry["reply"], ALWAYS_PRESENT.get(entry["tool"], ALL_KEPT)
+            ),
+        }
+        if isinstance(entry, dict) and entry.get("kind") == "page" and "reply" in entry
+        else entry
+        for entry in reply.get("results") or []
+    ]
+    return {**reply, "results": results} if results else reply
 
 
 @registry.tool(
@@ -3521,69 +4322,13 @@ INSPECT_DESCRIPTION = (
 )
 async def handle_inspect(args: InspectInput, state: SessionState) -> types.CallToolResult:
     """Answer a batch of read-only queries with per-item success/failure isolation."""
-    reading = _SHEETS_READ.set({})
-    try:
-        budget = resolve_response_budget(args.budget, state)
-        if budget.tokens is None:
-            results = await _run_queries(args, state, _View())
-            return format_response(inspect_envelope(results))
-        return await _negotiate_inspect(args, state, budget)
-    finally:
-        _SHEETS_READ.reset(reading)
+    return format_response(await _answer_batch(args, state))
 
 
-async def _run_queries(
-    args: InspectInput, state: SessionState, view: _View
-) -> list[dict[str, Any]]:
-    """Every query in the batch, answered at ``view``, isolated from each other."""
-    results: list[dict[str, Any]] = []
-
-    for index, raw in enumerate(args.queries):
-        try:
-            query = _validate_query(raw)
-            outcome = await _dispatch(query, state, view)
-        except _QueryError as exc:
-            error = {"code": exc.code, "message": exc.message}
-            if exc.supported is not None:
-                error["supported"] = exc.supported  # type: ignore[assignment]
-            results.append(_failure_item(index, raw, error))
-            continue
-        except ValidationError as exc:
-            results.append(
-                _failure_item(
-                    index,
-                    raw,
-                    {"code": "invalid_query", "message": compact_validation_error(exc)},
-                )
-            )
-            continue
-        except LTSpiceMCPError as exc:
-            # The error's own code (errors.py) and its kind's recovery step, as
-            # every other tool reports it: a refused path's, whichever resolver
-            # raised it (the hierarchy loader checks each file it opens), is the
-            # sandbox guidance; an invalid cursor's sends it back to its own.
-            error = {"code": exc.code, "message": str(exc)}
-            if (hint := recovery_hint(exc, state)) is not None:
-                error["hint"] = hint
-            results.append(_failure_item(index, raw, error))
-            continue
-        except Exception as exc:
-            # Last-resort isolation: an unexpected fault in one query must not
-            # sink the batch — the per-item contract is that others still return.
-            results.append(
-                _failure_item(index, raw, {"code": "internal_error", "message": str(exc)})
-            )
-            continue
-
-        item: dict[str, Any] = {"index": index, "kind": query.kind, "ok": True}
-        item.update(outcome)
-        # A value served at its cap rather than as asked says so on its item.
-        held = query.argument_notes() if isinstance(query, NotedModel) else []
-        if held:
-            data = item.setdefault("data", {})
-            data["warnings"] = [*data.get("warnings", []), *held]
-        results.append(item)
-    return results
+async def evaluate_inspect(args: InspectInput, state: SessionState) -> dict[str, Any]:
+    """The batch's complete answers, as the Python API returns them: each
+    query computed once, and, in the automatic mode, every list whole."""
+    return await _answer_batch(args, state)
 
 
 def inspect_envelope(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -3604,124 +4349,6 @@ def inspect_envelope(results: list[dict[str, Any]]) -> dict[str, Any]:
             "'error.code'. Other queries returned normally."
         )
     return data
-
-
-# Rung 0's allowlist, declared as data rather than spelled inside the ``if``
-# that applies it: a rung that exempts content is the one place a checker can
-# silently lose coverage, so it has to be a list a test can read. The key is
-# optional on an item schema — pinned by tests/test_response_budget.py. It goes
-# only from an item with nothing left to fetch, for which the paging block
-# restates counts the rows carry; such an item's null cursor is left out of
-# every reply anyway.
-_TRIM_REMOVE_EXHAUSTED: tuple[str, ...] = ("page",)
-
-
-def _degrade_inspect(data: dict[str, Any], rung: response_budget.Rung) -> None:
-    """Apply the budget ladder's in-place trim rung to an inspect envelope.
-
-    The answer rung and the shrink rung are not here: both change what a query
-    reads, so they are inputs to the query pass (``_View``) rather than edits to
-    its answer — a page shrunk after the fact would leave its cursor pointing
-    past rows the caller never saw. Nothing below touches an item's ``error``.
-
-    Idempotent, so the ladder may re-apply it to an envelope it already degraded
-    on the way down.
-    """
-    if rung.trim:
-        for item in data["results"]:
-            page = item.get("page")
-            if item.get("next_cursor") is None and (
-                not isinstance(page, dict) or not page.get("truncated")
-            ):
-                for key in _TRIM_REMOVE_EXHAUSTED:
-                    item.pop(key, None)
-
-
-#: This tool's budget epilogue, on ``observations``. Its trim rung drops only
-#: an exhausted item's page metadata, which the rows it returned restate, so the
-#: server's default budget never has anything to report here.
-_BUDGET_NOTES = response_budget.Notes(
-    cut="presentation was reduced; no query was dropped and no error was hidden.",
-    route=(
-        "Ask again with a larger 'budget' for the full presentation, or page on "
-        "with each item's next_cursor."
-    ),
-)
-
-
-def _paged_surfaces(data: dict[str, Any]) -> list[list[Any]]:
-    """Every row list the answered batch is showing, one per item's list: the
-    shrunk limit caps each of them on its own."""
-    surfaces: list[list[Any]] = []
-    for item in data["results"]:
-        payload = item.get("data")
-        if not isinstance(payload, dict):
-            continue
-        surfaces.extend(value for value in payload.values() if isinstance(value, list))
-    return surfaces
-
-
-async def _negotiate_inspect(
-    args: InspectInput, state: SessionState, budget: ResponseBudget
-) -> types.CallToolResult:
-    """Answer the batch at the mildest ladder rung that fits ``budget``."""
-    # One pass per distinct view, not one per rung: the trim rung re-renders an
-    # answered batch, only the answer and shrink rungs re-ask it.
-    passes: dict[_View, list[dict[str, Any]]] = {}
-    rendered: dict[str, Any] = {"results": []}
-    # The view the standing envelope was built from. A rung that does not change
-    # the view is the previous rung degraded a step further, so it edits that
-    # envelope rather than copying the pass and rebuilding over it.
-    built_from: _View | None = None
-
-    def shrunk(rung: response_budget.Rung, page: int, limit: int, coord_limit: int) -> _View:
-        """The view the standing envelope's rows, on a page of ``page`` estimated
-        tokens, leave room for under ``rung``."""
-        measure = response_budget.RowMeasure.of(_paged_surfaces(rendered), page=page)
-        return _View(
-            limit=measure.fit_limit(limit, rung),
-            coord_limit=measure.fit_limit(coord_limit, rung),
-            lean=rung.answer_channel,
-            shrunk=True,
-        )
-
-    async def build(view: _View, rung: response_budget.Rung) -> None:
-        nonlocal rendered, built_from
-        if built_from != view:
-            if view not in passes:
-                passes[view] = await _run_queries(args, state, view)
-            # A copy per envelope, because a pass is cached and reused across
-            # rungs while the envelope built from it is degraded in place.
-            rendered = inspect_envelope(copy.deepcopy(passes[view]))
-            built_from = view
-        _degrade_inspect(rendered, rung)
-
-    async def render(rung: response_budget.Rung) -> dict[str, Any]:
-        # Each envelope the ladder measures closes with the server's closing
-        # note, so the budget holds the reply as it is sent.
-        if not rung.shrink:
-            await build(_View(lean=rung.answer_channel), rung)
-            return presenter.with_closing_note(rendered)
-        view = shrunk(rung, rung.measured, _PAGE_SIZE, _COORD_PAGE_SIZE)
-        await build(view, rung)
-        measured = response_budget.estimate_tokens(presenter.with_closing_note(rendered))
-        if measured > rung.body_budget:
-            # A cut adds what the uncut envelope never showed — a cursor for
-            # every query it cut — so the estimate is taken once more from this
-            # envelope, which carries them. Once, not a search: each limit
-            # re-asks every query in the batch.
-            await build(shrunk(rung, measured, view.limit, view.coord_limit), rung)
-        return presenter.with_closing_note(rendered)
-
-    assert budget.tokens is not None  # the undegraded path never reaches here
-    result = await response_budget.negotiate(budget.tokens, render, max_rung=budget.max_rung)
-    response_budget.attach_notes(result, _BUDGET_NOTES)
-    data = result.data
-    return format_response(data)
-
-
-def _failure_item(index: int, raw: Any, error: dict[str, Any]) -> dict[str, Any]:
-    return {"index": index, "kind": _kind_of(raw), "ok": False, "error": error}
 
 
 def _kind_of(raw: Any) -> str | None:

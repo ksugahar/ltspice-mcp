@@ -24,18 +24,23 @@ import jsonschema
 import pytest
 
 from ltspice_mcp.lib import now, recent
+from ltspice_mcp.lib.continuation import PAGE_CALL
 from ltspice_mcp.lib.experiment_runner import ExperimentRunner
 from ltspice_mcp.lib.job_types import TERMINAL_STATUSES
+from ltspice_mcp.lib.pointers import say
 from ltspice_mcp.lib.said_once import SHORTENS
 from ltspice_mcp.state import SessionState
-from ltspice_mcp.tools import jobs as jobs_module
+from ltspice_mcp.tools import _base as base_module
+from ltspice_mcp.tools import inspect_tools
 from ltspice_mcp.tools.jobs import JOBS_OUTPUT_SCHEMA, JobsInput, handle_jobs
 from ltspice_mcp.tools.receipts import DELIVERY, RUN_EXPERIMENTS_OUTPUT_SCHEMA
 from tests.conftest import (
     LIVENESS_S,
     SyncApi,
     make_experiment_job,
+    read_page_entry,
     recorded_fixture_simulator,
+    rows_as_stated,
     submit_experiment,
 )
 
@@ -161,21 +166,23 @@ async def test_every_page_of_run_rows_rebuilds_the_jobs_table(
     # A target that holds every row: with no target an MCP reply holds 50.
     whole = await _jobs(state_with_sim, action="runs", job_id=job_id, budget=10**6)
     assert "cut" not in whole, "a target that holds the table sends it whole"
-    assert len(whole["items"]) == 64
+    assert len(whole["runs"]["items"]) == 64
 
-    rows = list(receipt["runs"]["items"])
+    # The receipt states once what every row holds; the page call sends
+    # whole rows.
+    rows = rows_as_stated(receipt)
     cursor = receipt["cut"][_RUN_ROWS].get("next")
     pages = 0
     while cursor is not None:
-        page = await _jobs(state_with_sim, action="runs", job_id=job_id, cursor=cursor, budget=600)
-        entry = page["cut"]["/items"]
+        page = await read_page_entry(state_with_sim, cursor, budget=600)
+        entry = page["cut"]["/runs/items"]
         assert entry["offset"] == len(rows)
-        assert page["items"], "every page holds at least one row"
-        rows.extend(page["items"])
+        assert page["runs"]["items"], "every page holds at least one row"
+        rows.extend(page["runs"]["items"])
         cursor = entry.get("next")
         pages += 1
         assert pages <= 64
-    assert rows == whole["items"]
+    assert rows == whole["runs"]["items"]
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +219,7 @@ _DIAGNOSED = {
         }
     ]
 }
-_MEASURED = {"failed": ["vmax"]}
+_MEASURED = {"printed": True, "failed": ["vmax"]}
 
 
 def _running_job(state: SessionState) -> str:
@@ -237,20 +244,20 @@ async def test_a_wait_says_a_standing_note_in_full_once_and_by_its_code_after(
 ):
     job_id = _running_job(state_no_sim)
 
-    first = await _jobs(state_no_sim, action="wait", job_id=job_id, timeout_s=0)
+    first = await _jobs(state_no_sim, action="wait", job_id=job_id, wait_s=0)
     for note in _STANDING:
         (sent,) = _observations(first, note["code"])
         assert sent["detail"] == note["detail"]
     assert "said_before" not in first["source"][0]
     assert "path" in first["source"][0]
 
-    second = await _jobs(state_no_sim, action="wait", job_id=job_id, timeout_s=0)
+    second = await _jobs(state_no_sim, action="wait", job_id=job_id, wait_s=0)
     for note in _STANDING:
         (sent,) = _observations(second, note["code"])
         assert "detail" not in sent
         assert sent["said_before"] == 1
     assert second["source"][0] == {"circuit": "dut", "said_before": 1}
-    assert 'jobs(action="status", job_id="exp_standing")' in second["hint"]
+    assert say("notes_said_before") in second["hint"]
     # What is about this reply's outcome is never shortened: progress, and the
     # run rows with their diagnostics and measurement fields.
     assert second["progress"] == first["progress"]
@@ -269,7 +276,7 @@ async def test_a_wait_says_a_standing_note_in_full_once_and_by_its_code_after(
     make_experiment_job(fresh, job_id=job_id, count=3, status="running").observations = [
         dict(note) for note in _STANDING
     ]
-    anew = await _jobs(fresh, action="wait", job_id=job_id, timeout_s=0)
+    anew = await _jobs(fresh, action="wait", job_id=job_id, wait_s=0)
     for note in _STANDING:
         (sent,) = _observations(anew, note["code"])
         assert sent["detail"] == note["detail"]
@@ -283,17 +290,18 @@ async def test_the_route_to_the_measurements_recipe_is_said_once(state_no_sim: S
         case.measurement_facts = dict(_MEASURED)
     route = '"metric": "measurements"'
 
-    first = await _jobs(state_no_sim, action="wait", job_id=job.job_id, timeout_s=0)
-    second = await _jobs(state_no_sim, action="wait", job_id=job.job_id, timeout_s=0)
+    first = await _jobs(state_no_sim, action="wait", job_id=job.job_id, wait_s=0)
+    second = await _jobs(state_no_sim, action="wait", job_id=job.job_id, wait_s=0)
     status = await _jobs(state_no_sim, action="status", job_id=job.job_id)
 
     assert route in first["hint"]
     assert route not in second["hint"]
     assert "measurements recipe" in second["hint"]
-    assert 'jobs(action="status", job_id="exp_route")' in second["hint"]
+    assert say("notes_said_before") in second["hint"]
     assert route in status["hint"]
-    # The rows that name the failed .meas are never shortened.
-    assert [row["failed_measurements"] for row in second["runs"]["items"]] == [["vmax"]] * 2
+    # The failed .meas the rows name is never shortened (here every row
+    # names it, so the reply states it once under runs.every_row).
+    assert [row["failed_measurements"] for row in rows_as_stated(second)] == [["vmax"]] * 2
 
 
 def test_status_sends_in_full_and_a_wait_and_a_run_shorten():
@@ -305,6 +313,7 @@ def test_status_sends_in_full_and_a_wait_and_a_run_shorten():
         "wait": True,
         "run": True,
         "resume": True,
+        "check": True,
     }
 
 
@@ -313,7 +322,7 @@ async def test_the_python_api_returns_every_note_in_full(state_no_sim: SessionSt
     job_id = _running_job(state_no_sim)
     api = SyncApi(state_no_sim)
     for _ in range(2):
-        data = await asyncio.to_thread(lambda: api.jobs(action="wait", job_id=job_id, timeout_s=0))
+        data = await asyncio.to_thread(lambda: api.jobs(action="wait", job_id=job_id, wait_s=0))
         for note in _STANDING:
             (sent,) = _observations(data, note["code"])
             assert sent["detail"] == note["detail"]
@@ -324,14 +333,14 @@ async def test_the_python_api_returns_every_note_in_full(state_no_sim: SessionSt
 @pytest.mark.asyncio
 async def test_a_note_whose_text_changed_is_new(state_no_sim: SessionState):
     job_id = _running_job(state_no_sim)
-    await _jobs(state_no_sim, action="wait", job_id=job_id, timeout_s=0)
+    await _jobs(state_no_sim, action="wait", job_id=job_id, wait_s=0)
     job = state_no_sim.all_jobs[job_id]
     changed = dict(
         _STANDING[2], detail="The results of amp.asc and buf.asc are in the job folder."
     )
     job.observations = [dict(_STANDING[0]), changed]
 
-    again = await _jobs(state_no_sim, action="wait", job_id=job_id, timeout_s=0)
+    again = await _jobs(state_no_sim, action="wait", job_id=job_id, wait_s=0)
 
     (placement,) = _observations(again, "results_not_beside_sheet")
     assert placement["detail"] == changed["detail"]
@@ -399,7 +408,7 @@ async def test_a_finished_jobs_deliveries_carry_one_answer(
     for budget in (600, 10**6):
         _is_error, replay = await submit_experiment(session(), {**payload, "budget": budget})
         waited = await _jobs(
-            session(), action="wait", job_id=job.job_id, timeout_s=LIVENESS_S, budget=budget
+            session(), action="wait", job_id=job.job_id, wait_s=LIVENESS_S, budget=budget
         )
         status = await _jobs(session(), action="status", job_id=job.job_id, budget=budget)
         assert replay["replayed"] is True
@@ -470,10 +479,10 @@ async def test_a_cancelled_wait_leaves_its_job_running(
     job_id = receipt["job_id"]
     assert receipt["outcome"] == "in_progress"
 
-    timed_out = await _jobs(state_with_sim, action="wait", job_id=job_id, timeout_s=0)
+    timed_out = await _jobs(state_with_sim, action="wait", job_id=job_id, wait_s=0)
     assert timed_out["timed_out"] is True
     assert timed_out["job_id"] == job_id
-    assert f"jobs(action='wait', job_id='{job_id}')" in timed_out["hint"]
+    assert f'jobs(action="wait", job_id="{job_id}")' in timed_out["hint"]
 
     registry = state_with_sim.job_registry
     entered = asyncio.Event()
@@ -487,7 +496,7 @@ async def test_a_cancelled_wait_leaves_its_job_running(
     call = asyncio.create_task(
         handle_jobs(
             JobsInput.model_validate(
-                {"action": "wait", "job_id": job_id, "timeout_s": LIVENESS_S}
+                {"action": "wait", "job_id": job_id, "wait_s": LIVENESS_S}
             ),
             state_with_sim,
         )
@@ -500,7 +509,7 @@ async def test_a_cancelled_wait_leaves_its_job_running(
 
     assert state_with_sim.all_jobs[job_id].status not in TERMINAL_STATUSES
     await runs.release()
-    done = await _jobs(state_with_sim, action="wait", job_id=job_id, timeout_s=LIVENESS_S)
+    done = await _jobs(state_with_sim, action="wait", job_id=job_id, wait_s=LIVENESS_S)
     assert done["status"] == "completed"
 
 
@@ -513,13 +522,7 @@ async def test_a_cut_receipt_and_its_pages_write_no_file(
     that fits writes nothing either. What is stored is the attached analysis,
     an answer of analyze_results, cut beside the rows."""
     receipt = await _grid_receipt(state_with_sim, grid_deck, 64, 600)
-    page = await _jobs(
-        state_with_sim,
-        action="runs",
-        job_id=receipt["job_id"],
-        cursor=receipt["cut"][_RUN_ROWS]["next"],
-        budget=600,
-    )
+    page = await read_page_entry(state_with_sim, receipt["cut"][_RUN_ROWS]["next"], budget=600)
     fits = await _jobs(state_with_sim, action="status", job_id=receipt["job_id"], budget=10**6)
 
     assert "cut" in page and "cut" not in fits
@@ -545,12 +548,8 @@ async def test_no_note_claims_completeness_while_a_cut_is_present(
         "wait": await _jobs(state_with_sim, action="wait", job_id=job_id, budget=600),
         "runs": await _jobs(state_with_sim, action="runs", job_id=job_id, budget=600),
     }
-    replies["runs page"] = await _jobs(
-        state_with_sim,
-        action="runs",
-        job_id=job_id,
-        cursor=replies["runs"]["cut"]["/items"]["next"],
-        budget=600,
+    replies["runs page"] = await read_page_entry(
+        state_with_sim, replies["runs"]["cut"]["/runs/items"]["next"], budget=600
     )
     for name, data in replies.items():
         assert data["job_id"] == job_id, name
@@ -558,9 +557,9 @@ async def test_no_note_claims_completeness_while_a_cut_is_present(
         said = _said(data)
         for claim in _CLAIMS_OF_COMPLETENESS:
             assert claim not in said, (name, claim)
-        for entry in data["cut"].values():
-            if "next" in entry:
-                assert entry["next"] in data["hint"], name
+        # The way back is the page call, named once; the cursor is the cut entry's.
+        if any("next" in entry for entry in data["cut"].values()):
+            assert PAGE_CALL in data["hint"], name
 
 
 @pytest.mark.asyncio
@@ -574,7 +573,7 @@ async def test_a_receipt_with_no_attached_analysis_says_nothing_of_one(
     job.observations = [
         {"code": f"note_{index}", "kind": "provenance", "detail": "x" * 200} for index in range(40)
     ]
-    extra = {"timeout_s": 0} if action == "wait" else {}
+    extra = {"wait_s": 0} if action == "wait" else {}
     data = await _jobs(state_no_sim, action=action, job_id=job.job_id, budget=500, **extra)
 
     assert "analysis" not in data
@@ -594,32 +593,27 @@ async def test_a_list_page_is_cut_to_the_calls_budget(
         await asyncio.to_thread(recent.touch, circuit)
     first = await _jobs(state_no_sim, action="list", limit=1, budget=20_000)
     targets: list[Any] = []
-    real = jobs_module.present_pages
+    real = base_module.read_any_page
 
     async def spy(*args: Any, **kwargs: Any) -> Any:
         targets.append(kwargs.get("target"))
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(jobs_module, "present_pages", spy)
-    second = await _jobs(
-        state_no_sim, action="list", limit=1, budget=20_000, cursor=first["next_cursor"]
-    )
+    monkeypatch.setattr(inspect_tools, "read_any_page", spy)
+    second = await read_page_entry(state_no_sim, first["cut"]["/circuits/items"]["next"], budget=20_000)
 
     assert targets == [20_000]
-    assert second["cut"]["/items"]["offset"] == 1
-    assert second["items"][0] != first["items"][0]
+    assert second["cut"]["/circuits/items"]["offset"] == 1
+    assert second["circuits"]["items"][0] != first["circuits"]["items"][0]
 
 
-def test_a_presenters_over_target_note_names_its_cut_where_a_ladders_names_none():
-    """Two writers of budget_not_met: the presenter's reply names what it
-    cut; a ladder's reply has a floor and no cut, so it names none."""
+def test_a_presenters_over_target_note_names_its_cut():
+    """The presenter's budget_not_met names what the reply holds of each list it cut."""
     from ltspice_mcp.lib import response_budget as rb
 
     cut = rb.over_target_observation(900, 600, {"/runs/items": (1, 16)})
-    floor = rb.not_met_observation(rb.Rung(level=rb.RUNG_SHRINK, budget=600, measured=900), 900)
-    assert cut["code"] == floor["code"] == "budget_not_met"
+    assert cut["code"] == "budget_not_met"
     assert "/runs/items holds 1 of 16" in cut["detail"]
-    assert "Cut:" not in floor["detail"] and "fully degraded" in floor["detail"]
 
 
 @pytest.mark.asyncio
@@ -636,26 +630,24 @@ async def test_a_receipt_over_the_default_cuts_its_analysis_with_a_cursor(
     assert any("next" in entry for entry in result["cut"].values())
 
 
-def test_a_placement_that_describes_this_calls_outcome_is_never_shortened():
-    """What a placement of results did is about the call that made it, so no
-    delivery sends it by code; the standing note of where results are is."""
-    from ltspice_mcp.lib.said_once import STANDING_CODES
-
-    assert "results_not_beside_sheet" in STANDING_CODES
-    assert not {"results_placed_beside_sheet", "results_not_placed"} & STANDING_CODES
-
-
 @pytest.mark.asyncio
-async def test_a_receipt_over_its_target_names_only_the_lists_its_own_cut_names(
+async def test_a_receipt_over_its_target_names_every_list_cut_by_its_pointer(
     state_with_sim: SessionState, grid_deck: Path
 ):
-    """The note that a reply missed its target names the lists the reply's own
-    ``cut`` names, not those its attached analysis cut."""
+    """The note that a reply missed its target names every list cut, the
+    receipt's own and its attached analysis's, each by its pointer in the
+    reply."""
     receipt = await _grid_receipt(state_with_sim, grid_deck, 64, 600)
     data = await _jobs(state_with_sim, action="status", job_id=receipt["job_id"], budget=600)
 
     (note,) = _observations(data, "budget_not_met")
     assert note["detail"].endswith(
-        "Cut: /runs/items holds 1 of 64. runs_not_shown, which is never cut, is part of "
-        "what the target could not hold."
+        "Cut: /runs/items holds 1 of 64; /analysis/result/results/v_100u/values holds 1 "
+        "of 64; /analysis/result/results/v_500u/values holds 1 of 64; "
+        "/analysis/result/results/v_900u/values holds 1 of 64; "
+        "/analysis/result/source_hashes holds 1 of 64."
     ), note["detail"]
+    # Every run holds the same of what a row would leave out, so the reply
+    # states it once under runs.every_row and runs_not_shown is not sent.
+    assert "runs_not_shown" not in data
+    assert data["runs"]["every_row"]

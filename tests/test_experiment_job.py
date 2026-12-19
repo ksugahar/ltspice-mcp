@@ -48,6 +48,8 @@ from ltspice_mcp.lib.experiment_types import (
 )
 from ltspice_mcp.lib.job_lifecycle import InvalidTransitionError, LiveJob, finished, transition
 from ltspice_mcp.lib.job_registry import JobRegistry
+from ltspice_mcp.lib.run_end import write_run_end
+from ltspice_mcp.lib.runner_base import RunOutcome
 from ltspice_mcp.lib.store import Store
 from ltspice_mcp.state import SessionState
 from tests.conftest import (
@@ -348,9 +350,12 @@ class TestExperimentTypesAndStore:
         # circuit, and carries a job id rather than a path back into the store.
         assert entries == [store.Store(work_dir).circuit_index(circuit, job.job_id)]
         assert json.loads(entries[0].read_text())["job_id"] == job.job_id
-        loaded, observations = experiment_store.load_jobs_for_circuit(circuit, work_dir)
+        loaded, observations, unreadable = experiment_store.load_jobs_for_circuit(
+            circuit, work_dir
+        )
         assert [item.job_id for item in loaded] == [job.job_id]
         assert observations == []
+        assert unreadable == []
 
     def test_an_index_entry_whose_record_is_gone_is_not_an_anomaly(self, work_dir: Path):
         circuit = work_dir / "deck.cir"
@@ -360,10 +365,14 @@ class TestExperimentTypesAndStore:
         experiment_store.register_circuits(job, work_dir)
         job.store_path.unlink()
 
-        loaded, observations = experiment_store.load_jobs_for_circuit(circuit, work_dir)
+        loaded, observations, unreadable = experiment_store.load_jobs_for_circuit(
+            circuit, work_dir
+        )
 
+        # Absent is not unreadable: the entry names nothing to report.
         assert loaded == []
         assert observations == []
+        assert unreadable == []
 
     @pytest.mark.parametrize(
         "job_id",
@@ -528,18 +537,17 @@ class TestExperimentLifecycle:
         assert finished(loaded, "runs")
         assert finished(loaded)
 
-    @pytest.mark.parametrize("recorded", [False, True])
     def test_restart_promotes_a_case_whose_results_outlived_its_checkpoint(
         self,
         work_dir: Path,
-        recorded: bool,
     ):
         """A produced run must not be reported as a failure because a crash beat
         its checkpoint.
 
         Case progress is persisted every ``total // 20``-th event, so a job over
-        ~20 cases can lose the terminal mark of a case that already wrote its
-        raw. Counting that as a shortfall is data loss dressed as accounting.
+        ~20 cases can lose the terminal mark of a case whose run ended. The
+        server recorded that end beside the run's files, so the case counts as
+        produced with every file the record names.
         """
         circuit = work_dir / "deck.cir"
         circuit.write_text(".op\n.end\n")
@@ -551,19 +559,21 @@ class TestExperimentLifecycle:
         # On disk from the run that finished; never recorded on the case.
         job.cases[0].run_token = f"{job.job_id}_case_0"
         job.cases[0].status = "running"
-        raw_bytes = (
-            (FIXTURES_DIR / "ltspice_tran_rc.raw").read_bytes() if recorded else b"Title: result"
-        )
-        (runs / f"{job.cases[0].run_token}.raw").write_bytes(raw_bytes)
-        (runs / f"{job.cases[0].run_token}.op.raw").write_bytes(raw_bytes)
-        (runs / f"{job.cases[0].run_token}.log").write_text("ok\n")
+        job.cases[0].submitted_at = now()
+        raw = runs / f"{job.cases[0].run_token}.raw"
+        log = runs / f"{job.cases[0].run_token}.log"
+        raw.write_bytes((FIXTURES_DIR / "ltspice_tran_rc.raw").read_bytes())
+        (runs / f"{job.cases[0].run_token}.op.raw").write_bytes(raw.read_bytes())
+        log.write_text("ok\n")
+        outcome = RunOutcome(str(raw), str(log), raw.stat().st_size, None, other_raws=("op",))
+        write_run_end(runs, job.cases[0].run_token, outcome)
         experiment_store.save_job(job)
 
         loaded = experiment_store.load_job(job.job_id, work_dir)
 
         assert loaded is not None
         assert loaded.cases[0].status == "produced"
-        assert loaded.cases[0].raw_file == runs / f"{job.cases[0].run_token}.raw"
+        assert loaded.cases[0].raw_file == raw
         assert loaded.cases[0].other_raws == ["op"]
         assert loaded.completeness.produced == 1
         assert loaded.failures == []
@@ -587,11 +597,11 @@ class TestExperimentLifecycle:
         assert written["result_digest"] == "d" * 64 and written["assigned"] == {"vin": "1"}
 
     def test_restart_does_not_promote_a_case_with_no_readable_raw(self, work_dir: Path):
-        """The promotion is gated on the raw's header magic, not on a filename.
+        """A file at the expected path is no proof that the run ended.
 
-        An empty or truncated file at the expected path is what a run killed
-        mid-write leaves behind; promoting it would report data that is not
-        there.
+        An empty or truncated file there is what a run killed mid-write leaves
+        behind; with no record of the run's end, promoting it would report data
+        that is not there.
         """
         circuit = work_dir / "deck.cir"
         circuit.write_text(".op\n.end\n")

@@ -33,6 +33,7 @@ from ltspice_mcp.lib.continuation import Unfilled, call_to_continue, mcp_call, p
 from ltspice_mcp.lib.reply_cuts import (
     CUT,
     ITEMS,
+    ITEMS_FIRST,
     NEVER,
     ReplyList,
     read_cut,
@@ -133,6 +134,12 @@ def test_the_four_declarations_read_back():
     sampled = read_cut("a", {"type": "array", CUT: series("waveform")})
     assert (sampled.kind, sampled.series) == ("series", "waveform")
     assert read_cut("a", {"type": "array"}).kind is None
+
+
+def test_a_list_cut_before_the_others_reads_back_as_items_first():
+    first = read_cut("a", {"type": "array", CUT: ITEMS_FIRST})
+    assert (first.kind, first.first) == ("items", True)
+    assert read_cut("a", {"type": "array", CUT: ITEMS}).first is False
 
 
 @pytest.mark.parametrize(
@@ -283,6 +290,7 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
             ("jobs.handle_jobs", "source_changed.changed"),
             ("jobs.handle_jobs", "analysis.result.source_changed.changed"),
             ("experiments.handle_run_experiments", "analysis.result.source_changed.changed"),
+            ("inspect_tools.handle_inspect", "results[].source_changed.changed"),
         )
     },
     **{
@@ -367,14 +375,29 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
         if (handler, path) != ("inspect_tools.handle_trace_net", "observations")
         and (handler, path) != ("run_code.handle_run_code", "observations")
     },
+    ("run_code.handle_run_code", "worker_restarted.names_lost"): (
+        "at most 50: the names set last (code_worker.USER_NAMES_CAP)"
+    ),
+    ("run_code.handle_run_code", "modules_reread"): (
+        "one per module of the user's imported again since the last reply"
+    ),
+    ("run_code.handle_run_code", "modules_reread[].names_unbound"): _UNBOUNDED,
+    ("run_code.handle_run_code", "modules_not_reread"): (
+        "one per module of the user's that failed to import again since the last reply"
+    ),
+    ("run_code.handle_run_code", "modules_not_reread[].names_unbound"): _UNBOUNDED,
     ("analyze.handle_analyze_results", "results.*.warnings"): _UNBOUNDED,
     ("experiments.handle_run_experiments", "analysis.observations"): _UNBOUNDED,
     ("jobs.handle_jobs", "analysis.observations"): _UNBOUNDED,
     ("inspect_tools.handle_inspect", "results[].data.observations"): _UNBOUNDED,
     # Run diagnostics, failed and non-finite measurements.
-    ("experiments.handle_run_experiments", "runs.items[].diagnostics"): _DIAGNOSTICS,
-    ("jobs.handle_jobs", "runs.items[].diagnostics"): _DIAGNOSTICS,
-    ("jobs.handle_jobs", "items[].diagnostics"): _DIAGNOSTICS,
+    # A field every row holds is stated once under runs.every_row, bounded
+    # as the row's field is.
+    **{
+        (handler, f"{rows}.diagnostics"): _DIAGNOSTICS
+        for handler in ("experiments.handle_run_experiments", "jobs.handle_jobs")
+        for rows in ("runs.items[]", "runs.every_row")
+    },
     ("analyze.handle_analyze_results", "results.*.per_run.items[].value.diagnostics"): (
         _DIAGNOSTICS
     ),
@@ -389,11 +412,8 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
     ("inspect_tools.handle_inspect", "results[].data.failed_measurements"): _MEASUREMENT_NAMES,
     **{
         (handler, f"{rows}.{field}"): bound
-        for handler, rows in (
-            ("experiments.handle_run_experiments", "runs.items[]"),
-            ("jobs.handle_jobs", "runs.items[]"),
-            ("jobs.handle_jobs", "items[]"),
-        )
+        for handler in ("experiments.handle_run_experiments", "jobs.handle_jobs")
+        for rows in ("runs.items[]", "runs.every_row")
         for field, bound in (
             ("failed_measurements", _MEASUREMENT_NAMES),
             ("failed_measurement_steps.*", _STEP_INDICES),
@@ -447,6 +467,39 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
         )
         for rows in ("per_run.items", "values")
     },
+    ("inspect_tools.handle_inspect", "results[].entries_not_shown.*.entries"): (
+        "not_shown.NAMED (3) entries over every list of the entry, and the whole part "
+        "inspect_tools._NOT_SHOWN_BOUND_TOKENS"
+    ),
+    ("inspect_tools.handle_inspect", "results[].entries_not_shown.*.entries[].kinds"): (
+        "not_shown.KINDS_PER_ENTRY (2)"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.warnings"): (
+        "one per argument of the query that does nothing for its kind"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.components[].subcircuit"): (
+        "one per .subckt body the card is nested in"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.instances[].instance"): (
+        "one per level of the instance's path in the deck's hierarchy"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.inputs"): (
+        "one per file the deck reads: itself, its includes and its libraries"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.precedence"): (
+        "one per symbol folder searched: the sheet's, each configured one, and the "
+        "LTspice build's"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.pins_by_rotation.*"): (
+        "the pins of one symbol at one of its eight rotations"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.diagnostics"): (
+        "one per problem the server met at startup: a configured path missing, a "
+        "simulator that fell back to another, a detection"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.allowed_paths"): (
+        "one per folder in [security] allowed_paths"
+    ),
     ("analyze.handle_analyze_results", "rows_not_shown.*.rows"): (
         "not_shown.NAMED (3) rows over every recipe, and the whole part "
         "analyze.ROWS_NOT_SHOWN_BOUND_TOKENS"
@@ -473,9 +526,15 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
     ("analysis.handle_plot_waveform", "cases_not_drawn[].case_ids"): (
         "at most _UNMATCHED_NAMED (5), the total in the row's count"
     ),
+    ("analysis.handle_plot_waveform", "marks[].observation_codes"): (
+        "one per distinct code the mark's recipe lifts, without repeats"
+    ),
     ("analysis.handle_plot_waveform", "signals_not_in_cases"): "one per signal drawn",
+    ("analysis.handle_plot_waveform", "sources"): "at most two, one per source",
+    ("analysis.handle_plot_waveform", "signals_not_in_sources"): (
+        "one per signal asked for and source, of two sources"
+    ),
     ("experiments.handle_run_experiments", "runs.items[].steps.parameters"): _STEP_PARAMETERS,
-    ("jobs.handle_jobs", "items[].steps.parameters"): _STEP_PARAMETERS,
     ("jobs.handle_jobs", "runs.items[].steps.parameters"): _STEP_PARAMETERS,
     ("analysis.handle_plot_waveform", "signals_not_in_cases[].case_ids"): (
         "one per case drawn, bounded by the job's cases"
@@ -505,11 +564,37 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
         for path, bound in (
             ("source", "one per circuit the request names"),
             ("lint", "one per circuit the request names"),
+            (
+                "circuit_checks.not_checked",
+                "one per circuit the request names and reason a check did not run "
+                "(circuit_checks.run_checks: at most six)",
+            ),
+            ("circuit_checks.not_checked[].parts", "one per part of the circuit's sheet"),
+            (
+                "circuit_checks.not_checked[].subcircuits",
+                "one per subcircuit the circuit's deck calls",
+            ),
+            (
+                "circuit_checks.not_checked[].symbols",
+                "one per symbol the circuit's sheet places",
+            ),
+            (
+                "circuit_checks.not_checked[].symbols[].parts",
+                "one per part of the circuit's sheet",
+            ),
+            (
+                "circuit_checks.findings[].evidence.cases",
+                "one per case of the circuit, given only when a finding holds in some",
+            ),
             ("artifacts", "one per artifact the job recorded beside its runs"),
             ("simulator_notes", "one per code of job_simulator.NOTE_CODES (3)"),
         )
     },
-    ("jobs.handle_jobs", "items[].recent_jobs[].simulator_notes"): (
+    ("jobs.handle_jobs", "circuits.items[].unreadable_jobs"): (
+        "one per job of the circuit whose record could not be read at that read, "
+        "usually none; each names a job the reply would otherwise leave out"
+    ),
+    ("jobs.handle_jobs", "circuits.items[].recent_jobs[].simulator_notes"): (
         "one per code of job_simulator.NOTE_CODES (3)"
     ),
     ("jobs.handle_jobs", "not_checked"): (
@@ -543,6 +628,28 @@ NEVER_BOUNDS: dict[tuple[str, str], str] = {
     # A sheet finding's own parts, in edit_schematic's preexisting view.
     ("schematic_edit.handle_edit_schematic", "views.preexisting.items[].refs"): _UNBOUNDED,
     ("schematic_edit.handle_edit_schematic", "views.preexisting.items[].points"): _UNBOUNDED,
+    # A finding gathered beside parts with no usable symbol: its places,
+    # pins and labels are those of its rule on one sheet, and its parts
+    # those of the sheet.
+    **{
+        ("schematic_edit.handle_edit_schematic", f"views.preexisting.items[].{key}"): _UNBOUNDED
+        for key in ("unknown_pins", "pins", "labels", "not_known", "nodes")
+    },
+    **{
+        ("schematic_edit.handle_edit_schematic", f"views.preexisting.items[].{key}[]"): (
+            "a pin and what is said of it: two"
+        )
+        for key in ("not_known", "nodes")
+    },
+    ("schematic_edit.handle_edit_schematic", "views.preexisting.items[].searched"): (
+        "the folders one session searches for a symbol"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.unresolved_symbols"): (
+        "one per symbol name one sheet places"
+    ),
+    ("inspect_tools.handle_inspect", "results[].data.unresolved_symbols[].parts"): (
+        "the parts of one sheet"
+    ),
 }
 
 
@@ -571,23 +678,6 @@ def test_every_list_sent_whole_states_its_bound():
 # 3. Agreement with the heuristic
 # ---------------------------------------------------------------------------
 
-#: What the inspect page counters count: the data lists an item pages.
-_INSPECT_PAGED = tuple(
-    f"results[].data.{key}"
-    for key in (
-        "docs",
-        "sections",
-        "designs",
-        "only_in_window",
-        "only_in_file",
-        "plots",
-        "signals",
-        "table",
-        "native_tables",
-        "measurements",
-    )
-)
-
 #: Each place the heuristic finds a cut (an object with a ``truncated`` flag, or
 #: a count of what a list left out), with the lists it cuts.
 CUT_TODAY: dict[tuple[str, str], tuple[str, ...]] = {
@@ -595,10 +685,7 @@ CUT_TODAY: dict[tuple[str, str], tuple[str, ...]] = {
         "results[].data.designs[].only_in_window",
         "results[].data.designs[].only_in_file",
     ),
-    ("inspect_tools.handle_inspect", "results[].page"): _INSPECT_PAGED,
-    ("inspect_tools.handle_inspect", "results[].page.collections.*"): _INSPECT_PAGED,
     ("verify.handle_verify_circuit", "findings_omitted.*:omitted"): ("findings",),
-    ("experiments.handle_run_experiments", "runs"): ("runs.items",),
     ("schematic_edit.handle_edit_schematic", "wiring.label_only_pins"): (
         "wiring.label_only_pins.items",
     ),
@@ -609,26 +696,15 @@ CUT_TODAY: dict[tuple[str, str], tuple[str, ...]] = {
     ("analysis.handle_plot_waveform", "<root>:cases_not_drawn_truncated"): ("cases_not_drawn",),
     # What run_code cuts is its captured output, a string, not a list.
     ("run_code.handle_run_code", "<root>"): (),
-    ("analyze.handle_analyze_results", "coverage.missing_cases"): (
-        "coverage.missing_cases.items",
-    ),
-    ("analyze.handle_analyze_results", "results.*.spec.fail_cases"): (
-        "results.*.spec.fail_cases.items",
-    ),
-    ("analyze.handle_analyze_results", "results.*.per_run"): ("results.*.per_run.items",),
-    **{
-        ("jobs.handle_jobs", f"<oneOf{branch}>.runs"): (f"<oneOf{branch}>.runs.items",)
-        for branch in (0, 1, 5)
-    },
-    **{
-        ("jobs.handle_jobs", f"<oneOf{branch}>"): (f"<oneOf{branch}>.items",)
-        for branch in (2, 3, 4)
-    },
 }
 
 
 def test_the_lists_cut_today_are_named():
-    found = {(name, path) for name, schema in _schemas().items() for path, _ in _cut_lists(schema)}
+    found = {
+        (name, _unbranched(path))
+        for name, schema in _schemas().items()
+        for path, _ in _cut_lists(schema)
+    }
     assert found == CUT_TODAY.keys(), (
         f"Name the lists each cut cuts: new {sorted(found - CUT_TODAY.keys())}, "
         f"gone {sorted(CUT_TODAY.keys() - found)}"
@@ -637,7 +713,7 @@ def test_the_lists_cut_today_are_named():
 
 def test_a_list_cut_today_is_declared_cuttable():
     exempt = _made_in_schematic_edit()
-    lists = {(name, item.path): item for name, item in _lists()}
+    lists = {(name, _unbranched(item.path)): item for name, item in _lists()}
     wrong = []
     for (name, _), paths in CUT_TODAY.items():
         for path in paths:
@@ -695,10 +771,7 @@ _MACHINERY_NAMES = frozenset(
         "PageCursorError",
         "encode_page_cursor",
         "decode_page_cursor",
-        "encode_pair_cursor",
-        "decode_pair_cursor",
         "paginate_view",
-        "paginate_pair",
         "encode_cursor",
         "decode_cursor",
         "reencode_cursor",
@@ -707,25 +780,6 @@ _MACHINERY_NAMES = frozenset(
         "CursorError",
     }
 )
-
-#: The attached analysis's page objects, cut as analyze_results cuts them, in
-#: a run receipt and in each jobs reply that carries a receipt.
-_ATTACHED_BRANCHES = {
-    "experiments.handle_run_experiments": ("",),
-    "jobs.handle_jobs": ("<oneOf0>.", "<oneOf1>.", "<oneOf5>."),
-}
-CUT_TODAY.update(
-    {
-        (handler, f"{branch}{_ATTACHED}{place}"): tuple(
-            f"{branch}{_ATTACHED}{path}" for path in paths
-        )
-        for handler, branches in _ATTACHED_BRANCHES.items()
-        for branch in branches
-        for (tool, place), paths in list(CUT_TODAY.items())
-        if tool == "analyze.handle_analyze_results"
-    }
-)
-
 
 #: Names a cursor or a reply budget goes by, as a parameter, an argument, a
 #: field read or a variable. Matched whole: ``analysis_budget_s`` and the
@@ -824,39 +878,24 @@ def _sites() -> dict[str, list[str]]:
     return sites
 
 
+#: Why a function of a tool on the presenter names a budget: the call's
+#: ``budget`` argument, which the tool hands to the reply layer.
+_TARGET = (
+    "the call's target: the presenter sends the answer whole when it fits this "
+    "many estimated tokens"
+)
+#: Why a function of a tool on the presenter names the reply layer's parts:
+#: what the tool tells the presenter about the lists it may cut.
+_CUT_WORDS = (
+    "what the tool hands the presenter about its lists: their page object "
+    "{items, total, returned}, its words about a cut and the bound of the part "
+    "naming the entries left out, each with a cursor (tools/_base.py)"
+)
+
 #: Each function that knows about cursors or reply budgets today, with the tool
-#: whose move onto the reply layer takes it off this list. The list only
-#: shrinks.
+#: whose move onto the reply layer takes it off this list, or, for a tool on
+#: the presenter, why it stays. The list only shrinks.
 REPLY_SIZE_SITES: dict[str, str] = {
-    "tools/inspect_tools.py:<module>": "inspect",
-    "tools/inspect_tools.py:SymbolsQuery": "inspect",
-    "tools/inspect_tools.py:NetQuery": "inspect",
-    "tools/inspect_tools.py:ComponentsQuery": "inspect",
-    "tools/inspect_tools.py:HierarchyQuery": "inspect",
-    "tools/inspect_tools.py:ModelQuery": "inspect",
-    "tools/inspect_tools.py:ResultsQuery": "inspect",
-    "tools/inspect_tools.py:SimulatorDocsQuery": "inspect",
-    "tools/inspect_tools.py:OpenInLtspiceQuery": "inspect",
-    "tools/inspect_tools.py:InspectInput": "inspect",
-    "tools/inspect_tools.py:_invalid_cursor": "inspect",
-    "tools/inspect_tools.py:_paginate": "inspect",
-    "tools/inspect_tools.py:_paginate_pair": "inspect",
-    "tools/inspect_tools.py:_do_symbols": "inspect",
-    "tools/inspect_tools.py:_do_net": "inspect",
-    "tools/inspect_tools.py:_do_components": "inspect",
-    "tools/inspect_tools.py:_do_model": "inspect",
-    "tools/inspect_tools.py:_simulator_docs_page": "inspect",
-    "tools/inspect_tools.py:_do_open_in_ltspice.read": "inspect",
-    "tools/inspect_tools.py:_window_difference_page": "inspect",
-    "tools/inspect_tools.py:_hierarchy_page": "inspect",
-    "tools/inspect_tools.py:_log_results_page": "inspect",
-    "tools/inspect_tools.py:_results_page": "inspect",
-    "tools/inspect_tools.py:handle_inspect": "inspect",
-    "tools/inspect_tools.py:_degrade_inspect": "inspect",
-    "tools/inspect_tools.py:_negotiate_inspect": "inspect",
-    "tools/inspect_tools.py:_negotiate_inspect.shrunk": "inspect",
-    "tools/inspect_tools.py:_negotiate_inspect.build": "inspect",
-    "tools/inspect_tools.py:_negotiate_inspect.render": "inspect",
     "lib/pin_legend.py:<module>": "edit_schematic",
     "tools/schematic_edit.py:<module>": "edit_schematic",
     "tools/schematic_edit.py:EditSchematicInput": "edit_schematic",
@@ -866,110 +905,58 @@ REPLY_SIZE_SITES: dict[str, str] = {
     "tools/schematic_edit.py:_present_edit_views.page": "edit_schematic",
     "tools/schematic_edit.py:_evaluate_edit_schematic": "edit_schematic",
     "tools/schematic_edit.py:_validate_view_cursors": "edit_schematic",
+    "tools/experiments.py:<module>": _TARGET,
+    "tools/experiments.py:RunExperimentsInput": _TARGET,
+    "tools/experiments.py:handle_run_experiments": _TARGET,
+    "tools/experiments.py:_dwell_and_respond": _TARGET,
+    "tools/experiments.py:_render_static_run_receipt": _TARGET,
+    "tools/experiments.py:_error_response": _TARGET,
+    "tools/experiments.py:_routing_failure_response": _TARGET,
+    "tools/experiments.py:_post_submit_error_response": _TARGET,
+    "tools/jobs.py:JobsInput": _TARGET,
+    "tools/jobs.py:_present_jobs": _TARGET,
+    "tools/analyze.py:AnalyzeResultsInput": _TARGET,
+    "tools/analyze.py:handle_analyze_results": _TARGET,
+    "tools/inspect_tools.py:InspectInput": _TARGET,
+    "tools/inspect_tools.py:_answer_batch": _TARGET,
+    "tools/receipts.py:<module>": _CUT_WORDS,
+    "tools/jobs.py:<module>": _CUT_WORDS,
+    "tools/jobs.py:_jobs_page_schema": _CUT_WORDS,
+    "tools/analyze.py:<module>": _CUT_WORDS,
+    "tools/analyze.py:_page_of": _CUT_WORDS,
+    "tools/verify.py:<module>": _CUT_WORDS,
+    "tools/inspect_tools.py:<module>": _CUT_WORDS,
 }
-
-
-_BUDGET_ARGUMENT = (
-    "the budget argument, which now sets the presenter's target; kept until the "
-    "next breaking release"
-)
-_HANDS_BUDGET_ON = (
-    "hands the call's budget to the reply layer (tools/_base.present_job_answer); "
-    "kept with the argument until the next breaking release"
-)
-_READS_ON = (
-    "the cursor argument, which now takes the presenter's cursor; kept until the "
-    "next breaking release"
-)
-_PAGE_FIELDS = (
-    "the page fields of per_run, coverage.missing_cases and spec.fail_cases, which "
-    "the cut fills; kept until the next breaking release"
-)
 
 #: Each function of a tool already on the presenter that still names a cursor
-#: or a budget, with why. Each goes at the next breaking release.
-KEPT_UNTIL_BREAKING: dict[str, str] = {
-    "tools/experiments.py:<module>": (
-        "imports the budget argument's type and resolver; " + _BUDGET_ARGUMENT
-    ),
-    "tools/experiments.py:AnalysisPerRun": (
-        "the attached analysis's per_run cursor, refused at submission; " + _READS_ON
-    ),
-    "tools/experiments.py:RunExperimentsInput": _BUDGET_ARGUMENT,
-    "tools/experiments.py:handle_run_experiments": _HANDS_BUDGET_ON,
-    "tools/experiments.py:_dwell_and_respond": _HANDS_BUDGET_ON,
-    "tools/experiments.py:_render_static_run_receipt": _HANDS_BUDGET_ON,
-    "tools/experiments.py:_error_response": _HANDS_BUDGET_ON,
-    "tools/experiments.py:_routing_failure_response": _HANDS_BUDGET_ON,
-    "tools/experiments.py:_post_submit_error_response": _HANDS_BUDGET_ON,
-    "tools/receipts.py:<module>": (
-        "the run rows' record and the shared page schema of the runs block, which "
-        "keeps its page fields until the next breaking release"
-    ),
-    "tools/jobs.py:<module>": (
-        "the record cursor of the runs action and the list's stored pages, and the "
-        "page schema of its page fields; kept until the next breaking release"
-    ),
-    "tools/jobs.py:JobsInput": _BUDGET_ARGUMENT,
-    "tools/jobs.py:JobsListInput": (
-        "the cursor argument, which now takes the presenter's cursor; kept until the "
-        "next breaking release"
-    ),
-    "tools/jobs.py:JobsRunsInput": (
-        "the cursor argument, which now takes the record cursor of the job's run "
-        "rows; kept until the next breaking release"
-    ),
-    "tools/jobs.py:_jobs_page_schema": (
-        "the page fields of the list, runs and cancel replies; kept until the next "
-        "breaking release"
-    ),
-    "tools/jobs.py:handle_jobs": (
-        "opens the runs cursor before any job is read; kept with the argument until "
-        "the next breaking release"
-    ),
-    "tools/jobs.py:_list_page": (
-        "hands the list cursor to the presenter's page reader; kept with the argument "
-        "until the next breaking release"
-    ),
-    "tools/jobs.py:_runs_cursor": (
-        "hands the runs cursor to the presenter's page reader, which reads where it "
-        "reads on in the record; kept with the argument until the next breaking release"
-    ),
-    "tools/jobs.py:_present_jobs": _HANDS_BUDGET_ON,
-    "tools/analyze.py:<module>": (
-        "imports the budget argument's type and resolver, the shared page schema of "
-        "its page fields and the presenter's types; kept until the next breaking release"
-    ),
-    "tools/analyze.py:PerRunInclude": _READS_ON,
-    "tools/analyze.py:ContinueInput": _READS_ON,
-    "tools/analyze.py:AnalyzeResultsInput": _BUDGET_ARGUMENT,
-    "tools/analyze.py:_page_of": _PAGE_FIELDS,
-    "tools/analyze.py:_read_on": (
-        "hands the call's cursor and budget to the presenter's page reader "
-        "(tools/_base.py); kept with the arguments until the next breaking release"
-    ),
-    "tools/analyze.py:handle_analyze_results": (
-        "hands the call's budget to the reply layer, and a cursor to _read_on; kept "
-        "with the arguments until the next breaking release"
-    ),
-    "tools/verify.py:VerifyCircuitInput": (
-        "the findings_cursor argument, which now takes the presenter's cursor; "
-        "kept until the next breaking release"
-    ),
-    "tools/verify.py:<module>": (
-        "imports the presenter's record type, which the page reader may return, and "
-        "the source stamps a stored answer keeps; kept until the next breaking release"
-    ),
-    "tools/verify.py:handle_verify_circuit": (
-        "hands findings_cursor to the presenter's page reader (tools/_base.py); "
-        "kept with the argument until the next breaking release"
+#: or a budget only for an old way of reading on, with why. Empty: the old
+#: ways are gone.
+KEPT_UNTIL_BREAKING: dict[str, str] = {}
+
+
+#: The page call, the one door that reads a page of any cut reply: its query
+#: takes a cut entry's cursor and hands it to the reply layer
+#: (``tools/_base.read_any_page``), and ``lib/continuation.page_call`` writes
+#: the call. These stay: the page call is how every cut reply is read on.
+PAGE_CALL_SITES: dict[str, str] = {
+    "lib/continuation.py:page_call": "writes the page call around a cut entry's next",
+    "tools/inspect_tools.py:PageQuery": "the page query's cursor, a cut entry's next",
+    "tools/inspect_tools.py:_page_of_any_tool": (
+        "hands the page query's cursor to the reply layer (tools/_base.read_any_page)"
     ),
 }
+
+
+def test_nothing_waits_for_a_breaking_release():
+    # The old ways of reading on are gone: every function that still names a
+    # cursor or a budget is either the call's target, the page call or the
+    # schematic editor's views.
+    assert not KEPT_UNTIL_BREAKING
 
 
 def test_only_the_reply_layer_knows_about_reply_size():
     sites = _sites()
-    allowed = REPLY_SIZE_SITES.keys() | KEPT_UNTIL_BREAKING.keys()
+    allowed = REPLY_SIZE_SITES.keys() | KEPT_UNTIL_BREAKING.keys() | PAGE_CALL_SITES.keys()
     unlisted = {site: said for site, said in sites.items() if site not in allowed}
     assert not unlisted, (
         "An operation returns its whole answer; cutting it, cursors and reply budgets "
@@ -986,11 +973,11 @@ def test_each_allowed_site_waits_for_an_operation():
         "edit_schematic",
         "verify_circuit",
     }
-    assert set(REPLY_SIZE_SITES.values()) <= operations
+    assert set(REPLY_SIZE_SITES.values()) <= operations | {_TARGET, _CUT_WORDS}
 
 
 def test_a_tool_on_the_presenter_waits_for_no_move():
-    moved = {"verify_circuit", "run_experiments", "jobs", "analyze_results"}
+    moved = {"verify_circuit", "run_experiments", "jobs", "analyze_results", "inspect"}
     assert not moved & set(REPLY_SIZE_SITES.values())
     assert not set(KEPT_UNTIL_BREAKING) & set(REPLY_SIZE_SITES)
 
@@ -1101,7 +1088,7 @@ def test_the_scan_catches_a_planted_mention():
         "def measure(rows, cursor=None):\n"
         "    return rows\n"
         "def trim(data):\n"
-        "    return response_budget.apply_trim(data, ['a'])\n"
+        "    return response_budget.estimate_tokens(data)\n"
         "def shape():\n"
         "    return page_schema()\n"
         "def read(query):\n"
@@ -1224,7 +1211,9 @@ def test_every_continuation_names_arguments_the_tool_takes():
 
     problems: list[str] = []
     sites = list(_continuation_calls())
-    assert len(sites) >= 7
+    # The page call (continuation.page_call), which every cut reply names, and
+    # the call that reads a job's run rows afresh.
+    assert len(sites) >= 2
     for where, call in sites:
         tool, arguments = call.args
         if not isinstance(tool, ast.Constant) or not isinstance(tool.value, str):
@@ -1250,23 +1239,6 @@ def test_the_argument_check_catches_a_misspelled_argument():
 
     bad: dict[str, ast.AST] = {"findings_cursors": ast.Constant("c")}
     assert _check_tool_call(_Call("verify_circuit", [], bad), "planted")
-
-
-def test_every_budget_route_fits_the_room_the_ladder_keeps():
-    # The ladder holds back room for a note whose route is 160 characters
-    # (response_budget.NOTE_RESERVE_TOKENS).
-    import ltspice_mcp.tools as tools_pkg
-    from ltspice_mcp.lib.response_budget import Notes
-
-    routes = [
-        (module.__name__, value.route)
-        for module in vars(tools_pkg).values()
-        if isinstance(module, ModuleType)
-        for value in vars(module).values()
-        if isinstance(value, Notes)
-    ]
-    assert routes
-    assert all(len(route) <= 160 for _, route in routes), routes
 
 
 def test_the_sentence_scan_catches_a_planted_sentence():

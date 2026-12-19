@@ -20,6 +20,8 @@ from pydantic import (
 )
 
 from ltspice_mcp.errors import ResultError
+from ltspice_mcp.lib.chart_style import Palette, palette_named
+from ltspice_mcp.lib.closest_name import did_you_mean
 from ltspice_mcp.lib.continuation import Unfilled, inspect_call
 from ltspice_mcp.lib.format import format_spice_value
 from ltspice_mcp.lib.models import StrictModel
@@ -47,9 +49,10 @@ REDUCIBLE_FIELDS: dict[str, tuple[str, ...]] = {
         "peak_value",
         "peak_time",
         "deviation",
-        "recovery_time",
         "undershoot",
         "overshoot",
+        "recovery_time",
+        "level_before",
     ),
     "bode_filter": (
         "passband_gain_db",
@@ -85,12 +88,6 @@ MULTI_FIELD_KEYS: dict[str, dict[str, str]] = {
     },
     "timing": {"from_time": "t_a", "to_time": "t_b"},
     "periodic": {"duty_cycle": "duty_cycle_pct"},
-    "transient_response": {
-        "final_value": "steady_state_value",
-        "deviation": "max_droop",
-        "undershoot": "max_droop",
-        "overshoot": "max_overshoot",
-    },
     "stability": {
         "phase_margin_deg": "phase_margin_worst_deg",
         "gain_margin_db": "gain_margin_worst_db",
@@ -140,7 +137,7 @@ def quantile_row(levels: list[float], values: list[float]) -> dict[str, float]:
 
 # Which transient_response fields each mode can reduce. A step response and a
 # disturbance response measure different quantities off the same trace, so the
-# reducible field must match the mode.
+# reducible field must match the mode. Each name is the row key it reads.
 TRANSIENT_FIELDS_BY_MODE: dict[str, frozenset[str]] = {
     "step": frozenset(
         {
@@ -155,9 +152,12 @@ TRANSIENT_FIELDS_BY_MODE: dict[str, frozenset[str]] = {
     "disturbance": frozenset(
         {
             "deviation",
-            "recovery_time",
             "undershoot",
             "overshoot",
+            "recovery_time",
+            "settling_time",
+            "level_before",
+            "final_value",
         }
     ),
 }
@@ -238,15 +238,12 @@ class StepSelector(StrictModel):
         1k, 2k and 4k selects none. One that is not a number
         selects a step whose value is the same text. A value no step has is
         refused with the values the run has, as is an axis it does not step.
-        ``unvalued`` is why the run's steps carry no values
-        (``services.steps_unvalued``): a step is then refused by any value.
+        ``unvalued`` is why the run's steps carry no values and what the
+        reader can do (``services.steps_unvalued``): a step is then refused by
+        any value.
         """
         if unvalued is not None:
-            raise ResultError(
-                f"No step can be named by {self.axis} = {self._as_read()}: {unvalued} "
-                "Put this run's log beside the raw, under the raw's name, or read "
-                "every step (all_steps)."
-            )
+            raise ResultError(f"No step can be named by {self.axis} = {self._as_read()}: {unvalued}")
         stepped = [
             values[key]
             for values in step_values
@@ -390,8 +387,8 @@ class MultiRecipe(RecipeBase):
         """The (field, row key) pairs a reduction reads in each row.
 
         With 'field' set, that one. Without it, every reducible field, each row
-        key read once: two names for one key (a disturbance's 'deviation' and
-        'undershoot') are one number, reported under the first in table order.
+        key read once: two names for one key (an edge's 'rise_time' and
+        'fall_time') are one number, reported under the first in table order.
         """
         keys = MULTI_FIELD_KEYS.get(getattr(self, "metric"), {})  # noqa: B009
         if self.field:
@@ -574,15 +571,33 @@ class TransientResponseRecipe(MultiRecipe):
     metric: Literal["transient_response"]
     signal: str
     mode: Literal["step", "disturbance"]
-    input: str | None = None
+    input: str | None = Field(
+        default=None,
+        description="The trace of the source that steps; its first edge is the event.",
+    )
+    event_time: float | str | None = Field(
+        default=None,
+        description="The event's time in s; 'disturbance' needs it or 'input'.",
+    )
+    band: float | None = Field(
+        default=None, gt=0, description="Band half-width in signal units."
+    )
+    band_pct: float | None = Field(
+        default=None, gt=0, description="Band as a percent of 'band_of'; default 2."
+    )
+    band_of: Literal["step", "deviation", "final_value"] | None = Field(
+        default=None,
+        description="Default 'step' in step mode, 'deviation' in disturbance mode.",
+    )
     window: Window | None = None
 
     @model_validator(mode="after")
-    def _disturbance_input(self) -> TransientResponseRecipe:
-        if self.mode == "disturbance" and not self.input:
-            raise ValueError("input is required when mode='disturbance'")
-        if self.mode == "step" and self.input is not None:
-            raise ValueError("input is accepted only when mode='disturbance'")
+    def _event_and_field(self) -> TransientResponseRecipe:
+        if self.mode == "disturbance" and not self.input and self.event_time is None:
+            raise ValueError(
+                "mode='disturbance' needs 'input' or 'event_time': name the source that "
+                "steps, or give the time of the event"
+            )
         if self.field is not None and self.field not in TRANSIENT_FIELDS_BY_MODE[self.mode]:
             choices = ", ".join(sorted(TRANSIENT_FIELDS_BY_MODE[self.mode]))
             raise ValueError(
@@ -786,9 +801,21 @@ class PlotSpan(StrictModel):
 class PlotRecipe(VariableRecipe):
     metric: Literal["plot"]
     signals: list[str] = Field(min_length=1, max_length=32)
-    title: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=120)
     log_x: bool | None = None
     span: PlotSpan | None = None
+    palette: Palette = Field(
+        default="auto",
+        description=(
+            "Line colours, as plot_waveform's palette: auto, or blue, spectrum or "
+            "distinct when the user asks for those colours."
+        ),
+    )
+
+    @field_validator("palette", mode="before")
+    @classmethod
+    def _palette_named(cls, value: Any) -> Any:
+        return palette_named(value)
 
 
 Recipe: TypeAlias = Annotated[
@@ -834,12 +861,14 @@ _DISCRIMINANT_SET: frozenset[str] = frozenset(DISCRIMINANTS)
 
 
 def validate_recipe(data: Any) -> Recipe:
-    """Validate one recipe and give unknown discriminants an actionable error."""
+    """Validate one recipe and give unknown discriminants an actionable error:
+    the closest metric where one is close, then every metric."""
     if isinstance(data, dict):
         metric = data.get("metric")
         if metric not in _DISCRIMINANT_SET:
+            guess = did_you_mean(metric, DISCRIMINANTS) if isinstance(metric, str) else ""
             raise ValueError(
-                f"unsupported recipe metric {metric!r}; supported values: "
+                f"unsupported recipe metric {metric!r}.{guess} Supported values: "
                 f"{', '.join(DISCRIMINANTS)}"
             )
     return RECIPE_ADAPTER.validate_python(data)

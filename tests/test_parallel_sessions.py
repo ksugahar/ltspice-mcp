@@ -432,11 +432,11 @@ class TestOwnerPidLiveness:
                 if reader == "jobs_status":
                     read = api.jobs(action="status", job_id=job.job_id)["status"]
                 elif reader == "jobs_wait":
-                    read = api.jobs(action="wait", job_id=job.job_id, timeout_s=LIVENESS_S)[
+                    read = api.jobs(action="wait", job_id=job.job_id, wait_s=LIVENESS_S)[
                         "status"
                     ]
                 else:
-                    read = api.wait(job.job_id, timeout_s=LIVENESS_S)["status"]
+                    read = api.wait(job.job_id, wait_s=LIVENESS_S)["status"]
         assert read == "interrupted"
 
     @pytest.mark.asyncio
@@ -544,7 +544,7 @@ def _why_the_kill_missed(
 
 class TestScopedKill:
     def _iter(self, monkeypatch, procs):
-        monkeypatch.setattr(proc_kill_mod, "_running_processes", lambda attrs: iter(procs))
+        monkeypatch.setattr(proc_kill_mod, "running_processes", lambda attrs: iter(procs))
 
     def test_kills_only_name_and_token_match(self, monkeypatch):
         token = "sim_1751000000_deadbeef"
@@ -775,7 +775,7 @@ class TestScopedKill:
         def _must_not_scan(attrs):
             raise AssertionError("process table must not be scanned")
 
-        monkeypatch.setattr(proc_kill_mod, "_running_processes", _must_not_scan)
+        monkeypatch.setattr(proc_kill_mod, "running_processes", _must_not_scan)
         assert kill_simulator_by_token("", {"ngspice"}) == 0
         assert kill_simulator_by_token("sim_1_x", set()) == 0
 

@@ -6,6 +6,7 @@ import asyncio
 import copy
 import secrets
 import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
@@ -22,6 +23,8 @@ from pydantic import (
 )
 
 from ltspice_mcp.errors import (
+    CircuitNotFoundError,
+    JobRecordUnreadableError,
     NetlistError,
     PathSecurityError,
     RecipeInvalidError,
@@ -30,6 +33,7 @@ from ltspice_mcp.errors import (
     UnreadableCardError,
     UnsupportedFileError,
     raise_site_code,
+    recovery_hint,
 )
 from ltspice_mcp.lib import (
     NETLIST_SUFFIX_TEXT,
@@ -37,14 +41,18 @@ from ltspice_mcp.lib import (
     now,
     response_budget,
 )
-from ltspice_mcp.lib.asc_document import is_asc
-from ltspice_mcp.lib.continuation import Unfilled
-from ltspice_mcp.lib.deck_prep import resolve_runnable_netlist
+from ltspice_mcp.lib.circuit_checks import (
+    BLOCKING_RULES,
+    CircuitChecks,
+    connectivity_of,
+    run_checks,
+)
+from ltspice_mcp.lib.circuit_file import existing_circuit
+from ltspice_mcp.lib.continuation import Unfilled, cancel_call, mcp_call
+from ltspice_mcp.lib.deck_prep import resolve_runnable_netlist, sheet_export_failure_code
 from ltspice_mcp.lib.deck_staging import (
     DeckStagingError,
     resolve_experiment_paths,
-    stage_deck,
-    verify_staged_manifest,
 )
 from ltspice_mcp.lib.device_names import naming_for
 from ltspice_mcp.lib.experiment_inputs import capture_case_inputs
@@ -72,10 +80,12 @@ from ltspice_mcp.lib.experiment_types import (
 from ltspice_mcp.lib.format import held_to_cap
 from ltspice_mcp.lib.hierarchy import SUPPORTED_FAMILIES, SemanticProfile, unestablished_reason
 from ltspice_mcp.lib.instance_targeting import RECORDING_LINEAGE
+from ltspice_mcp.lib.job_simulator import build_change
 from ltspice_mcp.lib.job_types import TERMINAL_STATUSES
-from ltspice_mcp.lib.lint_rules import RULES_BY_ID, lint_deck, linter_version
+from ltspice_mcp.lib.lint_rules import linter_version
 from ltspice_mcp.lib.native_inputs import NativeCaseValidator
 from ltspice_mcp.lib.native_records import NativeCaseRecord
+from ltspice_mcp.lib.observability import emit_circuit_check_failed
 from ltspice_mcp.lib.pdk_native import (
     NGBEHAVIOR,
     NativeCaseError,
@@ -93,14 +103,18 @@ from ltspice_mcp.lib.recipes import (
     dormant_pointer,
 )
 from ltspice_mcp.lib.recovery_records import CaseAttempt, CaseRecovery, RecoveryError
+from ltspice_mcp.lib.run_preflight import include_snapshots, preflight_deck
 from ltspice_mcp.lib.said_once import Delivery
-from ltspice_mcp.lib.services import cp1252_ltspice, deck_producer, session_ltspice_builds
+from ltspice_mcp.lib.services import (
+    deck_producer,
+    stand_in_reader,
+)
 from ltspice_mcp.lib.sheet_results import NotPlaced, check_request
 from ltspice_mcp.lib.simulator import (
     SIMULATOR_SELECTOR_PATTERN,
     run_ngbehavior,
     simulator_dialect,
-    simulator_library_roots,
+    simulator_selector,
 )
 from ltspice_mcp.lib.simulator_build import Producer, SimulatorExecutable, executable_identity
 from ltspice_mcp.lib.store import Store
@@ -136,7 +150,6 @@ from ltspice_mcp.tools._base import (
     ResponseBudget,
     StrictModel,
     ToolInput,
-    failure_text,
     format_response,
     outcome_of,
     present_job_answer,
@@ -179,6 +192,9 @@ class _CircuitPreparation:
     cases: list[ExperimentCase]
     source: SourceRecord | None
     lint_findings: list[dict[str, Any]]
+    #: What the run's checks found of a circuit that failed before its deck
+    #: was staged, which has no source record to hold it.
+    unstaged_checks: dict[str, Any] | None = None
 
 
 class ExperimentCircuit(StrictModel):
@@ -300,7 +316,8 @@ class ExperimentExecution(StrictModel):
             "Simulator for every case; its family decides the dialect the results are "
             "parsed with. 'family:name' (e.g. 'ltspice:xvii') runs a named executable. "
             "inspect capabilities lists those and which simulators a run can select. "
-            "Defaults to the server's default simulator."
+            "Without it a run uses the server's default (default_simulator in inspect "
+            "capabilities), whose build [simulator] path sets."
         ),
     )
 
@@ -309,26 +326,7 @@ class AnalysisPerRun(analyze.CappedPerRunLimit):
     # The limit and its cap are analyze_results' own, never a copy of its
     # number: the attached block is handed straight to that tool, so a bound
     # this schema held to and the tool's could not drift apart.
-    cursor: str | None = Field(
-        default=None,
-        description=(
-            "Refused when set: nothing has been paged at submission. Page the "
-            "finished analysis with analyze_results."
-        ),
-    )
-
-    @field_validator("cursor")
-    @classmethod
-    def _nothing_paged_yet(cls, value: str | None) -> str | None:
-        # Refused here rather than after every run, when the analysis would
-        # decode it and fail: fixing the block then changes the request, so
-        # the retry would run every case again.
-        if value is not None:
-            raise ValueError(
-                "an attached analysis has no page to resume at submission; leave "
-                "cursor unset and page the finished analysis with analyze_results"
-            )
-        return value
+    pass
 
 
 class AnalysisInclude(NotedModel):
@@ -402,8 +400,8 @@ class AttachedAnalysis(
     group_by: list[str] = Field(
         default_factory=list,
         description=(
-            "Split reductions along these dimensions: 'circuit', or the name of "
-            "a parameter varied by a variation or within a run."
+            "Split reductions by: 'circuit', an assigned parameter, or a .step "
+            "axis, whose every step is read unless step is set."
         ),
     )
     include: Annotated[
@@ -511,6 +509,12 @@ class RunExperimentsInput(ToolInput):
             payload["execution"].pop("results_beside_sheet", None)
         if self.analyze is not None and self.analyze.other_raw is None:
             payload["analyze"].pop("other_raw", None)
+        # include.per_run took a cursor, always null at submission, when
+        # requests with per_run were recorded: their bytes carry it.
+        if self.analyze is not None:
+            per_run = (payload["analyze"].get("include") or {}).get("per_run")
+            if isinstance(per_run, dict):
+                per_run["cursor"] = None
         # A random entry's sample_start came after random requests were
         # recorded; at its default it starts the samples where they always did.
         # A pdk_native entry keeps its sample_start: it had the field from its
@@ -620,8 +624,9 @@ class RunExperimentsInput(ToolInput):
     suppress: list[str] = Field(
         default_factory=list,
         description=(
-            "Lint rule_ids to drop, taken from the rule_id of a finding already "
-            "reported. Narrower than lint:'warn': everything else still blocks."
+            "Lint or circuit-check rule_ids to drop, taken from the rule_id of a "
+            "finding already reported. Narrower than lint:'warn': every other "
+            "blocking lint finding still blocks; a circuit check never blocks."
         ),
     )
     allow_live_includes: bool = Field(
@@ -675,7 +680,10 @@ class RunExperimentsInput(ToolInput):
         "numbers rather than reasoning it out. Quick runs return results inline; "
         "longer ones return a receipt to follow with 'jobs'. Every job is recorded "
         "on disk; pass your own request_id to make a retry replay the same job "
-        "instead of running a new one."
+        "instead of running a new one. Each run also reports a sheet's open pins and "
+        "loose wire ends and the deck's dangling nodes and floating nets, with their "
+        "places (circuit_checks); they never stop it. Drawing rules and the syntax "
+        "check are verify_circuit's."
     ),
     input_model=RunExperimentsInput,
     annotations=NEW_WORK_ANNOTATIONS,
@@ -794,10 +802,13 @@ async def handle_run_experiments(
         async def stage_decks() -> StagedDecks:
             cases: list[ExperimentCase] = []
             sources: list[SourceRecord] = []
+            unstaged_checks: dict[str, dict[str, Any]] = {}
             preparations = await asyncio.gather(
                 *(
-                    _prepare_circuit(circuit_input, args, state, simulator, job_id, reader)
-                    for circuit_input in circuit_inputs
+                    _prepare_circuit(
+                        circuit_input, given.path, args, state, simulator, job_id, reader
+                    )
+                    for circuit_input, given in zip(circuit_inputs, args.circuits, strict=True)
                 ),
                 # Admission can refuse a frozen-input capture. Wait for every
                 # staging worker before the coordinator cleans an unclaimed tree.
@@ -809,6 +820,8 @@ async def handle_run_experiments(
                 lint_by_circuit[preparation.circuit_id] = preparation.lint_findings
                 if preparation.source is not None:
                     sources.append(preparation.source)
+                if preparation.unstaged_checks is not None:
+                    unstaged_checks[preparation.circuit_id] = preparation.unstaged_checks
                 id_note = id_notes.get(preparation.circuit_id)
                 for case in preparation.cases:
                     case.run_index = len(cases)
@@ -821,14 +834,20 @@ async def handle_run_experiments(
                     "completeness_mismatch",
                     f"Prepared {len(cases)} cases but variation expansion declared {projected}",
                 )
-            return StagedDecks(cases=cases, sources=sources)
+            return StagedDecks(cases=cases, sources=sources, unstaged_checks=unstaged_checks)
 
         analysis_request = args.strip_presentation()["analyze"]
         # Identified once, before the request gate and after every cheap check
         # (the first identification in a process digests the executable): the
         # gate's replay check compares it with what a recorded job ran on, and
         # a new job records it.
-        executable, reader = await asyncio.to_thread(_job_reader, state, simulator)
+        executable, reader, build_notes = await asyncio.to_thread(
+            _job_reader_and_build_note,
+            state,
+            simulator,
+            args.execution.simulator,
+            [circuit.path for circuit in circuit_inputs],
+        )
         runner = state.runners.get_experiment_runner(
             loop=asyncio.get_running_loop(),
             simulator_class=simulator,
@@ -858,6 +877,7 @@ async def handle_run_experiments(
             analysis_callback=(
                 attached_analysis_callback(state) if analysis_request is not None else None
             ),
+            observations=build_notes,
         )
         receipt = await asyncio.shield(runner.submit(request))
         # Holding the receipt means the cases are live and durable: submission
@@ -1022,14 +1042,31 @@ async def handle_run_experiments(
     except (SimulationError, ResultError, DeckStagingError, OSError, ValueError) as exc:
         return await _error_response(
             args.request_id,
-            code=raise_site_code(exc) or "submission_failed",
             failure=exc,
-            stage="submission",
-            retryable=True,
-            commit_state="not_started",
             budget=budget,
             state=state,
+            **_submission_failure(exc),
         )
+
+
+def _submission_failure(exc: Exception) -> dict[str, Any]:
+    """How a failure before the job runs is reported: as a submission that
+    did not start, unless the request_id names a job whose record is there and
+    could not be read. That job is recorded, so it is neither run again nor
+    reported absent (``resolve_recorded_job``)."""
+    if isinstance(exc, JobRecordUnreadableError):
+        return {
+            "code": exc.code,
+            "stage": "resolution",
+            "retryable": exc.transient,
+            "commit_state": "committed",
+        }
+    return {
+        "code": raise_site_code(exc) or "submission_failed",
+        "stage": "submission",
+        "retryable": True,
+        "commit_state": "not_started",
+    }
 
 
 async def _render_static_run_receipt(
@@ -1075,14 +1112,44 @@ def _job_reader(
     )
 
 
+def _job_reader_and_build_note(
+    state: SessionState, simulator: type, requested: str | None, circuits: list[Path]
+) -> tuple[SimulatorExecutable | None, Producer, tuple[dict[str, Any], ...]]:
+    """``_job_reader``, and the ``build_differs_from_last_job`` observation
+    for ``circuits`` (``job_simulator.build_change``), in one thread hop.
+
+    ``requested`` is the request's ``execution.simulator``. A request that
+    names a build by selector (``ltspice:xvii``) chose it and gets no
+    observation; one that names none, or only a family, is told when a
+    circuit's last job ran another build. Blocking: call off the loop."""
+    executable, reader = _job_reader(state, simulator)
+    if requested is not None and ":" in requested:
+        return executable, reader, ()
+    offered = state.offered_simulators
+    note = build_change(
+        circuits, simulator_selector(simulator, offered), executable, offered, state.working_dir
+    )
+    return executable, reader, (note,) if note is not None else ()
+
+
 def _recorded_spelling(reader: Producer) -> bool | None:
     """The spelling a job records for its decks' reader, which each run's raw
     is held to (``ExperimentJob.deck_names_xvii``); None for no LTspice."""
     return naming_for(reader).xvii if reader.family == "ltspice" else None
 
 
+#: What a missing circuit file's failure tells the caller to correct: the
+#: argument, and the call that takes it. The job's status and wait replies
+#: carry the same text, so it writes the call rather than an argument those
+#: replies do not take.
+CIRCUIT_PATH_TO_CORRECT = "`circuits[].path`: " + mcp_call(
+    "run_experiments", {"circuits": [{"path": Unfilled("an existing circuit file")}]}
+)
+
+
 async def _prepare_circuit(
     circuit_input: CircuitDeck,
+    given: str,
     args: RunExperimentsInput,
     state: SessionState,
     simulator: type,
@@ -1091,7 +1158,8 @@ async def _prepare_circuit(
 ) -> _CircuitPreparation:
     """Stage, lint, and materialize one circuit with isolated failures.
 
-    The circuit's path is the one admission resolved."""
+    The circuit's path is the one admission resolved; ``given`` is the path
+    as the caller wrote it."""
     circuit_id = circuit_input.circuit_id
     source_path = circuit_input.path
     native = _native_family(circuit_id, args.variations)
@@ -1099,15 +1167,22 @@ async def _prepare_circuit(
     mode = run_ngbehavior(simulator, NGBEHAVIOR if native is not None else None)
     expected_count = projected_case_count(circuit_id, args.variations)
     runnable: Path | None = None
+    sheet: bytes | None = None
+    checks: CircuitChecks | None = None
     expanded: list[ExpandedCase] | None = None
     source: SourceRecord | None = None
     findings: list[dict[str, Any]] = []
     cases: list[ExperimentCase] = []
     try:
-        if not await asyncio.to_thread(source_path.is_file):
-            raise FileNotFoundError(f"Circuit file not found: {source_path}")
+        # A path not absolute is taken from the session's relative base, as
+        # admission resolved it (``pathutil.resolve_safe_path``).
+        await asyncio.to_thread(
+            existing_circuit, source_path, given, state.relative_base(), CIRCUIT_PATH_TO_CORRECT
+        )
         await state.note_recent_circuit(source_path)
-        runnable = await resolve_runnable_netlist(source_path, state, simulator=simulator)
+        resolved = await resolve_runnable_netlist(source_path, state, simulator=simulator)
+        sheet = resolved.sheet
+        runnable = resolved.path
         paths = await asyncio.to_thread(
             resolve_experiment_paths,
             state.working_dir,
@@ -1121,60 +1196,29 @@ async def _prepare_circuit(
             # ngspice's Windows file reader cannot open the long paths produced
             # by the full PDK layout. Compact only the audited pinned models.
             compact_digests = frozenset((await asyncio.to_thread(profile_pins)).values())
-        # A micro sign spelled 'u' changes what a value means only to an
-        # LTspice that decodes decks as cp1252, so only then is it reported.
-        # Off the loop: the answer may read the program file (its version
-        # resource) and scans the recorded runs.
-        cp1252_reader = await asyncio.to_thread(
-            cp1252_ltspice, state, await asyncio.to_thread(executable_identity, simulator)
-        )
-        staged = await asyncio.to_thread(
-            stage_deck,
+        # Staged and linted as every check of whether a run starts a deck
+        # stages and lints it (run_preflight). A refusal fails the circuit
+        # below, whatever 'lint' is.
+        preflight = await asyncio.to_thread(
+            preflight_deck,
+            state,
             runnable,
-            paths.staging_root,
-            state.allowed_paths(),
-            # A schematic is simulated through an exported netlist, so without
-            # this the manifest describes only that export — and re-exporting is
-            # exactly what a replay skips, leaving an edited .asc invisible to
-            # every check made over this record.
             origin=source_path,
-            dialect=dialect,
+            staging_root=paths.staging_root,
+            simulator=simulator,
+            reader=reader,
+            ngbehavior=mode,
             allow_live_includes=args.allow_live_includes,
+            suppress=args.suppress,
+            lint=args.lint != "off",
             windows_paths=paths.windows_native,
             compact_digests=compact_digests,
-            # LTspice's own .asc netlister appends a .lib pointing into the
-            # install's model library on every schematic with a MOSFET on it,
-            # so without this no transistor sheet stages under a sandbox that
-            # leaves the install out. Resolved per run from the simulator this
-            # job uses.
-            simulator_roots=await asyncio.to_thread(simulator_library_roots, simulator),
-            cp1252_reader=cp1252_reader,
-            stated_builds=await asyncio.to_thread(session_ltspice_builds, state),
         )
-        findings = (
-            []
-            if args.lint == "off"
-            else await asyncio.to_thread(
-                lint_deck,
-                staged.text,
-                staged.staged_deck,
-                dialect,
-                simulator,
-                suppress=args.suppress,
-                # The staged closure's own snapshots: on a Windows-native
-                # staging route the deck's rewritten references cannot be
-                # re-read from the Linux side, and a model defined in an
-                # include must not lint as missing.
-                includes=[
-                    (included.staged_path, included.text, included.codec)
-                    for included in staged.includes
-                ],
-                ngbehavior=mode,
-                codec=staged.codec,
-                cp1252_reader=cp1252_reader,
-                reader=reader,
-            )
-        )
+        if preflight.refusal is not None:
+            raise preflight.refusal
+        staged = preflight.staged
+        assert staged is not None
+        findings = preflight.findings
         source = SourceRecord(
             circuit=circuit_id,
             path=source_path,
@@ -1189,10 +1233,7 @@ async def _prepare_circuit(
             dialect=dialect,
             lint_findings=findings,
         )
-        observations = [
-            *staged.observations,
-            *await asyncio.to_thread(verify_staged_manifest, staged.manifest),
-        ]
+        observations = preflight.observations
         deck = CircuitDeck(
             circuit_id=circuit_id,
             path=staged.staged_deck,
@@ -1213,6 +1254,24 @@ async def _prepare_circuit(
             family=reader.family,
             record_source_lineage=native is not None or args.execution.recoverable,
         )
+        # The mechanical checks of what runs, whatever 'lint' is: the sheet
+        # the export read, and the staged deck as the run's reader reads it
+        # (a QSPICE or Xyce deck as LTspice reads one, which they say).
+        checks = await asyncio.to_thread(
+            _checked,
+            circuit_id,
+            source_path,
+            _run_checks,
+            state,
+            source_path,
+            sheet,
+            staged,
+            deck.semantic_profile,
+            args.suppress,
+            None,  # deck_missing: a deck was staged
+            reader,  # stands_in_for, when the run's reader has no profile
+        )
+        source.checks = checks.record()
         # A recoverable run records its cards' sources by the hierarchy
         # reader's rules; refuse before any case exists, as other recovery
         # refusals do, rather than fail each case.
@@ -1227,12 +1286,11 @@ async def _prepare_circuit(
             max_cases=state.config.max_experiment_cases,
             validate_applies_to=False,
         )
-        blocking = [
-            finding
-            for finding in findings
-            if RULES_BY_ID[finding["rule_id"]].disposition == "blocking"
+        blocking = preflight.blocking
+        stopped = [
+            finding for finding in checks.findings if finding["rule_id"] in BLOCKING_RULES
         ]
-        if args.lint == "block" and blocking:
+        if args.lint == "block" and (blocking or stopped):
             _append_terminal_cases(
                 cases,
                 circuit_id=circuit_id,
@@ -1242,7 +1300,8 @@ async def _prepare_circuit(
                 status="skipped",
                 code="lint_blocked",
                 message=(
-                    f"{len(blocking)} blocking lint finding(s) prevented simulator submission"
+                    f"{len(blocking) + len(stopped)} blocking lint finding(s) prevented "
+                    "simulator submission"
                 ),
                 observations=observations,
                 expanded_cases=expanded,
@@ -1255,6 +1314,17 @@ async def _prepare_circuit(
                 staged.staged_deck.parent,
             )
             native_validator = NativeCaseValidator(staged, paths.staging_root)
+            checks = await asyncio.to_thread(
+                _checked,
+                circuit_id,
+                source_path,
+                _check_cases,
+                checks,
+                staged,
+                materialized,
+                native is not None,
+            )
+            source.checks = checks.record()
             lineage_root = (
                 await asyncio.to_thread(Store(state.working_dir).run_dir, job_id, simulator)
                 if args.execution.recoverable
@@ -1313,6 +1383,7 @@ async def _prepare_circuit(
     except NativeRequestError:
         raise
     except (
+        CircuitNotFoundError,
         NetlistError,
         VariationError,
         DeckStagingError,
@@ -1321,6 +1392,29 @@ async def _prepare_circuit(
         ValueError,
     ) as exc:
         code, message = _circuit_error(exc, source_path)
+        if checks is None:
+            # Failed before the checks ran: a sheet whose export failed is
+            # still checked on the bytes the export read.
+            exported = runnable is not None or sheet is None
+            checks = await asyncio.to_thread(
+                _checked,
+                circuit_id,
+                source_path,
+                _run_checks,
+                state,
+                source_path,
+                sheet,
+                None,
+                None,
+                args.suppress,
+                (
+                    ("staging_failed", "No deck was staged, so the deck checks did not run.")
+                    if exported
+                    else ("export_failed", "The export failed, so the deck checks did not run.")
+                ),
+            )
+        if source is not None:
+            source.checks = checks.record()
         _append_terminal_cases(
             cases,
             circuit_id=circuit_id,
@@ -1344,6 +1438,109 @@ async def _prepare_circuit(
         cases=cases,
         source=source,
         lint_findings=findings,
+        unstaged_checks=checks.record() if source is None and checks is not None else None,
+    )
+
+
+def _case_includes(staged: Any, variant: Any) -> tuple[list[tuple[Path, str, str]], bool]:
+    """The includes a case reads, each copy it wrote in the place of the file
+    it copies and under the copy's own path, as the case's deck names it;
+    and whether a copy differs from the staged file in what is connected
+    (``connectivity_of``). Blocking."""
+    copies = {origin: copy for copy, origin in variant.copied_from}
+    names = _copy_names(variant)
+    read = [
+        (included, copy, copy.read_bytes().decode(included.codec) if copy is not None else None)
+        for included in staged.includes
+        for copy in [copies.get(included.staged_path.resolve())]
+    ]
+    differs = any(
+        text is not None and connectivity_of(text, names) != connectivity_of(included.text)
+        for included, _copy, text in read
+    )
+    return [
+        (included.staged_path, included.text, included.codec)
+        if copy is None or text is None
+        else (copy, text, included.codec)
+        for included, copy, text in read
+    ], differs
+
+
+def _copy_names(variant: Any) -> dict[str, str]:
+    """The file name of each include the case copied, to the name of the
+    staged file it copies (``connectivity_of``)."""
+    return {copy.name: origin.name for copy, origin in variant.copied_from}
+
+
+def _checked(
+    circuit_id: str,
+    source_path: Path,
+    check: Callable[..., CircuitChecks],
+    *args: Any,
+) -> CircuitChecks:
+    """The one place a run calls its checks of a circuit: ``check(*args)``,
+    or, should it raise, a ``check_failed`` row in their place, with the
+    error logged. A check that fails never stops the run. Blocking."""
+    try:
+        return check(*args)
+    except Exception as exc:
+        emit_circuit_check_failed(circuit_id, source_path, exc)
+        failed = CircuitChecks()
+        failed.not_checked.append(
+            {
+                "check": "circuit_checks",
+                "reason": "check_failed",
+                "detail": "The checks of this circuit stopped on an error, so none is "
+                f"reported: {type(exc).__name__}: {exc}",
+            }
+        )
+        return failed
+
+
+def _check_cases(
+    checks: CircuitChecks, staged: Any, materialized: Sequence[Any], every_case: bool
+) -> CircuitChecks:
+    """``checks`` with each case of ``materialized`` checked on its own that
+    reads what is connected otherwise than its circuit's deck does (every
+    case, when ``every_case``: a ``pdk_native`` case's deck is the profile's).
+    Blocking."""
+    base = connectivity_of(staged.text)
+    for variant in materialized:
+        case_includes, differs = _case_includes(staged, variant)
+        if (
+            every_case
+            or differs
+            or connectivity_of(variant.text, _copy_names(variant)) != base
+        ):
+            checks.add_case(variant.case_id, variant.text, case_includes)
+    checks.settle([variant.case_id for variant in materialized])
+    return checks
+
+
+def _run_checks(
+    state: SessionState,
+    source_path: Path,
+    sheet: bytes | None,
+    staged: Any,
+    reader: SemanticProfile | None,
+    suppress: list[str],
+    deck_missing: tuple[str, str] | None = None,
+    stands_in_for: Producer | None = None,
+) -> CircuitChecks:
+    """``circuit_checks.run_checks`` on one circuit of a run, read by
+    ``reader``, or, when there is none, as LTspice stands in for
+    ``stands_in_for`` (``stand_in_reader``). Blocking."""
+    if reader is None and stands_in_for is not None:
+        reader = stand_in_reader(state, stands_in_for)
+    return run_checks(
+        source=source_path,
+        sheet=sheet,
+        deck=staged.text if staged is not None else None,
+        includes=include_snapshots(staged) if staged is not None else [],
+        reader=reader,
+        resolver=state.symbols.for_sheet(source_path) if sheet is not None else None,
+        suppress=suppress,
+        deck_missing=deck_missing,
     )
 
 
@@ -1410,6 +1607,12 @@ def _attached_analysis_payload(job_id: str, request: dict[str, Any]) -> dict[str
     }
     include = request.get("include")
     if include is not None:
+        # The recorded request keeps include.per_run's cursor key, always
+        # null (strip_presentation); analyze_results no longer takes it.
+        include = copy.deepcopy(include)
+        per_run = include.get("per_run")
+        if isinstance(per_run, dict):
+            per_run.pop("cursor", None)
         payload["include"] = include
     return payload
 
@@ -1683,12 +1886,19 @@ def _append_terminal_cases(
 
 
 def _circuit_error(exc: Exception, source_path: Path) -> tuple[str, str]:
-    if isinstance(exc, (VariationError, DeckStagingError, MismatchPlanError, UnreadableCardError)):
+    if isinstance(
+        exc,
+        (
+            CircuitNotFoundError,
+            VariationError,
+            DeckStagingError,
+            MismatchPlanError,
+            UnreadableCardError,
+        ),
+    ):
         return exc.code, str(exc)
-    if is_asc(source_path) and isinstance(exc, SimulationError):
-        return "asc_export_unavailable", str(exc)
-    if isinstance(exc, FileNotFoundError):
-        return "source_not_found", str(exc)
+    if (code := sheet_export_failure_code(source_path, exc)) is not None:
+        return code, str(exc)
     return "submission_failed", str(exc)
 
 
@@ -1766,20 +1976,22 @@ def submission_error_payload(
     stage: str,
     retryable: bool,
     commit_state: Literal["not_started", "committed", "unknown"],
-    hint: str,
+    hint: str | None,
 ) -> dict[str, Any]:
     """The receipt-shaped payload for a call that produced no job.
 
     Public because a submission can now fail outside this handler: the Python
     API's detached mode spawns a process to submit, and a failure there has to
     reach the caller in the same shape as a failure here. ``hint`` is the
-    message followed by the failure's recovery step (``failure_text``), as a
-    jobs refusal says it; there is no default, so no caller can leave the step
-    out by not asking for it.
+    failure's recovery step (``errors.recovery_hint``), as a jobs refusal says
+    it, and None for a failure with none, whose message names its way on;
+    there is no default, so no caller can leave the step out by not asking
+    for it.
     """
     data = _empty_payload(request_id)
     data.update(
         {
+            # Left out by the reply rule when the failure has no recovery step.
             "hint": hint,
             "error": {
                 "code": code,
@@ -1805,7 +2017,7 @@ async def _error_response(
     state: SessionState,
 ) -> types.CallToolResult:
     """A refusal before any job exists, hinted with ``failure``'s recovery
-    step from the one table every surface reads (``failure_text``)."""
+    step from the one table every surface reads (``errors.recovery_hint``)."""
     data = submission_error_payload(
         request_id,
         code=code,
@@ -1813,7 +2025,7 @@ async def _error_response(
         stage=stage,
         retryable=retryable,
         commit_state=commit_state,
-        hint=failure_text(failure, state),
+        hint=recovery_hint(failure, state.sandbox_guidance),
     )
     return await _render_static_run_receipt(data, budget, state, is_error=True)
 
@@ -1875,9 +2087,15 @@ async def _post_submit_error_response(
         data.update(handles)
     data["replayed"] = receipt.replayed
     route = (
-        f"The experiment is committed. Use jobs(status) with job_id "
-        f"{job.job_id} to follow it, or jobs(cancel) with that job_id and its "
-        f"control_token to stop it."
+        "The experiment is committed. "
+        f"{mcp_call('jobs', {'action': 'status', 'job_id': job.job_id})} follows it, and "
+        + cancel_call(
+            job.job_id,
+            receipt.control_token
+            if receipt.control_token is not None
+            else Unfilled("its control_token"),
+        )
+        + " stops it."
     )
     data["hint"] = route
     data["error"] = {

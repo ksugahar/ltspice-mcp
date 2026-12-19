@@ -27,6 +27,7 @@ from ltspice_mcp.config import ServerConfig
 from ltspice_mcp.errors import ResultError
 from ltspice_mcp.lib import result_kinds, services
 from ltspice_mcp.lib.experiment_runner import ExperimentRunner, live_run_progress
+from ltspice_mcp.lib.lint_rules import RULES_BY_ID
 from ltspice_mcp.lib.native_execution import observe_simulator
 from ltspice_mcp.lib.parser_service import load_artifacts_sync
 from ltspice_mcp.lib.simulator import detect_simulators
@@ -344,7 +345,7 @@ async def test_each_run_records_the_ngspice_build_that_ran_it(
         ngspice_state,
     )
     assert runs.structured_content is not None
-    (row,) = runs.structured_content["items"]
+    (row,) = runs.structured_content["runs"]["items"]
     # Asked directly, as the native statistics path asks it (-n --version).
     installed = await asyncio.to_thread(
         observe_simulator, ngspice_state.available_simulators["ngspice"]
@@ -986,8 +987,8 @@ async def test_job_status_reports_result_files_that_exist(
         include={"provenance": True},
     )
     (hashes,) = analysis["source_hashes"]
-    assert Path(hashes["raw_path"]).exists()  # noqa: ASYNC240
-    assert Path(hashes["log_path"]).exists()  # noqa: ASYNC240
+    assert Path(hashes["raw"]).exists()  # noqa: ASYNC240
+    assert Path(hashes["log"]).exists()  # noqa: ASYNC240
     assert hashes["raw_sha256"]
 
 
@@ -1033,7 +1034,7 @@ async def test_a_four_in_batch_mode_is_reported_skipped_where_ngspice_says_so(
     # Whatever a version writes, a line it starts with ".fourier" is the
     # notice and must be read as one.
     (hashes,) = data["source_hashes"]
-    log = Path(hashes["log_path"])
+    log = Path(hashes["log"])
     written = "".join(
         p.read_text(errors="replace")
         for p in (log, log.with_suffix(".exe.log"))
@@ -1084,7 +1085,8 @@ async def test_tran_meas_in_batch_mode_runs_and_reports_the_skip(
     assert finding["rule_id"] == "meas-ngspice-batch"
     assert finding["severity"] == "warning"
     assert finding["subject"] == "vfinal"
-    assert "batch mode" in finding["evidence"]["reason"]
+    assert "reason" not in finding["evidence"]
+    assert receipt["hint"].count(f"meas-ngspice-batch: {RULES_BY_ID['meas-ngspice-batch'].remedy}") == 1
 
     data = await _analyze(
         ngspice_state,
@@ -1333,7 +1335,7 @@ async def test_an_unbounded_case_reports_progress_while_it_runs(
         ngspice_state,
     )
     waited = await handle_jobs(
-        JobsInput.model_validate({"action": "wait", "job_id": first["job_id"], "timeout_s": 60}),
+        JobsInput.model_validate({"action": "wait", "job_id": first["job_id"], "wait_s": 60}),
         ngspice_state,
     )
     final = waited.structured_content
@@ -1512,3 +1514,87 @@ async def test_simulator_draws_give_each_sample_ngspice_draws_of_its_own(
         assert every["2m", sample][0] == pytest.approx(2 * every["1m", sample][0], rel=1e-9)
         assert every["2m", sample][1] == every["1m", sample][1]
     assert alone == {("1m", 1): every["1m", 1]}
+
+
+#: A 1.8 V regulator whose load steps from 1 mA to 100 mA in 1 us at 100 us.
+#: VSENSE carries the load current, as ngspice saves no current-source current.
+_LDO_LOAD_STEP = """* LDO 3.3 V in, 1.8 V out, 2.2 uF output, 22 pF feed-forward, load step
+.param COUT=2.2u RESR=10m
+.param R1=100k R2=100k CFF=22p
+VIN in 0 DC 3.3 AC 0
+VREF ref 0 DC 0.9
+EEA ea 0 ref fbi 100
+REA ea eaf 1k
+CEA eaf 0 159.15p
+BG gx 0 V = max(0, min(V(in), V(in) - 1.25 - V(eaf)))
+RO gx gate 1k
+CG gate 0 79.6p
+MP out gate in in PPASS W=20000u L=10u
+.model PPASS PMOS LEVEL=1 VTO=-0.7 KP=100u LAMBDA=0.05
+R1 out fb {R1}
+CFF out fb {CFF}
+R2 fb 0 {R2}
+VINJ fbi fb DC 0
+COUT out esr {COUT}
+RESR esr 0 {RESR}
+VSENSE out ld DC 0
+ILOAD ld 0 PULSE(1m 100m 100u 1u 1u 1 2)
+.tran 10n 300u 0 10n
+.end
+"""
+
+
+async def test_a_load_step_is_read_from_the_level_before_it(
+    ngspice_state: SessionState, work_dir: Path
+):
+    """The regulator's output, read through the load current: the values were
+    read off ngspice's raw record independently of the server. The output
+    rests 17.35 mV low after the step, more than the band around its level
+    before, so it does not recover to that level."""
+    net = _write(work_dir, "ldo_load_step.cir", _LDO_LOAD_STEP)
+    receipt = await _run_one(ngspice_state, "ng-ldo-load-step", net)
+    disturbance = {
+        "metric": "transient_response",
+        "signal": "V(out)",
+        "mode": "disturbance",
+        "input": "I(VSENSE)",
+    }
+    step = {"metric": "transient_response", "signal": "V(out)", "mode": "step"}
+    data = await _analyze(
+        ngspice_state,
+        receipt["job_id"],
+        [
+            {"key": "dip", **disturbance},
+            {"key": "from_50u", **disturbance, "window": {"start": "50u"}},
+            {"key": "short", **disturbance, "window": {"end": "101u"}},
+            {"key": "of_final", **disturbance, "band_pct": 1, "band_of": "final_value"},
+            {"key": "step", **step, "input": "I(VSENSE)", "window": {"start": "50u"}},
+        ],
+        include={"fields": ["value"]},
+    )
+    assert "failures" not in data, data["failures"]
+    rows = {key: entry["values"][0]["value"] for key, entry in data["results"].items()}
+    for key in ("dip", "from_50u"):
+        row = rows[key]
+        assert row["event_time"] == pytest.approx(100.0e-6, abs=0.02e-6)
+        assert row["level_before"] == pytest.approx(1.80906, abs=1e-5)
+        assert row["final_value"] == pytest.approx(1.79171, abs=1e-5)
+        assert row["deviation"] == pytest.approx(17.35e-3, abs=0.01e-3)
+        assert row["undershoot"] == row["deviation"]
+        assert row["band"] == pytest.approx(0.347e-3, abs=0.001e-3)
+        assert row["settling_time"] == pytest.approx(7.9e-6, abs=0.1e-6)
+        assert row["recovery_time"] is None
+        assert "not_in_band_at_end" in row["quality"]
+    # Cut 1 us after the step: the dip in the window is 11.66 mV below the
+    # level before, and the output enters the band too near the end of the
+    # window for its final level to support a settling time.
+    short = rows["short"]
+    assert short["deviation"] == pytest.approx(11.66e-3, abs=0.01e-3)
+    assert short["settling_time"] is None
+    assert "settling_dwell_near_window_end" in short["quality"]
+    of_final = rows["of_final"]
+    assert of_final["band"] == pytest.approx(17.92e-3, abs=0.01e-3)
+    assert of_final["settling_time"] is None and of_final["recovery_time"] is None
+    assert "deviation_inside_band" in of_final["quality"]
+    assert rows["step"]["event_from"] == "input"
+    assert rows["step"]["settling_time"] == pytest.approx(7.89e-6, abs=0.05e-6)

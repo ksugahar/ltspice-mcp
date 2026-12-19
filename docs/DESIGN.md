@@ -43,7 +43,7 @@ Later, the server will work with xschem for IC design. No date is set.
 
 ## The two surfaces
 
-A tool call `run_experiments(...)` and the Python call `api.run_experiments(...)` take the same arguments. They run the same validation and the same operation. The Python API and the tools are one contract.
+A tool call `run_experiments(circuits=[{"path": "rc.cir"}])` and the Python call `api.run_experiments(circuits=[{"path": "rc.cir"}])` take the same arguments. They run the same validation and the same operation. The Python API and the tools are one contract.
 
 A script gets complete results, numpy arrays and exceptions. A reply to a script has no size limit. A tool is for one intent whose reply the agent uses as it is. Python is for loops, for combining runs and for math on traces.
 
@@ -59,7 +59,7 @@ An agent adds a resistor at (320, 160) and draws a wire from its pin to an op-am
 
 There is no automatic router and no automatic layout. An automatic router gives a drawing that is hard to read, and a person must read the schematic later.
 
-The server supplies the geometry. `inspect(kind="symbol")` returns the pins and the bounding box of a symbol before the agent places it. The server checks a proposed route by LTspice's rules for which points of a sheet are one net, and returns the conflicts.
+The server supplies the geometry. `inspect(queries=[{"kind": "symbol", "name": <name>}])` returns the pins and the bounding box of a symbol before the agent places it. The server checks a proposed route by LTspice's rules for which points of a sheet are one net, and returns the conflicts.
 
 `verify_circuit` has LTspice export the netlist of a saved sheet, and the server compares that netlist with a reference netlist or schematic. The file on disk is the reference, and an open LTspice window holds a copy. The server uses LTspice's own files and windows, and it does not draw a second schematic format.
 
@@ -97,7 +97,7 @@ Each principle has a short explanation and one case. The first nine are the prin
 
 ### Contents of a reply
 
-- **Mechanical sanity checks are run automatically without needing human/AI direction, catching errors without extra context bloat.** The lint runs on every deck before the simulator starts. A `.param TEMP` line does not set the temperature, so `run_experiments` refuses the deck and names the line.
+- **Mechanical sanity checks are run automatically without needing human/AI direction, catching errors without extra context bloat.** The lint runs on every deck before the simulator starts. A `.param TEMP` line does not set the temperature, so `run_experiments` refuses the deck and names the line. Each run also reports a sheet's open pins and loose wire ends and the deck's dangling nodes and floating nets, with their places.
 - **Analyses return measured values with units, so the AI works from a number and does not spend context on raw waveform data.** Each value carries its unit in its name. The `edges` recipe returns the rise and fall times of a pulse in seconds.
 - **Refusals say how to fix the request, so mistakes usually cost no more than one turn.** A refusal names the field, the place and the way round. A misspelled argument is refused with the list of the fields that the tool accepts.
 - **A finding gives its place.** The place is the part, the net, the line or the coordinates. Text drawn across a wire is reported with the anchor of the text and the two ends of the wire.
@@ -122,7 +122,7 @@ In agent development, checks of this kind are called feedback sensors. They repo
 ### Cost of a call
 
 - **A small set of composable tools keeps context use low, with the Python API for anything more complex.** Each tool definition stays in context for every turn. A sweep, a corner set and a Monte Carlo run are three kinds of variation in one tool.
-- **One call for one intent.** The server does the steps between the request and the answer, such as staging, locking, exporting and comparing. `jobs(action="place_beside_sheet")` puts the results of a run where LTspice opens them.
+- **One call for one intent.** The server does the steps between the request and the answer, such as staging, locking, exporting and comparing. `jobs(action="place_beside_sheet", job_id=<job_id>)` puts the results of a run where LTspice opens them.
 - **A small run is fast enough to try.** An agent can then run an experiment in place of a long chain of reasoning. Any work added to a simulation run is weighed against that cost. A script compares small runs with a local baseline.
 - **A function is a tool only when it needs the server's knowledge, stored state or a transaction. If not, it is Python.** A job that continues after the call needs the server, and so does a schematic edit. The mean of a trace is a line of numpy in `run_code`.
 

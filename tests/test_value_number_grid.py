@@ -74,7 +74,7 @@ from ltspice_mcp.lib.stored_values import summaries
 from ltspice_mcp.state import SessionState
 from tests import _ltspice_recorded as rec
 from tests._recorded_grids import Cell, grid
-from tests.conftest import LIVENESS_S, SyncApi, dispatched
+from tests.conftest import LIVENESS_S, SyncApi, inspect_whole
 from tests.ltspice_recorder import INPUTS
 
 GRID = grid("value-number")
@@ -370,7 +370,7 @@ async def _hierarchy_values(
     route states of a value a recorded build reads otherwise
     (``stored_values``). These are the routes that start from the stored file."""
     query = {"kind": "hierarchy", "path": str(deck), "simulator": "ltspice"}
-    reply = await dispatched(state, "inspect", queries=[query])
+    reply = {"results": [await inspect_whole(state, query)]}
     api_reply = await asyncio.to_thread(lambda: SyncApi(state).inspect(queries=[query]))
     found: dict[str, dict[str, float | None]] = {}
     stated: dict[str, list[dict[str, Any]]] = {}
@@ -397,7 +397,9 @@ _BUILD_NAMES = {"ltspice26": "LTspice 26", "ltspice17": "LTspice XVII"}
 def _decoded(cell: Cell, build: str) -> dict[str, Any] | None:
     """The cell's ``decoded`` entry for ``build``: that build reads other text
     than the server from the stored file."""
-    return next((entry for entry in cell.extra.get("decoded", ()) if entry["build"] == build), None)
+    return next(
+        (entry for entry in cell.extra.get("decoded", ()) if entry["build"] == build), None
+    )
 
 
 @pytest.mark.parametrize(("build", "case_id"), _runs())

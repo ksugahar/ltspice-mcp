@@ -22,8 +22,7 @@ heading is refused, listing the section's headings.
   for jobs that outlive a call. You may also make a quick one-off ngspice run
   yourself and read its raw with `analyze_results` (a `path` source) or
   `api.load_raw(path)`.
-- Check a new deck with `verify_circuit` and `checks: ["syntax"]` before a
-  sweep.
+- `verify_circuit` checks syntax and what a run reports in `circuit_checks`.
 - On LTspice, put each scalar you need in the deck as a `.meas` and read it
   back with the `measurements` recipe. On ngspice, read the trace with a
   recipe instead (see the rules below). Use the other recipes for what `.meas`
@@ -37,7 +36,7 @@ heading is refused, listing the section's headings.
 - A reply leaves out every field that says nothing: an empty list or object,
   a null, a false flag. A missing field means checked, with nothing to report,
   so read one with a default (`row.get("assignments", {})`,
-  `page.get("next_cursor")`). What did not run or could not be read is always
+  `reply.get("cut", {})`). What did not run or could not be read is always
   stated.
 
 ## Python or tools
@@ -53,7 +52,7 @@ libraries and this guide; `edit_schematic` edits `.asc` sheets;
 | | Python (`run_code`, or `ltspice_mcp.api`) | Tools |
 |-|-|-|
 | Cost | loops, decisions and trace math in one call; far fewer tokens over many steps | one step per call |
-| Results | complete (every row, numpy arrays, no cursors) | structured replies, paged and budgeted |
+| Results | complete (every row, numpy arrays, no cursors) | replies cut to a target; the page call reads on |
 | Authority | `run_code` has the server's own file and process authority | a path outside `[security] allowed_paths` is refused when that is set |
 | Long jobs | owned by the worker, and stopped by a worker restart unless submitted with `detach=True` | owned by the server |
 | Limits | 60 s per snippet by default (`timeout_s`, held to its cap), one snippet at a time | per-tool caps |
@@ -73,7 +72,7 @@ samples yourself only what no recipe answers.
 - Amplitude and phase at one frequency: `tone`, or `.four` in the deck, read
   with `summary` (guide section 'signals'). `tone` also reads a ratio
   (`V(out)/V(in)`) and each case at its own frequency (`frequency_param`).
-- A step response (rise, overshoot, settling): `transient_response`.
+- Settling after a step, or a load step's dip: `transient_response`.
 - The `.meas` values of each run, failed ones named: `measurements`.
 - A loop's gain and phase margin: `stability`.
 - Which run collapsed its time step, and where: `time_steps` (guide section
@@ -120,7 +119,7 @@ print(compute_signal_stats(t_w, v_w)["mean"])  # weighted by time
 - Take statistics of a transient trace with `compute_signal_stats` and
   `time_weighted_quantiles`, which weight by time; `np.mean` does not (guide
   section 'signals').
-- `ApiValidationError` means bad arguments and `ApiCallError` a failed call.
+- A refused call raises `ApiCallError`, with `.code` and the fix in `.hint`.
   A per-item failure does not raise; it is returned in the data.
 
 Guide section 'python' covers the rest of the API.
@@ -132,8 +131,8 @@ Guide section 'python' covers the rest of the API.
 - Write micro as `u`. LTspice 24 writes µ in UTF-8 and reads it back; LTspice
   XVII misreads that µ and drops the scale, so `23µ` runs as 23.
 - A deck with `.step` writes all its steps to one raw; `analyze_results`
-  reads the first step unless you name `step` or `all_steps`. The
-  `measurements` recipe gives statistics over every step unless you name them.
+  reads the first step unless you name `step`, `all_steps` or a step axis in
+  `group_by`; else `measurements` gives statistics over every step.
 - ngspice has no `.step`, so sweep with `run_experiments` variations. Once a
   deck has a `.save` line, ngspice keeps only what `.save` names. Under this
   server, ngspice skips a top-level `.meas`, so the deck runs but the value is

@@ -85,7 +85,16 @@ from typing import Annotated, Any, Literal, NamedTuple, TypeAlias
 from mcp import types
 from pydantic import BeforeValidator, Field
 
-from ltspice_mcp.errors import InvalidCursorError, PathSecurityError
+from ltspice_mcp.errors import (
+    CircuitNotFoundError,
+    LTSpiceMCPError,
+    NetlistError,
+    PathSecurityError,
+    SimulationError,
+    UnreadableCardError,
+    UnsupportedFileError,
+    recovery_hint,
+)
 from ltspice_mcp.lib import (
     NETLIST_SUFFIX_TEXT,
     NETLIST_SUFFIXES,
@@ -93,10 +102,28 @@ from ltspice_mcp.lib import (
     capabilities,
 )
 from ltspice_mcp.lib.asc_document import is_asc
-from ltspice_mcp.lib.continuation import Unfilled, call_to_continue
-from ltspice_mcp.lib.deck_prep import asc_export_lock, stage_sheet_copy
+from ltspice_mcp.lib.circuit_checks import RULES_OF_CHECK as _RULES_OF_CHECK
+from ltspice_mcp.lib.circuit_checks import (
+    SheetCheck,
+    export_findings,
+    netlist_findings,
+    sheet_findings_of,
+)
+from ltspice_mcp.lib.circuit_checks import check_findings as _check_findings
+from ltspice_mcp.lib.circuit_checks import finding as _finding
+from ltspice_mcp.lib.circuit_checks import rule_finding as _rule_finding
+from ltspice_mcp.lib.circuit_file import existing_circuit
+from ltspice_mcp.lib.continuation import PAGE_CALL
+from ltspice_mcp.lib.deck_prep import (
+    asc_export_lock,
+    runnable_export,
+    sheet_export_failure_code,
+    sheet_export_refusal,
+    stage_sheet_copy,
+)
 from ltspice_mcp.lib.encoding import (
     exported_from_sheet,
+    read_spice_text,
     read_spice_text_with_encoding,
     refused_sheet_mark_note,
 )
@@ -104,11 +131,12 @@ from ltspice_mcp.lib.families import DISPLAY
 from ltspice_mcp.lib.filelock import circuit_file_lock, path_lock
 from ltspice_mcp.lib.hierarchy import SemanticProfile
 from ltspice_mcp.lib.lint_rules import (
-    MEAS_ANGLE_REASON,
     deck_generator,
     definition_sites,
     export_writer,
+    finding_rule_id,
     meas_angle_sites,
+    reported_as,
     rule_severity,
     unreadable_card_sites,
     value_suffix_evidence,
@@ -130,39 +158,46 @@ from ltspice_mcp.lib.netlist_graph import (
     compare_graphs,
     parse_netlist_graph,
 )
+from ltspice_mcp.lib.pointers import remedies, say
 from ltspice_mcp.lib.presenter import SourceStamp, stamp_sources
 from ltspice_mcp.lib.raster import RenderedImage
 from ltspice_mcp.lib.reply_cuts import CUT, ITEMS, NEVER
+from ltspice_mcp.lib.run_preflight import Preflight, Refusal, preflight_deck
 from ltspice_mcp.lib.schematic_scene import (
     WINDOW_ATTRIBUTES,
     Scene,
-    build_scene,
     sheet_view,
 )
-from ltspice_mcp.lib.services import cp1252_ltspice, session_ltspice_builds, session_reader
-from ltspice_mcp.lib.sheet_findings import (
-    RULES,
-    Finding,
+from ltspice_mcp.lib.services import (
+    cp1252_ltspice,
+    deck_producer,
+    request_ltspice,
+    session_ltspice_builds,
+    session_reader,
 )
-from ltspice_mcp.lib.sheet_findings import (
-    findings as sheet_findings,
+from ltspice_mcp.lib.sheet_findings import RULES, Finding
+from ltspice_mcp.lib.simulator import (
+    DEFAULT_FAMILY,
+    family_for,
+    run_ngbehavior,
+    simulator_dialect,
+    simulator_selector,
 )
-from ltspice_mcp.lib.simulator import DEFAULT_FAMILY, family_for
-from ltspice_mcp.lib.simulator_build import executable_identity, is_cp1252_ltspice_build
+from ltspice_mcp.lib.simulator_build import (
+    Producer,
+    executable_identity,
+    is_cp1252_ltspice_build,
+)
 from ltspice_mcp.lib.spice_lex import DefinitionRule, SpiceCard, SpiceLexError, lex_deck
 from ltspice_mcp.lib.spice_lex_ops import (
     MICRO_SIGN_READERS,
     ValueSuffixSite,
     value_suffix_sites,
 )
+from ltspice_mcp.lib.spice_lex_views import card_as_written
 from ltspice_mcp.lib.spice_validator import (
     validate_directive_card,
     validate_netlist_arity,
-    validate_netlist_bias_topology,
-    validate_netlist_dangling_nodes,
-    validate_netlist_directive_refs,
-    validate_netlist_duplicate_params,
-    validate_netlist_repeated_references,
 )
 from ltspice_mcp.lib.stored_values import (
     CP1252_BUILD,
@@ -178,9 +213,11 @@ from ltspice_mcp.lib.stored_values import (
     summaries,
     value_readings,
 )
+from ltspice_mcp.lib.sweep_utils import sanitize_stem
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools._base import (
     CUT_SCHEMA,
+    ENVELOPE_ERROR_SCHEMA,
     FINDING_LIST_CUT,
     FINDING_SCHEMA,
     HINT_SCHEMA,
@@ -210,16 +247,12 @@ from ltspice_mcp.tools._base import (
     open_window_call,
     outcome_of,
     outcome_schema,
-    page_answer,
-    path_denied_text,
-    present_pages,
     present_reply,
-    read_page,
     register_page_reader,
     registry,
     render_scene_artifact,
-    reply_target,
     resolve_reference,
+    resolve_run_simulator,
     safe_path,
     sandboxed,
     sha256_from_open_in_ltspice,
@@ -424,22 +457,22 @@ def parse_failure_warnings(pairs: Sequence[tuple[str, str | None]]) -> list[str]
     ]
 
 
-CHECK_ORDER = ("syntax", "symbols", "export", "layout", "quality", "compare")
+CHECK_ORDER = ("syntax", "symbols", "export", "layout", "quality", "preflight", "compare")
 
 # Applicable checks per file kind. A netlist carries no geometry and no symbol
 # library, so it gets only the text-deck checks — claiming a layout/symbol/export
 # result for it would be manufacturing a finding out of an absent capability.
 # ``quality`` means different things on the two kinds because the two files hold
 # different evidence: geometry hygiene on a sheet, connectivity on a deck.
-_ASC_CHECKS = frozenset({"symbols", "export", "layout", "quality", "compare"})
-_NETLIST_CHECKS = frozenset({"syntax", "quality", "compare"})
+# ``preflight`` reads a sheet through its export, as a run does.
+_ASC_CHECKS = frozenset({"symbols", "export", "layout", "quality", "preflight", "compare"})
+_NETLIST_CHECKS = frozenset({"syntax", "quality", "preflight", "compare"})
 
 FINDINGS_OMITTED_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
         "Present when the reply cut its findings: by rule_id, the findings of that "
-        "rule it left out. Kept beside cut until the next breaking release. Pass "
-        "next_cursor as findings_cursor to read the findings after these."
+        "rule it left out; cut says where to read them."
     ),
     "additionalProperties": {
         "type": "object",
@@ -450,23 +483,11 @@ FINDINGS_OMITTED_SCHEMA: dict[str, Any] = {
                 "description": "Findings of this rule after the ones this reply lists.",
             },
             "total": {"type": "integer", "description": "Every finding of this rule."},
-            "next_cursor": {
-                "type": "string",
-                "description": "Pass as findings_cursor to read the findings after these.",
-            },
         },
-        # next_cursor is absent only when the answer was not kept
-        # (stored_answer.not_kept): the counts still say what was left out.
         "required": ["omitted", "total"],
     },
 }
 
-
-# The sheet rules each check reports, as the registry assigns them.
-_RULES_OF_CHECK: dict[str, tuple[str, ...]] = {
-    check: tuple(rule.rule_id for rule in RULES.values() if rule.check == check)
-    for check in ("symbols", "layout", "quality", "export")
-}
 
 # The attributes the scene lays out, as the notes below name them.
 *_FIRST, _LAST = WINDOW_ATTRIBUTES.values()
@@ -506,6 +527,7 @@ _STAGE_FAILURE_SCHEMA: dict[str, Any] = {
         "error": {"type": "string"},
         "where": {"type": ["string", "null"]},
         "remedy": {"type": ["string", "null"]},
+        "code": {"type": "string"},
     },
     "required": ["stage", "error"],
 }
@@ -1062,42 +1084,24 @@ _OUTPUT_SCHEMA: dict[str, Any] = {
             ),
         },
         "failures": failures_schema(_STAGE_FAILURE_SCHEMA),
+        "error": ENVELOPE_ERROR_SCHEMA,
         "hint": HINT_SCHEMA,
     },
     "required": ["path", "kind", "outcome", "checks_run", "findings", "failures"],
 }
 
 
-def _finding(
-    *,
-    rule_id: str,
-    severity: str,
-    at: dict[str, Any],
-    subject: str,
-    evidence: Any,
-    ok: bool = False,
-) -> dict[str, Any]:
-    """One finding in the shared shape. ``at`` + ``subject`` are always present.
-
-    ``severity`` names an input condition — ``error`` for a fault that breaks
-    the deck, ``warning`` for a real discrepancy, ``observation`` for a fact the
-    model weighs — never a trust verdict.
-    """
-    return {
-        "rule_id": rule_id,
-        "severity": severity,
-        "ok": ok,
-        "evidence": evidence,
-        "at": at,
-        "subject": subject,
-    }
-
-
 def _failure(
-    stage: str, error: str, *, where: str | None = None, remedy: str | None = None
+    stage: str,
+    error: str,
+    *,
+    where: str | None = None,
+    remedy: str | None = None,
+    code: str | None = None,
 ) -> dict[str, Any]:
-    """One requested stage that did not produce its result."""
-    return {"stage": stage, "error": error, "where": where, "remedy": remedy}
+    """One requested stage that did not produce its result; ``code`` is the
+    failure's code where it has one of the shared table."""
+    return {"stage": stage, "error": error, "where": where, "remedy": remedy, "code": code}
 
 
 # ---------------------------------------------------------------------------
@@ -1166,22 +1170,23 @@ class VerifyCircuitInput(ToolInput):
     path: str = Field(
         min_length=1, description=f"Circuit to check: .asc or {NETLIST_SUFFIX_TEXT}."
     )
-    checks: list[Literal["syntax", "symbols", "export", "layout", "quality", "compare"]] | None = (
-        Field(
-            default=None,
-            description=(
-                "Narrow the checks. Default is every check applicable to the "
-                "file type, plus compare whenever 'compare' is given. Use it "
-                "to skip something expensive — 'export' runs LTspice."
-            ),
-        )
+    checks: (
+        list[Literal["syntax", "symbols", "export", "layout", "quality", "preflight", "compare"]]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "Narrow the checks. Default is every check applicable to the "
+            "file type, plus compare whenever 'compare' is given. Use it "
+            "to skip something expensive — 'export' runs LTspice. "
+            "'preflight' stages and lints the deck as a run with no execution does."
+        ),
     )
     compare: VerifyCompareSpec | None = Field(
         default=None,
         description=(
             "Compare this circuit against a reference netlist. Omit when there is "
-            "no reference: the syntax, symbol, export, layout and quality checks "
-            "need no reference to run."
+            "no reference; no other check needs one."
         ),
     )
     render: RenderArgument = Field(
@@ -1207,11 +1212,6 @@ class VerifyCircuitInput(ToolInput):
             "overwrites <name>.net next to the schematic, as LTspice does. "
             "Both report what changed since the last export."
         ),
-    )
-
-    findings_cursor: str | None = Field(
-        default=None,
-        description="A cut entry's next: reads on in the stored answer, checking nothing again.",
     )
 
 
@@ -1240,17 +1240,16 @@ VERIFY_DESCRIPTION = (
 # ---------------------------------------------------------------------------
 
 
-def _analyze_scene(
-    asc_path: Path, state: SessionState, *, checks: Collection[str]
-) -> tuple[Scene, list[Finding]]:
+def _analyze_scene(asc_path: Path, state: SessionState, *, checks: Collection[str]) -> SheetCheck:
     """Build the scene and what the sheet rules of ``checks`` find of it.
 
     Only the rules a requested check reports are run, so a pure render does not
     pay for any.
     """
-    scene = build_scene(asc_path, resolver=state.symbols.for_sheet(asc_path))
     wanted = {rule for check in checks for rule in _RULES_OF_CHECK.get(check, ())}
-    return scene, (sheet_findings(sheet_view(scene), wanted) if wanted else [])
+    return sheet_findings_of(
+        asc_path.read_bytes(), asc_path, state.symbols.for_sheet(asc_path), wanted
+    )
 
 
 def _scratch_dir(state: SessionState, name: str) -> Path:
@@ -1340,7 +1339,7 @@ async def _export_reference(
     reference: Path, staging: Path, state: SessionState
 ) -> ReferenceNetlist:
     """Stage an ``.asc`` reference in ``staging`` and export it with LTspice."""
-    simulator_cls = state.available_simulators.get("ltspice")
+    simulator_cls = request_ltspice(state)
     if simulator_cls is None:
         return ReferenceNetlist(
             None,
@@ -1400,37 +1399,6 @@ def _lexed_deck(text: str) -> _LexedDeck:
     return _LexedDeck(
         cards=result.cards,
         notes=[f"netlist lexer: {note}" for note in result.warnings],
-    )
-
-
-def _rule_finding(
-    issue: dict[str, object], path: Path, *, rule_id: str, severity: str
-) -> dict[str, Any]:
-    """A netlist-validator issue in the shared finding shape.
-
-    Every netlist rule reports ``{line, directive, message, suggestion}``, and
-    may add an ``evidence`` mapping, so the conversion is one function rather
-    than one per rule.
-    """
-    detail = str(issue.get("message", ""))
-    suggestion = issue.get("suggestion")
-    if suggestion:
-        detail = f"{detail} {suggestion}"
-    card = str(issue.get("directive", ""))
-    at: dict[str, Any] = {"file": str(path)}
-    line_no = issue.get("line")
-    if isinstance(line_no, int):
-        at["line"] = line_no
-    return _finding(
-        rule_id=rule_id,
-        severity=severity,
-        at=at,
-        subject=card or str(path.name),
-        evidence={
-            "detail": detail,
-            "card": card,
-            **(extra if isinstance(extra := issue.get("evidence"), dict) else {}),
-        },
     )
 
 
@@ -1653,7 +1621,7 @@ def _syntax_findings(
     # reason, so both surfaces say the same thing.
     findings.extend(
         _finding(
-            rule_id=site.rule_id.replace("-", "_"),
+            rule_id=finding_rule_id(site.rule_id),
             severity=rule_severity(site.rule_id),
             at={"file": str(path), "line": site.card.line_start},
             subject=site.card.name or ".subckt",
@@ -1676,173 +1644,15 @@ def _meas_angle_findings(cards: list[SpiceCard], path: Path) -> list[dict[str, A
             severity=rule_severity("meas-trig-degrees"),
             at={"file": str(path), "line": card.line_start},
             subject=card.name or ".meas",
-            evidence={"functions": functions, "card": card.body, "reason": MEAS_ANGLE_REASON},
+            evidence={"functions": functions, "card": card.body},
         )
         for card, functions in meas_angle_sites(cards)
     ]
 
 
-# The rules the netlist quality check runs, with the severity this tool
-# attaches to each. Severity names an input condition, never a verdict:
-#
-# ``dangling_node`` is legal SPICE — bias fragments and deliberately
-# unterminated test decks leave nodes open on purpose — so it is a fact the
-# model weighs, matching the ``floating_pin`` observation its .asc sibling
-# reports for the same geometry.
-#
-# The other two are real discrepancies between what the deck says and what it
-# can compute: a directive naming something no element declares resolves to
-# nothing, and a net with no DC path to ground has no defined operating point.
-#
-# ``duplicate_parameter`` is a fact too: an instance giving a parameter twice
-# is read by the simulator one way or another, and which is not known here.
-#
-# ``shared_reference`` is a warning: a value, probe or draw keyed by the
-# reference names more than one device. The sheet finding of the same name
-# reports two parts of a schematic with one reference.
-_NETLIST_QUALITY_RULES: tuple[tuple[str, str, Any], ...] = (
-    ("dangling_node", "observation", validate_netlist_dangling_nodes),
-    ("undefined_reference", "warning", validate_netlist_directive_refs),
-    ("floating_net", "warning", validate_netlist_bias_topology),
-    (
-        "duplicate_parameter",
-        "observation",
-        lambda cards, _reader: validate_netlist_duplicate_params(cards),
-    ),
-    (
-        "shared_reference",
-        "warning",
-        lambda cards, _reader: validate_netlist_repeated_references(cards),
-    ),
-)
-
-
-def _netlist_quality_findings(
-    path: Path, deck: _LexedDeck, reader: SemanticProfile
-) -> list[dict[str, Any]]:
-    """Quality findings over a lexed netlist: nodes wired to one terminal,
-    directives naming something that exists nowhere, nets with no DC path to
-    ground, instances giving a parameter more than once, and one reference on
-    more than one card."""
-    findings: list[dict[str, Any]] = []
-    for rule_id, severity, validate in _NETLIST_QUALITY_RULES:
-        findings.extend(
-            _rule_finding(issue, path, rule_id=rule_id, severity=severity)
-            for issue in validate(deck.cards, reader)
-        )
-    return findings
-
-
 # ---------------------------------------------------------------------------
 # symbols / layout / quality (scene-derived)
 # ---------------------------------------------------------------------------
-
-
-def _sheet_finding(
-    found: Finding,
-    path: Path,
-    *,
-    subject: str | None = None,
-    evidence: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """A sheet finding in the shared shape, called what the registry calls its rule.
-
-    It is at its first point and, unless told otherwise, about its parts (else
-    that point, else the rule), with its detail, parts and points as evidence.
-    """
-    at: dict[str, Any] = {"file": str(path)}
-    if found.points:
-        at["x"], at["y"] = found.points[0]
-    if subject is None:
-        if found.refs:
-            subject = " & ".join(found.refs)
-        elif found.points:
-            subject = f"({found.points[0][0]},{found.points[0][1]})"
-        else:
-            subject = found.rule
-    if evidence is None:
-        evidence = {
-            "detail": found.detail,
-            "refs": list(found.refs),
-            "coords": [list(point) for point in found.points],
-        }
-    return _finding(
-        rule_id=found.rule,
-        severity=RULES[found.rule].severity,
-        at=at,
-        subject=subject,
-        evidence=evidence,
-    )
-
-
-def _symbol_findings(found: list[Finding], path: Path) -> list[dict[str, Any]]:
-    """One finding for each symbol that was not found, naming the parts that use it.
-
-    The sheet rule finds one a part; here they are gathered by symbol, since
-    the remedy is the symbol's.
-    """
-    users: dict[str, list[str]] = {}
-    problems: dict[str, str] = {}
-    for one in found:
-        if one.rule == "unresolved_symbol":
-            users.setdefault(one.facts["symbol"], []).append(one.refs[0])
-            if "problem" in one.facts:
-                problems[one.facts["symbol"]] = one.facts["problem"]
-    not_found = (
-        "drawn as a placeholder box; searched the schematic directory, "
-        "the configured symbol paths, and the stock library"
-    )
-    return [
-        _finding(
-            rule_id="unresolved_symbol",
-            severity=RULES["unresolved_symbol"].severity,
-            at={"file": str(path)},
-            subject=symbol,
-            evidence={
-                "symbol": symbol,
-                "instances": parts,
-                "detail": (
-                    f"drawn as a placeholder box; the symbol file {problems[symbol]}"
-                    if symbol in problems
-                    else not_found
-                ),
-            },
-        )
-        for symbol, parts in sorted(users.items())
-    ]
-
-
-def _label_island_finding(found: Finding, path: Path) -> dict[str, Any]:
-    """A net joined only by labels, as a fact for the model to weigh: whether a
-    given rail is acceptable that way is its call."""
-    return _sheet_finding(
-        found,
-        path,
-        subject=found.facts["net"],
-        evidence={
-            "net": found.facts["net"],
-            "stub_count": len(found.points),
-            "coords": [[x, y] for x, y in found.points],
-            "detail": found.detail,
-        },
-    )
-
-
-def _check_findings(
-    found: list[Finding], path: Path, check: str
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The findings of the sheet rules ``check`` reports, and their counts by rule."""
-    rows: list[dict[str, Any]] = []
-    total: dict[str, int] = {}
-    for one in found:
-        if one.rule not in _RULES_OF_CHECK[check]:
-            continue
-        total[one.rule] = total.get(one.rule, 0) + 1
-        if one.rule == "label_island":
-            rows.append(_label_island_finding(one, path))
-        else:
-            rows.append(_sheet_finding(one, path))
-    return rows, total
 
 
 def _byte_order_mark_findings(scene: Scene, path: Path) -> list[dict[str, Any]]:
@@ -1980,10 +1790,24 @@ class _ExportOutcome(NamedTuple):
     warnings: list[str]
     # About the exported netlist's text: value suffixes spelled outside ASCII.
     findings: Sequence[dict[str, Any]] = ()
+    # The deck a run on ``for_run`` reads of the export
+    # (deck_prep.runnable_export), or the error of an export that failed.
+    runnable: Path | SimulationError | None = None
 
 
 # What every failed export can fall back to: the checks that need no LTspice.
 _OFFLINE_REMEDY = "drop 'export' from checks to run the offline checks only"
+
+
+def _failed_for_run(
+    error: str, for_run: type | None, run_meets_it: bool
+) -> SimulationError | None:
+    """The error a run on ``for_run`` meets when it exports the sheet, from
+    the export check's failure ``error``; None when a run would not meet it
+    (``run_meets_it`` false) or no run was asked about."""
+    if for_run is None or not run_meets_it:
+        return None
+    return SimulationError(error)
 
 
 async def _run_export(
@@ -1993,8 +1817,13 @@ async def _run_export(
     simulator_cls: Any,
     *,
     cp1252_reader: str | None,
+    for_run: type | None = None,
 ) -> _ExportOutcome:
     """Export a schematic to a netlist, managed (scratch copy) or sidecar (in place).
+
+    With ``for_run``, the deck a run on that simulator reads of the export
+    (``deck_prep.runnable_export``) is read too, inside the export's lock, as
+    ``runnable``.
 
     The ``sidecar`` mode runs under the export lock (it overwrites ``<name>.net``);
     ``managed`` stages the schematic with its project-local assets and exports
@@ -2023,6 +1852,11 @@ async def _run_export(
     }
 
     measured: _MeasuredNetlist | None = None
+    runnable: Path | None = None
+    # Whether LTspice failed the managed export: a run exports a staged copy
+    # as the managed mode does, so only that failure is one a run meets. A
+    # sidecar export, or a step around the export, fails here alone.
+    ltspice_failed = False
     try:
         if export_to == "sidecar":
             net_path = asc_path.with_suffix(".net")
@@ -2040,6 +1874,8 @@ async def _run_export(
                 measured = await asyncio.to_thread(
                     _measure_netlist, net_path, cp1252_reader=cp1252_reader, reader=reader
                 )
+                if measured is not None and for_run is not None:
+                    runnable = await asyncio.to_thread(runnable_export, net_path, state, for_run)
         else:
             scratch = (
                 _scratch_dir(state, "export") / f"{asc_path.stem}.{_file_digest(asc_path, 8)}"
@@ -2048,23 +1884,30 @@ async def _run_export(
             if note:
                 observations.append(note)
             async with asc_export_lock(staged_asc):
-                net_path = await asyncio.to_thread(
-                    _create_netlist, simulator_cls, staged_asc, timeout
-                )
+                try:
+                    net_path = await asyncio.to_thread(
+                        _create_netlist, simulator_cls, staged_asc, timeout
+                    )
+                except Exception:
+                    ltspice_failed = True
+                    raise
                 measured = await asyncio.to_thread(
                     _measure_netlist, net_path, cp1252_reader=cp1252_reader, reader=reader
                 )
+                if measured is not None and for_run is not None:
+                    runnable = await asyncio.to_thread(runnable_export, net_path, state, for_run)
                 if measured is not None:
                     delta, diff_warnings = await _diff_vs_last_managed(asc_path, net_path, state)
                     if delta is not None:
                         payload["diff_vs_prior"] = delta
                     warnings.extend(diff_warnings)
     except Exception as exc:  # the simulator is a subprocess; any failure is data
+        error = f"LTspice netlist export failed: {exc}"
         return _ExportOutcome(
             payload,
             _failure(
                 "export",
-                f"LTspice netlist export failed: {exc}",
+                error,
                 where=str(asc_path),
                 remedy=(
                     f"pass export_to='managed' if the schematic's folder cannot be "
@@ -2075,18 +1918,17 @@ async def _run_export(
             ),
             observations,
             warnings,
+            runnable=_failed_for_run(error, for_run, ltspice_failed),
         )
 
     if measured is None:
+        error = "LTspice exited without an error but produced no .net file"
         return _ExportOutcome(
             payload,
-            _failure(
-                "export",
-                "LTspice exited without an error but produced no .net file",
-                where=str(net_path),
-            ),
+            _failure("export", error, where=str(net_path)),
             observations,
             warnings,
+            runnable=_failed_for_run(error, for_run, export_to == "managed"),
         )
 
     payload.update(
@@ -2098,7 +1940,7 @@ async def _run_export(
             "nets": measured.nets,
         }
     )
-    return _ExportOutcome(payload, None, observations, warnings, measured.findings)
+    return _ExportOutcome(payload, None, observations, warnings, measured.findings, runnable)
 
 
 # The in-process half of the lock on a schematic's kept managed export; the
@@ -2699,6 +2541,212 @@ def _render_payload(
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _PreflightOutcome:
+    """What the ``preflight`` check hands back to the evaluator: its
+    findings, observations and failures; the reason it did not run, when it
+    did not; and the coverage pointer, when its answer rests on the session's
+    simulator."""
+
+    findings: list[dict[str, Any]]
+    observations: list[str]
+    failures: list[dict[str, Any]]
+    skipped: str | None = None
+    coverage: str | None = None
+
+
+#: The staging refusals that are faults of the store rather than of the
+#: deck: a failure of the check, not a finding.
+_STORE_FAULTS = frozenset({"staging_collision", "windows_native_storage_unavailable"})
+
+
+def _run_simulator(state: SessionState) -> tuple[type | None, str | None]:
+    """The simulator a run with no ``execution`` runs on
+    (``resolve_run_simulator``), or why such a run is refused here."""
+    try:
+        return resolve_run_simulator(None, state), None
+    except SimulationError as exc:
+        if state.default_simulator is None:
+            return None, "no simulator is detected; a run is refused here"
+        return None, f"a run is refused here: {exc}"
+
+
+def _coverage(
+    state: SessionState, simulator: type, reader: Producer, mode: str | None
+) -> str:
+    """The session pointer that says what a preflight read a deck as: the
+    simulator by the selector a run names it by (``simulator_selector``), with
+    the build the reader identified when the selector does not name one."""
+    selector = simulator_selector(simulator, state.offered_simulators) or "the simulator"
+    return say(
+        "preflight_coverage",
+        simulator=selector,
+        build=None if ":" in selector else reader.build,
+        mode=mode or None,
+    )
+
+
+def _refusal_finding(preflight: Preflight, refusal: Refusal) -> dict[str, Any]:
+    """A staging refusal as a finding of the card it is about, at the
+    user's file (``Preflight.place``)."""
+    if isinstance(refusal, UnreadableCardError):
+        file: Path | str | None = refusal.source
+        line: int | None = refusal.card.line_start
+        subject = card_as_written(refusal.card)
+    else:
+        file, line = refusal.file, refusal.line
+        subject = refusal.reference or str(preflight.origin)
+    at, extra = preflight.place(file, line) if file is not None else (
+        {"file": str(preflight.origin)},
+        {},
+    )
+    return _finding(
+        rule_id=refusal.code,
+        severity="error",
+        at=at,
+        subject=subject,
+        evidence={"detail": str(refusal), **extra},
+    )
+
+
+def _not_repeated(
+    findings: list[dict[str, Any]], others: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The lint findings no other check of the call reports: the same fact
+    under the same rule (``lint_rules.reported_as``) at the same file and line."""
+    reported = {
+        (other["rule_id"], other["at"].get("file"), other["at"].get("line")) for other in others
+    }
+    return [
+        finding
+        for finding in findings
+        if (
+            reported_as(finding["rule_id"]),
+            finding["at"].get("file"),
+            finding["at"].get("line"),
+        )
+        not in reported
+    ]
+
+
+def _sheet_finding(path: Path, error: SimulationError) -> dict[str, Any]:
+    """A sheet whose export a run cannot read, as the error finding of the
+    code the run fails it with (``deck_prep.sheet_export_failure_code``)."""
+    code = sheet_export_failure_code(path, error)
+    assert code is not None  # a sheet and a SimulationError
+    return _finding(
+        rule_id=code,
+        severity="error",
+        at={"file": str(path)},
+        subject=path.name,
+        evidence={"detail": str(error)},
+    )
+
+
+def _preflight_once(state: SessionState, deck: Path, staging: Path, **asked: Any) -> Preflight:
+    """``preflight_deck`` into the folder ``staging``, removed when it returns
+    or raises. It runs on the worker thread, so the folder is removed after
+    the staging has ended, also when the call that started it was cancelled
+    while it ran. Blocking."""
+    try:
+        return preflight_deck(state, deck, staging_root=staging, **asked)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+async def _preflight(
+    path: Path,
+    kind: str,
+    state: SessionState,
+    *,
+    simulator: type,
+    export: Path | SimulationError | None,
+    no_export: str,
+) -> _PreflightOutcome:
+    """Whether a run with no ``execution`` and default options starts the
+    circuit at ``path``: ``run_preflight.preflight_deck``, asked as such a run
+    asks it (``lint: "block"``, no ``suppress``, ``allow_live_includes``
+    false). A sheet is read through ``export``, the deck a run reads of the
+    export the ``export`` check wrote, or the error of that export; with
+    neither, ``no_export`` says why. Every answer the check gives names the
+    simulator and mode it read the deck as (the ``preflight_coverage``
+    pointer)."""
+    reader = await asyncio.to_thread(
+        deck_producer, state, simulator_dialect(simulator), simulator
+    )
+    mode = run_ngbehavior(simulator) or None
+    coverage = _coverage(state, simulator, reader, mode)
+    if kind == "asc":
+        refusal = sheet_export_refusal(path, state, simulator)
+        if refusal is not None:
+            # The export was not read, so no lint rule ran: the row says so.
+            return _PreflightOutcome(
+                [_sheet_finding(path, refusal)],
+                [],
+                [],
+                skipped="no export to read: "
+                + (
+                    "LTspice not detected"
+                    if request_ltspice(state, simulator) is None
+                    else "the session's simulator does not read a sheet's export"
+                ),
+                coverage=coverage,
+            )
+        if isinstance(export, SimulationError):
+            # A run fails the sheet as this answers; the export check's own
+            # failure row says what the export met.
+            return _PreflightOutcome([_sheet_finding(path, export)], [], [], coverage=coverage)
+        if export is None:
+            return _PreflightOutcome([], [], [], skipped=f"no export to read: {no_export}")
+    deck = export if isinstance(export, Path) else path
+    # Both paths are absolute: ``path`` is the resolved argument, and an
+    # export is a deck the store wrote.
+    staging = state.store.preflight_staging(
+        f"{sanitize_stem(path.stem) or 'deck'}.{uuid.uuid4().hex[:12]}"
+    )
+    try:
+        preflight = await asyncio.to_thread(
+            _preflight_once,
+            state,
+            deck,
+            staging,
+            origin=path,
+            simulator=simulator,
+            reader=reader,
+            ngbehavior=mode,
+        )
+    except (NetlistError, OSError, ValueError) as exc:
+        failure = _failure("preflight", str(exc), where=str(path), code=getattr(exc, "code", None))
+        return _PreflightOutcome([], [], [failure], coverage=coverage)
+    observations = [
+        f"preflight: {item.get('detail') or item.get('code')}" for item in preflight.observations
+    ]
+    refusal = preflight.refusal
+    if refusal is not None:
+        if refusal.code in _STORE_FAULTS:
+            failure = _failure("preflight", str(refusal), where=str(path), code=refusal.code)
+            return _PreflightOutcome([], observations, [failure], coverage=coverage)
+        found = _refusal_finding(preflight, refusal)
+        line = found["at"].get("line", found["evidence"].get("export_line"))
+        observations.append(
+            f"preflight: staging refused line {line}, so no lint rule ran."
+            if line is not None
+            else "preflight: staging refused the deck, so no lint rule ran."
+        )
+        return _PreflightOutcome([found], observations, [], coverage=coverage)
+    findings = [
+        _finding(
+            rule_id=finding_rule_id(found["rule_id"]),
+            severity=found["severity"],
+            at=found["at"],
+            subject=found["subject"],
+            evidence=found["evidence"],
+        )
+        for found in preflight.findings
+    ]
+    return _PreflightOutcome(findings, observations, [], coverage=coverage)
+
+
 def _comparison_unverified(comparison: dict[str, Any] | None) -> bool:
     """The comparison ran but could not reach a verdict (a side was unparseable)."""
     return comparison is not None and comparison.get("equivalent") is None
@@ -2710,8 +2758,9 @@ def _checks_asked_for(args: VerifyCircuitInput, kind: str) -> frozenset[str]:
     The ``checks`` list when one is given, which with the export below are
     then the only checks that run; otherwise the comparison, when a reference
     is supplied. A sheet is
-    compared as its LTspice export, so asking to compare an ``.asc`` asks for
-    the export it reads too, either way. The default list means "every check
+    compared, and its preflight read, as its LTspice export, so asking to
+    compare an ``.asc`` or for its preflight asks for the export it reads
+    too, either way. The default list means "every check
     that applies", so a check it holds that cannot run here (``export``
     without LTspice, with no comparison) is reported as skipped without being
     a shortfall. ``render.mode='only'`` asks for no check at all.
@@ -2722,6 +2771,9 @@ def _checks_asked_for(args: VerifyCircuitInput, kind: str) -> frozenset[str]:
     if args.checks is None and args.compare is not None:
         asked.add("compare")
     if kind == "asc" and "compare" in asked and args.compare is not None:
+        asked.add("export")
+    # A run reads a sheet through its export, and so does the preflight.
+    if kind == "asc" and "preflight" in asked:
         asked.add("export")
     return frozenset(asked)
 
@@ -2773,9 +2825,7 @@ def _open_in_ltspice(state: SessionState, path: Path) -> dict[str, Any]:
 #: The call that settles the window's copy of the checked sheet, once the
 #: user has chosen. The reply names the sheet and not its sha256, which the
 #: open_in_ltspice query gives.
-_SETTLE_THIS_PATH = open_window_call(
-    "this path", sha256_from_open_in_ltspice("this path"), "'save'|'discard'"
-)
+_SETTLE_THIS_PATH = open_window_call("this path", sha256_from_open_in_ltspice("this path"), None)
 
 
 def _ltspice_hint(shown: Mapping[str, Any] | None) -> str | None:
@@ -2797,7 +2847,18 @@ def _ltspice_hint(shown: Mapping[str, Any] | None) -> str | None:
     return "In front in LTspice."
 
 
-def _hint(data: dict[str, Any], asked: Collection[str]) -> str:
+def _hint(data: dict[str, Any], asked: Collection[str], *, coverage: str | None = None) -> str:
+    """The headline (:func:`_headline`), then the remedy of each rule the
+    findings name (:func:`pointers.remedies`), then what the preflight read
+    the deck as (``coverage``, the ``preflight_coverage`` pointer) when it
+    answered."""
+    parts = [_headline(data, asked), *remedies(data["findings"])]
+    if coverage:
+        parts.append(coverage)
+    return " ".join(parts)
+
+
+def _headline(data: dict[str, Any], asked: Collection[str]) -> str:
     """One concrete thing the caller most needs to know, about every finding
     the checks found."""
     # A check the caller asked for that did not run is why the outcome is not
@@ -2855,13 +2916,9 @@ def _hint(data: dict[str, Any], asked: Collection[str]) -> str:
     # A caller that left the format to a default that fell back to SVG has
     # nothing to fix, but is not holding a PNG either, so the headline says so.
     delivery_note = (data.get("render") or {}).get("note")
-    if parts:
-        headline = "; ".join(parts) + "."
-    else:
-        skipped = data.get("checks_skipped") or []
-        headline = "No problems found in the checks that ran."
-        if skipped:
-            headline += " Not run: " + ", ".join(f"{s['check']} ({s['reason']})" for s in skipped)
+    # With no part, the checks that did not run, and why, are in
+    # ``checks_skipped``.
+    headline = "; ".join(parts) + "." if parts else "No finding in the checks that ran."
     if delivery_note:
         headline = f"{headline.rstrip('.')}. {delivery_note}"
     in_ltspice = _ltspice_hint(data.get("ltspice"))
@@ -2942,8 +2999,20 @@ def _base_data(path: str) -> dict[str, Any]:
     }
 
 
-def _error_evaluation(data: dict[str, Any], hint: str) -> VerifyCircuitEvaluation:
-    data["hint"] = hint
+def _error_evaluation(
+    data: dict[str, Any], exc: LTSpiceMCPError, state: SessionState
+) -> VerifyCircuitEvaluation:
+    """The refusal of a call whose circuit could not be read: the envelope's
+    ``error``, as every enveloped tool reports a refused call, and its
+    recovery step where it has one (``errors.recovery_hint``)."""
+    data["error"] = {
+        "code": exc.code,
+        "message": str(exc),
+        "stage": "read",
+        "retryable": False,
+        "commit_state": "not_started",
+    }
+    data["hint"] = recovery_hint(exc, state.sandbox_guidance)
     return VerifyCircuitEvaluation(data=data, is_error=True)
 
 
@@ -2959,11 +3028,23 @@ async def evaluate_verify_circuit(
     # comparison's reference.
     refused = args.path
     reference = None
+    missing_reference: dict[str, Any] | None = None
     try:
         path = safe_path(args.path, state)
         if compare:
             refused = compare.reference
-            reference = resolve_reference(compare.reference, state)
+            try:
+                reference = await asyncio.to_thread(resolve_reference, compare.reference, state)
+            except CircuitNotFoundError as exc:
+                # A check keeps the checks it can run and states the one it
+                # could not: a reference that names no file is a failure row
+                # of the compare stage, never an empty deck to diff.
+                # edit_schematic refuses it instead, since an edit validates
+                # its arguments before it writes.
+                reference = safe_path(compare.reference, state)
+                missing_reference = _failure(
+                    "compare", str(exc), where=str(reference), code=exc.code
+                )
     except PathSecurityError as exc:
         data["findings"] = [
             _finding(
@@ -2974,18 +3055,23 @@ async def evaluate_verify_circuit(
                 evidence={"detail": str(exc), "hint": state.sandbox_guidance()},
             )
         ]
-        return _error_evaluation(data, path_denied_text(exc, state))
+        return _error_evaluation(data, exc, state)
 
     data["path"] = str(path)
-    if not path.is_file():
-        return _error_evaluation(data, f"'{path}' does not exist or is not a file")
+    try:
+        await asyncio.to_thread(existing_circuit, path, args.path, state.relative_base(), "`path`")
+    except CircuitNotFoundError as exc:
+        return _error_evaluation(data, exc, state)
 
     suffix = path.suffix.lower()
     if not is_asc(path) and suffix not in NETLIST_SUFFIXES:
         return _error_evaluation(
             data,
-            f"'{suffix}' is not a circuit file this tool can check; pass a .asc "
-            f"schematic or a {NETLIST_SUFFIX_TEXT} netlist",
+            UnsupportedFileError(
+                f"'{suffix}' is not a circuit file this tool can check; pass a .asc "
+                f"schematic or a {NETLIST_SUFFIX_TEXT} netlist as `path`"
+            ),
+            state,
         )
 
     kind = "asc" if is_asc(path) else "netlist"
@@ -3031,7 +3117,7 @@ async def evaluate_verify_circuit(
     # first identification in a process digests the executable), and only for
     # a check that reads value suffixes.
     cp1252_reader: str | None = None
-    ltspice = state.available_simulators.get("ltspice")
+    ltspice = request_ltspice(state)
     if ltspice is not None and (wanted.get("syntax") or wanted.get("export")):
         executable = await asyncio.to_thread(executable_identity, ltspice)
         # Off the loop: it may read the program file (its version resource).
@@ -3072,12 +3158,15 @@ async def evaluate_verify_circuit(
 
     if wanted.get("quality") and deck is not None and kind == "netlist":
         reader = await asyncio.to_thread(session_reader, state)
-        findings.extend(await asyncio.to_thread(_netlist_quality_findings, path, deck, reader))
+        # One file is read: a subcircuit whose body is in an include is stated
+        # not read, where a run reads its staged includes (lib/circuit_checks).
+        findings.extend(await asyncio.to_thread(netlist_findings, path, deck.cards, reader))
         checks_run.append("quality")
 
     # --- scene-derived checks (symbols, layout, quality, dropped wires) -----
     scene: Scene | None = None
     sheet_found: list[Finding] = []
+    unplaced: list[str] = []
     # The sheet rules that ran, each with its count before any cap: a rule
     # that found nothing is listed with zero, so it is told from one not run.
     rules_run: dict[str, int] = {}
@@ -3090,14 +3179,19 @@ async def evaluate_verify_circuit(
     )
     if needs_scene:
         try:
-            scene, sheet_found = await asyncio.to_thread(
+            read = await asyncio.to_thread(
                 _analyze_scene, path, state, checks=[name for name, on in wanted.items() if on]
             )
+            scene, sheet_found, unplaced = read.scene, read.findings, read.not_compared
         except (OSError, ValueError) as exc:
             failures.append(_failure("scene", str(exc), where=str(path)))
 
     if scene is not None:
         observations.extend(scene.diagnostics)
+        if not wanted.get("symbols"):
+            # Without the symbols check no finding names a symbol that cannot
+            # be used, so the reply says which parts nothing could look at.
+            observations.extend(symbol.detail for symbol in scene.unresolved)
         bbox = scene.content_bbox()
         data["scene"] = {
             "symbols": len(scene.symbols),
@@ -3107,15 +3201,16 @@ async def evaluate_verify_circuit(
             "bbox": [bbox.x1, bbox.y1, bbox.x2, bbox.y2] if bbox is not None else None,
         }
         if wanted.get("symbols"):
-            symbol_findings = _symbol_findings(sheet_found, path)
+            symbol_findings, totals = _check_findings(sheet_found, path, "symbols")
             findings.extend(symbol_findings)
-            rules_run["unresolved_symbol"] = len(symbol_findings)
+            rules_run |= dict.fromkeys(_RULES_OF_CHECK["symbols"], 0) | totals
             checks_run.append("symbols")
         if wanted.get("layout"):
             layout_findings, totals = _check_findings(sheet_found, path, "layout")
             findings.extend(layout_findings)
             rules_run |= dict.fromkeys(_RULES_OF_CHECK["layout"], 0) | totals
             observations.append(LAYOUT_COVERAGE)
+            observations.extend(unplaced)
             checks_run.append("layout")
         if wanted.get("quality"):
             quality_findings, totals = _check_findings(sheet_found, path, "quality")
@@ -3136,17 +3231,41 @@ async def evaluate_verify_circuit(
         render_task = asyncio.create_task(_do_render(scene, kind, render, path, state))
         render_notes = [f"render.{note}" for note in render.argument_notes()]
 
+    # The simulator a run with no ``execution`` runs on, which the preflight
+    # reads the deck as; or why such a run is refused here.
+    run_simulator: type | None = None
+    if wanted.get("preflight"):
+        run_simulator, refused_run = await asyncio.to_thread(_run_simulator, state)
+        if refused_run is not None:
+            wanted["preflight"] = False
+            skip("preflight", refused_run)
+    # A run's deck of the sheet's export, or the export's error, for the
+    # preflight; and why there is neither when the export check did not run.
+    runnable: Path | SimulationError | None = None
+    no_export = "the export did not run"
+    coverage: str | None = None
+
     try:
         # --- export ---------------------------------------------------------
         candidate: Path | None = path if kind == "netlist" else None
         if wanted.get("export"):
-            simulator_cls = state.available_simulators.get("ltspice")
+            simulator_cls = request_ltspice(state)
             if simulator_cls is None:
                 skip("export", "LTspice not detected")
+                no_export = "LTspice not detected"
             else:
                 export = await _run_export(
-                    path, state, args.export_to, simulator_cls, cp1252_reader=cp1252_reader
+                    path,
+                    state,
+                    args.export_to,
+                    simulator_cls,
+                    cp1252_reader=cp1252_reader,
+                    for_run=run_simulator if wanted.get("preflight") else None,
                 )
+                runnable = export.runnable
+                if export.failure is not None and runnable is None:
+                    # A failure a run would not meet: no deck to read.
+                    no_export = "the export failed"
                 observations.extend(export.observations)
                 warnings.extend(export.warnings)
                 findings.extend(export.findings)
@@ -3160,9 +3279,44 @@ async def evaluate_verify_circuit(
                     failures.append(export.failure)
                 elif export.payload.get("netlist"):
                     candidate = Path(export.payload["netlist"])
+                    if wanted.get("quality") and scene is not None:
+                        # The deck checks of the sheet's export, placed on
+                        # the sheet, as a run reports them (lib/circuit_checks).
+                        reader = await asyncio.to_thread(session_reader, state)
+                        findings.extend(
+                            await asyncio.to_thread(
+                                export_findings,
+                                path,
+                                await asyncio.to_thread(read_spice_text, candidate),
+                                sheet_view(scene),
+                                sheet_found,
+                                reader,
+                            )
+                        )
+
+        # --- preflight ----------------------------------------------------
+        if wanted.get("preflight") and run_simulator is not None:
+            preflight = await _preflight(
+                path,
+                kind,
+                state,
+                simulator=run_simulator,
+                export=runnable,
+                no_export=no_export,
+            )
+            findings.extend(_not_repeated(preflight.findings, findings))
+            observations.extend(preflight.observations)
+            failures.extend(preflight.failures)
+            coverage = preflight.coverage
+            if preflight.skipped is not None:
+                skip("preflight", preflight.skipped)
+            else:
+                checks_run.append("preflight")
 
         # --- compare ------------------------------------------------------------
-        if wanted.get("compare") and reference is not None:
+        if wanted.get("compare") and missing_reference is not None:
+            failures.append(missing_reference)
+        elif wanted.get("compare") and reference is not None:
             if candidate is None:
                 # Two different facts, so two reasons: an export that ran and
                 # wrote no netlist has its own failure row beside this one.
@@ -3243,7 +3397,7 @@ async def evaluate_verify_circuit(
         }
     )
     data["outcome"] = _outcome(data, asked)
-    data["hint"] = _hint(data, asked)
+    data["hint"] = _hint(data, asked, coverage=coverage)
     return VerifyCircuitEvaluation(
         data=data,
         inline_image=inline_image,
@@ -3252,7 +3406,7 @@ async def evaluate_verify_circuit(
 
 
 #: How a caller whose stored answer is gone gets a fresh one.
-_CHECK_AGAIN = "Call verify_circuit again without findings_cursor to check the file afresh."
+_CHECK_AGAIN = "Call verify_circuit again to check the file afresh."
 
 
 def _answer_snapshot(args: VerifyCircuitInput, state: SessionState) -> dict[str, Any]:
@@ -3298,7 +3452,7 @@ def _say_how_to_read_the_rest(
             for f in stored.answer.get("findings", ())[findings.offset + findings.returned :]
         )
         reply["findings_omitted"] = {
-            rule: {"omitted": count, "total": every[rule], "next_cursor": findings.next}
+            rule: {"omitted": count, "total": every[rule]}
             for rule, count in sorted(after.items())
         }
     said: list[str] = []
@@ -3317,37 +3471,13 @@ def _say_how_to_read_the_rest(
     if more and stored.not_kept is not None:
         said.append(not_sent(more, kept=False))
     elif more:
-        read_on = call_to_continue(
-            "verify_circuit",
-            {
-                "path": stored.snapshot.get("path", ""),
-                "findings_cursor": Unfilled("a cut entry's next"),
-            },
-        )
         said.append(
             f"{not_sent(more, kept=True)} The complete answer is in {stored.path} (under "
-            f"'answer'); or read on with {read_on}."
+            f"'answer'); or read on with {PAGE_CALL}."
         )
     if said:
         hint = reply.get("hint")
         reply["hint"] = " ".join([*([hint.rstrip(".") + "."] if hint else []), *said])
-
-
-def _refuse_another_circuit(stored: StoredAnswer, path: str, state: SessionState) -> None:
-    """Refuse a page of a stored answer for another circuit than ``path``."""
-    named = sandboxed(path, state)
-    stored_for = stored.snapshot.get("path")
-    # normcase: Windows compares paths without regard to case.
-    if (
-        named is None
-        or not isinstance(stored_for, str)
-        or os.path.normcase(str(named)) != os.path.normcase(stored_for)
-    ):
-        raise InvalidCursorError(
-            f"findings_cursor reads the answer stored for {stored.snapshot.get('path')}, "
-            f"not {path}: give the path it was returned for. {_CHECK_AGAIN}",
-            show_hint=False,
-        )
 
 
 async def _present_answer(
@@ -3371,6 +3501,7 @@ async def _present_answer(
             state=state,
             annotate=_say_how_to_read_the_rest,
             stamps=stamps,
+            delivery="check",
         )
     if evaluation.inline_image is not None:
         result.content.append(image_content(evaluation.inline_image))
@@ -3391,22 +3522,10 @@ async def _present_answer(
 async def handle_verify_circuit(
     args: VerifyCircuitInput, state: SessionState
 ) -> types.CallToolResult:
-    """Check (and optionally render/compare) a circuit file without changing it.
-
-    With ``findings_cursor``, read the next findings of a stored answer
-    instead: nothing is checked, and the page carries the snapshot the answer
-    was computed from. The argument stays until the next breaking release.
-    """
-    if args.findings_cursor is not None:
-        target = reply_target(state)
-        found = await read_page(args.findings_cursor, state, target=target)
-        page = page_answer(found, args.findings_cursor, tool="verify_circuit")
-        assert page.page is not None
-        _refuse_another_circuit(page.page.stored, args.path, state)
-        return format_response(await present_pages([page], target=target))
+    """Check (and optionally render/compare) a circuit file without changing it."""
     # Taken before the check reads the files, so a change made while it runs
     # is seen by the answer's pages.
-    stamps = await asyncio.to_thread(stamp_sources, _source_files(args, state))
+    stamps = await asyncio.to_thread(lambda: stamp_sources(_source_files(args, state)))
     evaluation = await evaluate_verify_circuit(args, state)
     # Read only when the answer is stored, after the check read the files.
     return await _present_answer(
@@ -3427,7 +3546,7 @@ def _checked_files(
         return circuit, None
     try:
         return circuit, resolve_reference(args.compare.reference, state)
-    except PathSecurityError:
+    except (PathSecurityError, CircuitNotFoundError):
         return circuit, None
 
 
@@ -3447,10 +3566,22 @@ def _check_again(stored: StoredAnswer) -> str:
     )
 
 
+def _admits(stored: StoredAnswer, state: SessionState) -> None:
+    """Refuse a page of ``stored`` when the sandbox now refuses the circuit or
+    the compare reference its check read: the circuit is the snapshot's
+    ``path``, and a reference given as a path is stamped beside it
+    (:func:`_source_files`)."""
+    paths = [stored.snapshot.get("path"), *(stamp[0] for stamp in stored.stamps or ())]
+    for path in dict.fromkeys(paths):
+        if isinstance(path, str):
+            safe_path(path, state)
+
+
 register_page_reader(
     "verify_circuit",
     schema=_OUTPUT_SCHEMA,
     gone=_CHECK_AGAIN,
     again=_check_again,
     annotate=lambda stored: (_say_how_to_read_the_rest, None),
+    admits=_admits,
 )

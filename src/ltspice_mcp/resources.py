@@ -16,6 +16,7 @@ from urllib.parse import quote, unquote
 from mcp import types
 
 from ltspice_mcp.lib import CIRCUIT_EXTENSIONS, capabilities, guide, services
+from ltspice_mcp.lib.continuation import Unfilled, mcp_call
 from ltspice_mcp.lib.encoding import read_spice_text
 from ltspice_mcp.lib.plot_html import (
     WIDGET_MIME_TYPE,
@@ -120,7 +121,11 @@ def get_static_resources() -> list[types.Resource]:
         types.Resource(
             name="results",
             uri="spice://results/",
-            description="List of all simulation jobs and their status",
+            description=(
+                "List of all simulation jobs and their status. A job another process "
+                "runs whose record could not be read now carries record_unread, why: "
+                "its status is the last one read."
+            ),
             mime_type="application/json",
         ),
         types.Resource(
@@ -147,7 +152,9 @@ def get_static_resources() -> list[types.Resource]:
                 "The file list spans every directory worked in; the counts come "
                 "from this working directory's store, so a circuit last run "
                 "elsewhere reports none. Surfaces work from prior sessions, "
-                "including interrupted jobs."
+                "including interrupted jobs. A circuit's unreadable_jobs names each "
+                "job whose record exists and could not be read now, {job_id, reason}; "
+                "such a job is not in the counts."
             ),
             mime_type="application/json",
         ),
@@ -434,6 +441,8 @@ def _read_results_list(
                 },
                 "started_at": job.started_at.isoformat(),
                 "completed_at": (job.completed_at.isoformat() if job.completed_at else None),
+                # The status above is the last one read when this is set.
+                **({"record_unread": job.record_unread} if job.record_unread else {}),
             }
         )
 
@@ -500,8 +509,9 @@ def _read_recent(
         "circuits": circuits,
         "count": len(circuits),
         "note": (
-            'Use jobs (action:"status" or "runs") with a job_id to inspect '
-            "a specific job; interrupted jobs were running when the server last stopped."
+            f"{mcp_call('jobs', {'action': 'status', 'job_id': Unfilled('job_id')})} "
+            f"or {mcp_call('jobs', {'action': 'runs', 'job_id': Unfilled('job_id')})} "
+            "reads a specific job; interrupted jobs were running when the server last stopped."
         ),
     }
     return _make_result(uri_str, json.dumps(data, indent=2))

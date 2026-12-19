@@ -165,12 +165,22 @@ def find_in_library(root: Path, symbol: str, suffix: str = ".asy") -> Path | Non
     return None
 
 
-def symbol_files(folder: Path, beside_sheet: bool) -> Iterator[Path]:
+def symbol_files(
+    folder: Path, beside_sheet: bool, read: list[str] | None = None
+) -> Iterator[Path]:
     """The symbol files a bare name finds in ``folder``: beside a sheet, those
     directly in it (``find_beside``); in a library, every one under it
-    (``find_in_library``). What a listing of the names to place offers."""
-    found = folder.glob("*.asy") if beside_sheet else folder.rglob("*.asy")
-    return (path for path in found if path.is_file())
+    (``find_in_library``). What a listing of the names to place offers. Each
+    folder read is added to ``read`` as it is read."""
+    folders = (
+        iter([str(folder)])
+        if beside_sheet
+        else (walked for walked, _dirs, _files in os.walk(folder))
+    )
+    for each in folders:
+        if read is not None:
+            read.append(each)
+        yield from (path for path in Path(each).glob("*.asy") if path.is_file())
 
 
 def find_file(
@@ -272,6 +282,9 @@ class FoundSymbol:
     path: Path
     file: SymbolFile
     problem: str = ""
+    #: Every file a name that could mean more than one of them matches
+    #: (``AmbiguousName``); empty for a name that means one file.
+    files: tuple[Path, ...] = ()
 
 
 #: Symbol files as read, each with why it cannot be used ("" for a usable
@@ -476,13 +489,14 @@ class SymbolResolver:
             )
         return _given(self._resolved[key])
 
-    def listing(self) -> Iterator[tuple[Path, str, Iterator[Path]]]:
+    def listing(self, read: list[str] | None = None) -> Iterator[tuple[Path, str, Iterator[Path]]]:
         """Each folder searched, in order, with its tier and the symbol files in
         it a bare name finds (``symbol_files``): those right in the sheet's own
         folder, every one under a library. What a listing of the names to place
-        offers. A folder that is not there offers none."""
+        offers. A folder that is not there offers none. Each folder read, a
+        library's subfolders included, is added to ``read`` as it is read."""
         for folder, tier in self.precedence:
-            files = symbol_files(folder, beside_sheet=tier == "schematic-local")
+            files = symbol_files(folder, beside_sheet=tier == "schematic-local", read=read)
             yield folder, tier, files if folder.is_dir() else iter(())
 
     def load(self, symbol: str) -> FoundSymbol | None:
@@ -497,7 +511,11 @@ class SymbolResolver:
                 path = self.resolve(symbol)
             except AmbiguousName as ambiguous:
                 self._found[symbol] = FoundSymbol(
-                    spellings(symbol)[1], ambiguous.files[0], SymbolFile(), ambiguous.problem
+                    spellings(symbol)[1],
+                    ambiguous.files[0],
+                    SymbolFile(),
+                    ambiguous.problem,
+                    ambiguous.files,
                 )
                 return self._found[symbol]
             found = None

@@ -77,14 +77,14 @@ async def _jobs(state: SessionState, **arguments: Any) -> dict[str, Any]:
 
 def _list_rows(reply: dict[str, Any], job_id: str) -> list[dict[str, Any]]:
     return [
-        row for group in reply["items"] for row in group["recent_jobs"] if row["job_id"] == job_id
+        row for group in reply["circuits"]["items"] for row in group["recent_jobs"] if row["job_id"] == job_id
     ]
 
 
 async def _tool_replies(state: SessionState, job_id: str, deck: Path) -> dict[str, dict[str, Any]]:
     """Every ``jobs`` reply that names ``job_id``, through the tool."""
     status = await _jobs(state, action="status", job_id=job_id)
-    wait = await _jobs(state, action="wait", job_id=job_id, timeout_s=30)
+    wait = await _jobs(state, action="wait", job_id=job_id, wait_s=30)
     runs = await _jobs(state, action="runs", job_id=job_id)
     (row,) = _list_rows(await _jobs(state, action="list", circuit=str(deck)), job_id)
     return {"status": status, "wait": wait, "runs": runs, "list": row}
@@ -96,7 +96,7 @@ def _api_replies(state: SessionState, job_id: str, deck: Path) -> dict[str, dict
     (row,) = _list_rows(api.jobs(action="list", circuit=str(deck)), job_id)
     return {
         "status": api.jobs(action="status", job_id=job_id),
-        "wait": api.wait(job_id, timeout_s=30),
+        "wait": api.wait(job_id, wait_s=30),
         "runs": api.jobs(action="runs", job_id=job_id),
         "list": row,
     }
@@ -205,6 +205,9 @@ class TestEveryRoute:
         ``LTspiceWSL``); the reply holds the selector, whichever it is."""
         state = _state(config, builds)
         receipt = await terminal_experiment(state, _payload(deck, "platform", "ltspice:xvii"))
+        # The receipt comes back while the session still has record writes
+        # queued; on Windows an open of the record during one is refused.
+        await state.settled()
         path = store.Store(state.working_dir).job_record(receipt["job_id"])
         for class_name in ("LTspice", "LTspiceWSL"):
             data = json.loads(path.read_text())
@@ -212,6 +215,7 @@ class TestEveryRoute:
             path.write_text(json.dumps(data))
             fresh = _state(config, builds)
             status = await _jobs(fresh, action="status", job_id=receipt["job_id"])
+            await fresh.settled()
             assert status["simulator"] == "ltspice:xvii", (class_name, status)
 
 
@@ -242,7 +246,7 @@ def test_the_python_api_replies_name_the_selector_and_it_runs_the_same_executabl
         (row,) = _list_rows(api.jobs(action="list", circuit=str(deck)), receipt["job_id"])
         replies = {
             "status": api.jobs(action="status", job_id=receipt["job_id"]),
-            "wait": api.wait(receipt["job_id"], timeout_s=30),
+            "wait": api.wait(receipt["job_id"], wait_s=30),
             "runs": api.jobs(action="runs", job_id=receipt["job_id"]),
             "list": row,
         }
@@ -252,13 +256,15 @@ def test_the_python_api_replies_name_the_selector_and_it_runs_the_same_executabl
 
         again = api.run_experiments(**_payload(deck, "by-api-again", receipt["simulator"]))
         assert again["simulator"] == selector
-        first, rerun = (
-            json.loads(store.Store(state.working_dir).job_record(job).read_text())
-            for job in (receipt["job_id"], again["job_id"])
-        )
-        assert rerun["simulator_executable"] == first["simulator_executable"]
     finally:
         api.close()
+    # Read the records once ``close`` has drained the session's queued writes
+    # of them: on Windows an open of a record during one is refused.
+    first, rerun = (
+        json.loads(store.Store(state.working_dir).job_record(job).read_text())
+        for job in (receipt["job_id"], again["job_id"])
+    )
+    assert rerun["simulator_executable"] == first["simulator_executable"]
 
 
 # ---------------------------------------------------------------------------

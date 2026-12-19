@@ -33,9 +33,6 @@ from ltspice_mcp.lib.metrics import (
 from ltspice_mcp.lib.metrics import (
     parse_freq as _parse_freq,
 )
-from ltspice_mcp.lib.metrics import (
-    signal_expression as _read_signal,
-)
 from ltspice_mcp.lib.recipes import (
     AcStructureRecipe,
     BodeCrossingRecipe,
@@ -59,6 +56,8 @@ from ltspice_mcp.lib.recipes import (
     ValueRecipe,
     Window,
 )
+from ltspice_mcp.lib.trace_names import MalformedExpression
+from ltspice_mcp.lib.trace_names import parse_expression as _read_signal
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools._base import safe_path
 from tests.conftest import inject_numeric_raw, make_raw_mock
@@ -844,7 +843,7 @@ class TestPulseResponse:
         assert sc["overshoot_pct"] == pytest.approx(expected_pct, rel=1e-3)
         assert sc["peak_time"] == pytest.approx(1e-3 + np.pi / wd, rel=1e-3)
         assert sc["initial_value"] == 0.0
-        assert sc["steady_state_value"] == 1.0
+        assert sc["final_value"] == 1.0
 
     async def test_no_step_rejected(self, state_no_sim: SessionState, work_dir: Path):
         raw_file = work_dir / "flat.raw"
@@ -1208,17 +1207,17 @@ class TestBodeRatioSignal:
 
 class TestReadSignal:
     def test_plain_signal_is_not_ratio(self):
-        assert _read_signal("V(out)") == SignalExpression("V(out)")
+        assert _read_signal("V(out)") is None
 
     def test_two_operand_ratio(self):
         assert _read_signal("V(out)/V(mid)") == SignalExpression("V(out)", "V(mid)")
 
     def test_three_operands_rejected(self):
-        with pytest.raises(ResultError, match="two operands and one '/'"):
+        with pytest.raises(MalformedExpression, match="two operands and one '/'"):
             _read_signal("V(a)/V(b)/V(c)")
 
     def test_empty_operand_rejected(self):
-        with pytest.raises(ResultError, match="two operands and one '/'"):
+        with pytest.raises(MalformedExpression, match="two operands and one '/'"):
             _read_signal("V(out)/")
 
 
@@ -2343,14 +2342,16 @@ class TestDisturbanceResponseTool:
             None,
             0,
             state_no_sim,
-            settle_band_pct=1.0,
+            event_time=1e-3,
+            band=0.033,
         )
         sc = result
         assert sc is not None
         assert sc["signal"] == "V(out)"
-        assert sc["baseline"] == pytest.approx(3.3, abs=1e-6)
-        assert sc["max_droop"] == pytest.approx(0.1, abs=2e-4)
-        assert sc["recovery_time"] == pytest.approx(1.835e-3, abs=5e-5)
+        assert sc["level_before"] == pytest.approx(3.3, abs=1e-12)
+        assert sc["deviation"] == pytest.approx(0.1, abs=1e-12)
+        # Back within 0.033 of 3.3 at 1.835 ms, 0.835 ms after the event.
+        assert sc["recovery_time"] == pytest.approx(0.835e-3, rel=1e-9)
 
 
 @pytest.mark.asyncio

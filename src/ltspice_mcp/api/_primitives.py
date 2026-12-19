@@ -5,17 +5,18 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import functools
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 import numpy as np
 
-from ltspice_mcp.errors import ResultError
+from ltspice_mcp.api._exceptions import ApiCallError
+from ltspice_mcp.errors import LTSpiceMCPError, ResultError, refusal, state_reading_on
 from ltspice_mcp.lib import services
 from ltspice_mcp.lib.ac_analysis import log_interp_at, log_interp_complex_at
-from ltspice_mcp.lib.decoded_raw import DecodedRaw
+from ltspice_mcp.lib.decoded_raw import DecodedRaw, descriptor_shown
 from ltspice_mcp.lib.device_names import (
     TraceKey,
     pair_traces,  # noqa: TID251 - compare is the one pairing of two results
@@ -26,11 +27,40 @@ from ltspice_mcp.lib.device_names import (
     trace_keys,  # noqa: TID251 - every key of each trace, for pair_traces
     writes_xvii_names,
 )
+from ltspice_mcp.lib.job_registry import (
+    recording_unread_records,
+    unread_record_observations,  # noqa: TID251 - states it in each case read of the API
+    unread_record_statement,  # noqa: TID251 - states it in each case read of the API
+)
 from ltspice_mcp.lib.log_types import LogSectionName
 from ltspice_mcp.lib.raw_parser import OtherRawKind, get_step_count, real_axis
 from ltspice_mcp.lib.step_values import StepValues, listed_steps, step_values_text, step_with
 from ltspice_mcp.lib.trace_names import names_sheet_parts
 from ltspice_mcp.state import SessionState
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _refusing(operation: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Raise a read's refusal as an operation's is: an :class:`ApiCallError`
+    built by the one refusal function (``errors.refusal``), its code, message
+    and recovery step those a tool refusing the same read gives, and the
+    server's error its ``__cause__``."""
+
+    def decorate(read: Callable[_P, _R]) -> Callable[_P, _R]:
+        @functools.wraps(read)
+        def refused(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            try:
+                return read(*args, **kwargs)
+            except LTSpiceMCPError as exc:
+                raise ApiCallError.from_reply(
+                    refusal(exc, operation=operation, sandbox_guidance=None, served=None)
+                ) from exc
+
+        return refused
+
+    return decorate
 
 
 class RawResult:
@@ -71,6 +101,7 @@ class RawResult:
         """Trace names available in this result, including its primary axis."""
         return list(self._signals)
 
+    @_refusing("RawResult.trace")
     def trace(self, name: str, *, step: int = 0) -> np.ndarray:
         """Return one step of ``name`` as a detached array.
 
@@ -93,7 +124,7 @@ class RawResult:
         read = services.read_signal(self._raw, name)
         if read.refused is None:
             return services.Signal(read.name, read.plus, read.minus)
-        refused = services.signal_refused(self._raw, name, read)
+        refused = services.signal_refused(self._raw, name, read, suggest=self._chosen is None)
         if self._chosen is not None and read.refused == "missing":
             raise ResultError(
                 f"{refused} This result was read with signals={list(self._chosen)}, so it "
@@ -103,6 +134,7 @@ class RawResult:
             )
         raise refused
 
+    @_refusing("RawResult.value")
     def value(self, name: str, *, step: int = 0) -> float | complex:
         """The one value of ``name`` in this step, for a plot of one point a
         step, such as an operating point (``.op``, one point for each step of a
@@ -121,6 +153,7 @@ class RawResult:
             )
         return samples.item()
 
+    @_refusing("RawResult.axis")
     def axis(self, *, step: int = 0) -> np.ndarray:
         """Return the selected plot's real sampled coordinates as a detached array."""
         self._validate_step(step)
@@ -136,6 +169,7 @@ class RawResult:
         services.validate_step(self._raw, step)
 
     @property
+    @_refusing("RawResult.step_count")
     def step_count(self) -> int:
         """How many steps the plot holds, 1 for a run that is not stepped:
         counted as the tools count them (``raw_parser.get_step_count``), so
@@ -145,6 +179,7 @@ class RawResult:
         return get_step_count(self._raw)
 
     @property
+    @_refusing("RawResult.steps")
     def steps(self) -> list[dict[str, Any]]:
         """Parameter metadata aligned one-for-one with the result steps,
         refused as :attr:`step_count` is.
@@ -189,13 +224,14 @@ class RawResult:
     @property
     def descriptor(self) -> dict[str, Any]:
         """Detached metadata for the selected plot."""
-        return asdict(self._raw.descriptor)
+        return descriptor_shown(self._raw.descriptor)
 
     @property
     def plots(self) -> list[dict[str, Any]]:
         """Detached plot inventory, in original artifact order."""
-        return [asdict(plot.descriptor) for plot in self._raw.plots]
+        return [descriptor_shown(plot.descriptor) for plot in self._raw.plots]
 
+    @_refusing("RawResult.table")
     def table(self, *, step: int = 0) -> list[dict[str, Any]]:
         """Plain native quantities from a plot with no sampled axis."""
         if self._raw.descriptor.axis is not None:
@@ -253,6 +289,7 @@ class RawResult:
             )
         return found
 
+    @_refusing("RawResult.compare")
     def compare(
         self,
         other: RawResult,
@@ -464,16 +501,20 @@ async def load_raw_result(
         )
     else:
         assert job_id is not None
-        job = await services.resolve_job_async(job_id, state)
-        context = await services.experiment_run_context(
-            job, state, run_index=run_index, case_id=case_id, other_raw=other_raw
+        source = await _case_source(
+            state,
+            job_id,
+            run_index,
+            case_id,
+            other_raw=other_raw,
+            plot_index=plot_index,
+            dialect=dialect,
         )
-        source = services.source_for_run(context, plot_index=plot_index, dialect=dialect)
         resolved = source.raw
 
     source = dataclasses.replace(source, signals=signals, window=window)
     raw = await services.load_raw(source, state)
-    observations = await asyncio.to_thread(services.read_observations, source, raw)
+    observations = await services.read_observations(source, raw, state)
     assert resolved is not None
     return RawResult(
         raw,
@@ -522,13 +563,46 @@ async def _log_source(
             services.resolve_analysis_source, state, log_file=str(log_path)
         )
     assert job_id is not None
-    job = await services.resolve_job_async(job_id, state)
-    context = await services.experiment_run_context(
-        job, state, run_index=run_index, case_id=case_id, require_raw=False
-    )
-    if context.log is None and require_log:
-        raise ResultError(f"Experiment case {context.identity['case_id']!r} has no log file")
-    return services.source_for_run(context)
+    source = await _case_source(state, job_id, run_index, case_id, require_raw=False)
+    if source.log is None and require_log:
+        case = (source.identity or {}).get("case_id")
+        raise ResultError(f"Experiment case {case!r} has no log file")
+    return source
+
+
+async def _case_source(
+    state: SessionState,
+    job_id: str,
+    run_index: int,
+    case_id: str | None,
+    *,
+    require_raw: bool = True,
+    other_raw: OtherRawKind | None = None,
+    plot_index: int = 0,
+    dialect: str | None = None,
+) -> services.AnalysisSource:
+    """The source a read of one experiment case takes, as every reader of a
+    case by its job finds it. Where the job's record could not be read, so its
+    status is the last one read, the source's observations say so, and a
+    refusal of the case ends with it, as a tool's reply and refusal do
+    (``job_registry.unread_record_observations``)."""
+    with recording_unread_records() as opened:
+        try:
+            context = await services.resolve_experiment_run(
+                job_id,
+                state,
+                run_index=run_index,
+                case_id=case_id,
+                require_raw=require_raw,
+                other_raw=other_raw,
+            )
+        except LTSpiceMCPError as exc:
+            if opened:
+                state_reading_on(exc, unread_record_statement())
+            raise
+        stated = tuple(unread_record_observations()) if opened else ()
+    source = services.source_for_run(context, plot_index=plot_index, dialect=dialect)
+    return dataclasses.replace(source, observations=(*source.observations, *stated))
 
 
 async def load_log_section(
@@ -556,7 +630,7 @@ async def load_log_section(
         )
     else:
         section = logs.value(name)
-    return section, source.observations
+    return section, (*source.observations, *await services.run_end_observations(source, logs, state))
 
 
 async def load_device_op_points(
@@ -585,7 +659,7 @@ async def load_device_op_points(
         else None
     )
     naming = table_naming(writer, printed_by)
-    observations = source.observations
+    observations = (*source.observations, *await services.run_end_observations(source, logs, state))
     # An empty table says why where that is not "no such device"
     # (services.device_table_unread), as every reader of the table does.
     if not section and (
@@ -595,6 +669,7 @@ async def load_device_op_points(
     return device_op_points_of(section, observations, xvii=naming.xvii)
 
 
+@_refusing("measurements")
 def measurements_of(section: Any, observations: tuple[dict[str, Any], ...]) -> LogResult[Any]:
     """The ``measurements`` section as ``Api.measurements`` returns it."""
     if section is None:

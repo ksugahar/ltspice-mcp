@@ -196,23 +196,19 @@ def test_step_selection_is_not_a_recipe_field(spelling: str):
 
 
 def test_unknown_discriminant_lists_every_supported_value():
-    with pytest.raises(ValueError, match="supported values") as caught:
+    with pytest.raises(ValueError, match="Supported values") as caught:
         validate_recipe({"key": "bad", "metric": "not_a_metric"})
     message = str(caught.value)
     for metric in DISCRIMINANTS:
         assert metric in message
 
 
-def test_disturbance_requires_reference_input():
-    with pytest.raises(ValidationError, match="input is required"):
-        validate_recipe(
-            {
-                "key": "load_step",
-                "metric": "transient_response",
-                "signal": "V(out)",
-                "mode": "disturbance",
-            }
-        )
+def test_disturbance_requires_reference_input_or_event_time():
+    recipe = {"key": "load_step", "metric": "transient_response", "signal": "V(out)"}
+    with pytest.raises(ValidationError, match="needs 'input' or 'event_time'"):
+        validate_recipe(recipe | {"mode": "disturbance"})
+    validate_recipe(recipe | {"mode": "disturbance", "event_time": "100u"})
+    validate_recipe(recipe | {"mode": "step", "input": "I(Iload)"})
 
 
 def test_value_at_is_optional_at_schema_boundary():

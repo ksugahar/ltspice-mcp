@@ -103,7 +103,7 @@ from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools.experiments import RunExperimentsInput, handle_run_experiments
 from ltspice_mcp.tools.verify import VerifyCircuitInput, handle_verify_circuit
 from tests import _ltspice_recorded as rec
-from tests.conftest import LTSPICE_READER, FakeSim
+from tests.conftest import LTSPICE_READER, FakeSim, inspect_whole
 from tests.ltspice_recorder import INPUTS
 from tests.test_inspect_tools import _run
 
@@ -1006,9 +1006,8 @@ async def hierarchy_rows(state, work_dir: Path, case_id: str) -> dict[tuple[str,
     """The server's resolved view of a recorded deck, by instance path."""
     path = work_dir / Path(rec.CASES.case(case_id).source).name
     path.write_bytes((INPUTS / rec.CASES.case(case_id).source).read_bytes())
-    (result,) = await _run(
-        state, [{"kind": "hierarchy", "path": str(path), "simulator": "ltspice"}]
-    )
+    query = {"kind": "hierarchy", "path": str(path), "simulator": "ltspice"}
+    result = await inspect_whole(state, query)
     assert result["ok"], result
     return {tuple(row["instance"]): row for row in result["data"]["instances"]}
 
@@ -2858,7 +2857,9 @@ def test_an_m_card_whose_model_is_a_subcircuit_is_refused_before_the_run(build: 
     deck = INPUTS / rec.CASES.case(case_id).source
     refused = [
         f
-        for f in lint_deck(deck_text(case_id), deck, "ltspice", "LTspice", reader=rec.producer(build))
+        for f in lint_deck(
+            deck_text(case_id), deck, "ltspice", "LTspice", reader=rec.producer(build)
+        )
         if f["rule_id"] == "model-missing"
     ]
     assert [(f["subject"], f["severity"]) for f in refused] == [("M1", "error")]

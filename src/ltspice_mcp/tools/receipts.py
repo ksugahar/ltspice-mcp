@@ -6,9 +6,9 @@ attached analysis — so the shape lives here rather than in either tool.
 
 The order of operations matters and is the reason ``ReceiptSnapshot`` exists.
 The coordinator mutates jobs only on the event loop, so ``snapshot_receipt``
-copies every job-derived fact synchronously; the renderers below then page,
-project and budget-negotiate over that detached value as often as the ladder
-needs, without ever observing a later job transition.
+copies every job-derived fact synchronously; the renderers below then render
+and project that detached value, and the presenter cuts the answer to its
+target off the loop, without ever observing a later job transition.
 """
 
 from __future__ import annotations
@@ -16,18 +16,22 @@ from __future__ import annotations
 import copy
 import functools
 import json
-from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal, get_args
 
 from ltspice_mcp.errors import PathSecurityError
-from ltspice_mcp.lib import not_shown, services
+from ltspice_mcp.lib import not_shown, said_once, services
 from ltspice_mcp.lib.asc_document import is_asc
 from ltspice_mcp.lib.capabilities import CAPABILITIES_CALL
-from ltspice_mcp.lib.continuation import call_to_continue
+from ltspice_mcp.lib.circuit_checks import rows_of
+from ltspice_mcp.lib.continuation import PAGE_CALL, Unfilled, inspect_call, mcp_call
+from ltspice_mcp.lib.cursor_codec import canonical_json
 from ltspice_mcp.lib.experiment_runner import live_run_progress
 from ltspice_mcp.lib.experiment_types import (
     ACTIVE_CASE_STATUSES,
+    OWNER_STOPPED,
     TERMINAL_CASE_STATUSES,
     Completeness,
     ExperimentCase,
@@ -45,8 +49,15 @@ from ltspice_mcp.lib.log_parser import diagnostic_collapse_key
 from ltspice_mcp.lib.log_types import given_no_value
 from ltspice_mcp.lib.native_records import NativeCaseRecord
 from ltspice_mcp.lib.pagination import page_of
+from ltspice_mcp.lib.pointers import remedies, say
 from ltspice_mcp.lib.points import STEPS_SCHEMA, steps_shown
-from ltspice_mcp.lib.presenter import Answer, ListCut, Record, record_cursor
+from ltspice_mcp.lib.presenter import (
+    Answer,
+    ListCut,
+    Record,
+    record_cursor,
+    say_where_the_rest_is,
+)
 from ltspice_mcp.lib.projection import (
     absent_path_warnings,
     keep_plan,
@@ -55,6 +66,7 @@ from ltspice_mcp.lib.projection import (
 )
 from ltspice_mcp.lib.raw_parser import other_raw_path
 from ltspice_mcp.lib.reply_cuts import CUT, ITEMS, NEVER, rows
+from ltspice_mcp.lib.reply_fields import says_nothing
 from ltspice_mcp.lib.response_budget import estimate_tokens
 from ltspice_mcp.lib.result_observations import measurements_failed_in_every_run
 from ltspice_mcp.lib.sheet_results import places_results, sheets_reported
@@ -157,8 +169,11 @@ CASE_FAILURE_SCHEMA: dict[str, Any] = {
         "message": {"type": "string"},
         "evidence": {"type": "object"},
         "hint": {"type": "string"},
+        "hint_said_before": SAID_BEFORE_SCHEMA,
     },
     "required": ["case_id", "code", "message"],
+    # The hint, or how many replies carried it before: never both.
+    "not": {"required": ["hint", "hint_said_before"]},
 }
 
 # Recovery guidance per classified failure code, worded for the six tools this
@@ -178,8 +193,9 @@ _FAILURE_CODE_HINTS: dict[str, str] = {
         "net query to trace connectivity, or read the netlist directly."
     ),
     "missing_model": (
-        'Use inspect with a model query (mode:"search") to fuzzy-match against '
-        "the simulator's own libraries, or add a .lib/.include for it to the deck."
+        f"{inspect_call('model', mode='search', query=Unfilled('model name'))} "
+        "fuzzy-matches it against the simulator's own libraries, or add a "
+        ".lib/.include for it to the deck."
     ),
     "missing_include": (
         "The deck names an .include or .lib file the simulator could not open. "
@@ -345,8 +361,51 @@ RUN_RECORD_SCHEMA: dict[str, Any] = {
 #: which ``run_fields`` may project out of the reply.
 RUN_ROWS_CUT: dict[str, Any] = rows("case_id", "run_index", projected_by="run_fields")
 
+#: A lint finding as a receipt's entry holds it: its file is the entry's
+#: ``file`` when every finding of the entry is in one.
+_LINT_FINDING_SCHEMA: dict[str, Any] = {
+    **FINDING_SCHEMA,
+    "properties": {
+        **FINDING_SCHEMA["properties"],
+        "at": {
+            key: value
+            for key, value in FINDING_SCHEMA["properties"]["at"].items()
+            if key != "required"
+        },
+    },
+}
+
+#: The run-row fields a reply about a job states once, under
+#: ``runs.every_row``, when every row of the job holds one value of it.
+EVERY_ROW_FIELDS: tuple[str, ...] = (
+    "simulator_version",
+    "diagnostics",
+    "diagnostics_coverage",
+    "failed_measurements",
+    "failed_measurement_steps",
+    "measurements_not_established",
+    "measurements_not_printed",
+    "measurements_coverage",
+)
+
 RUNS_PAGE_SCHEMA: dict[str, Any] = page_schema(
-    {"type": "array", "items": RUN_RECORD_SCHEMA, CUT: RUN_ROWS_CUT},
+    {
+        "type": "array",
+        "items": RUN_RECORD_SCHEMA,
+        CUT: RUN_ROWS_CUT,
+        "description": "A field stated under every_row is left out of each row.",
+    },
+    with_cursor=False,
+    every_row={
+        "type": "object",
+        "properties": {name: RUN_RECORD_SCHEMA["properties"][name] for name in EVERY_ROW_FIELDS},
+        "additionalProperties": False,
+        "description": (
+            "The fields every run row of the job holds with this one value, each left "
+            "out of the rows (unlike evidence.every_row of an analyze_results "
+            "observation, a flag, these are the values)."
+        ),
+    },
     hint={
         "type": "string",
         "description": (
@@ -512,6 +571,120 @@ JOB_SIMULATOR_NOTES_SCHEMA: dict[str, Any] = {
 }
 
 
+#: What a run's mechanical checks found of the circuits it submits
+#: (``lib/circuit_checks.py``): one list of findings, each naming its
+#: circuit, so the presenter can cut it as it cuts the run rows, and the
+#: parts no check could read.
+CIRCUIT_CHECKS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "The electrical and structural sheet rules of each sheet (open pins, loose "
+        "wire ends, ...) and the dangling nodes and floating nets of each deck, checked "
+        "at submission; the drawing rules and the syntax check are verify_circuit's, "
+        "not run here. findings: each names its circuit; cases names the "
+        "cases a finding holds in when a variation changes what is connected. "
+        "not_checked: what a check could not read, with the way to make it run. "
+        "not_shown: present when findings were left out of this reply, how many of "
+        "each rule."
+    ),
+    "properties": {
+        "findings": {
+            "type": "array",
+            "items": {
+                **FINDING_SCHEMA,
+                "properties": {
+                    **FINDING_SCHEMA["properties"],
+                    "circuit": {"type": "string"},
+                    "evidence": {
+                        "type": "object",
+                        "properties": {
+                            "cases": {"type": "array", "items": {"type": "string"}, CUT: NEVER}
+                        },
+                    },
+                },
+                "required": ["circuit", *FINDING_SCHEMA["required"]],
+            },
+            CUT: FINDING_LIST_CUT,
+        },
+        "not_checked": {
+            "type": "array",
+            # One row per circuit and reason: the request bounds it.
+            CUT: NEVER,
+            "items": said_before_or_whole(
+                {
+                    "type": "object",
+                    "properties": {
+                        "circuit": {"type": "string"},
+                        "check": {"type": "string"},
+                        "reason": {
+                            "type": "string",
+                            "enum": [
+                                "symbol_not_found",
+                                "sheet_unreadable",
+                                "block_sheets_not_checked",
+                                "export_failed",
+                                "staging_failed",
+                                "read_as_ltspice",
+                                "subcircuit_not_read",
+                                "check_failed",
+                                "not_recorded",
+                            ],
+                        },
+                        "detail": {"type": "string"},
+                        "remedy": {
+                            "type": "string",
+                            "description": (
+                                "Only on a symbol_not_found row of a job recorded by an earlier "
+                                "version, sent as stored; the hint says the remedy now."
+                            ),
+                        },
+                        "parts": {"type": "array", "items": {"type": "string"}, CUT: NEVER},
+                        "symbols": {
+                            "type": "array",
+                            CUT: NEVER,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "symbol": {"type": "string"},
+                                    "parts": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        CUT: NEVER,
+                                    },
+                                    "problem": {
+                                        "type": "string",
+                                        "description": (
+                                            "What is wrong with the symbol file found; absent "
+                                            "when no file of the name was found."
+                                        ),
+                                    },
+                                },
+                                "required": ["symbol", "parts"],
+                            },
+                        },
+                        "subcircuits": {"type": "array", "items": {"type": "string"}, CUT: NEVER},
+                    },
+                    "required": ["circuit", "check", "reason", "detail"],
+                },
+                "circuit",
+                "check",
+                "reason",
+            ),
+        },
+        "not_shown": {
+            "type": "object",
+            "properties": {
+                "counts": {
+                    "type": "object",
+                    "additionalProperties": {"type": "integer", "minimum": 1},
+                }
+            },
+            "required": ["counts"],
+        },
+    },
+}
+
+
 RUN_EXPERIMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -531,6 +704,7 @@ RUN_EXPERIMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
         "dialect": {"type": ["string", "null"]},
         "analysis_status": {"type": "string"},
         "outcome": OUTCOME_SCHEMA,
+        "circuit_checks": CIRCUIT_CHECKS_SCHEMA,
         "source": {
             "type": "array",
             # One entry per circuit the request names: the request bounds it.
@@ -581,9 +755,13 @@ RUN_EXPERIMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
                     "type": "object",
                     "properties": {
                         "circuit": {"type": "string"},
+                        "file": {
+                            "type": "string",
+                            "description": "The file every finding of the entry is in.",
+                        },
                         "findings": {
                             "type": "array",
-                            "items": FINDING_SCHEMA,
+                            "items": _LINT_FINDING_SCHEMA,
                             CUT: FINDING_LIST_CUT,
                             # Lint lists only the circuits with findings; the
                             # reply rule would otherwise let a whole entry
@@ -646,27 +824,51 @@ RUN_EXPERIMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
         "observations",
         "warnings",
         "artifacts",
-        "hint",
     ],
 }
 
-#: Where a receipt's run rows are, as the presenter names a list.
+#: Where a receipt's run rows are, as the presenter names a list; a
+#: ``jobs(action="runs")`` answer holds its rows at the same place.
 RUN_ROWS = "/runs/items"
+
+#: The name each list a ``jobs`` reply carries sits under, by action: what
+#: the list holds, as a receipt's run rows sit under ``runs``.
+JOBS_LIST_NAMES: dict[str, str] = {"list": "circuits", "cancel": "kills", "runs": "runs"}
 
 #: The kind of record run rows are read back from: the job's own record,
 #: which holds every row, so a cut of them stores nothing.
 JOB_RUNS = "job_runs"
 
+#: Where a receipt's circuit-check findings are, as the presenter names a list.
+CHECK_ROWS = "/circuit_checks/findings"
 
-def run_rows_record(job_id: str) -> Record:
-    """The record a job's run rows are read back from: ``jobs(action="runs")``."""
-    return Record(JOB_RUNS, job_id)
+#: Where a receipt says how many findings of each rule a cut left out.
+CHECKS_NOT_SHOWN = "/circuit_checks/not_shown"
+
+#: The kind of record circuit-check findings are held in: the job's own
+#: record, which holds every finding, so a cut of them stores nothing; the
+#: page call reads on from it (``jobs``' record reader).
+JOB_CHECKS = "job_checks"
+
+
+def checks_record(job_id: str) -> Record:
+    """The record of a job's circuit-check findings."""
+    return Record(JOB_CHECKS, job_id)
+
+
+def run_rows_record(job_id: str, run_fields: Sequence[str] | None = None) -> Record:
+    """The record a job's run rows are read back from, with the fields each
+    row keeps (``run_fields``, None for every field), which its cursors carry
+    so a page read from a cursor alone keeps the rows the caller saw."""
+    return Record(
+        JOB_RUNS, job_id, None if run_fields is None else tuple(run_fields), projected=True
+    )
 
 
 # The attached analysis is an answer of analyze_results: the receipt presents
 # it beside its own under one target (presenter.present_many), cut by that
 # tool's schema and stored, when cut, as that tool's answer, so its cursors
-# are read by analyze_results with 'continue'.
+# are read by the page call as pages of an analyze_results reply.
 
 
 def _attached_result(data: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -714,6 +916,78 @@ def row_facts(row: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(kinds))
 
 
+def facts_on_every_row(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The fields of :data:`EVERY_ROW_FIELDS` that every one of ``rows``, a job's whole table as its
+    reply holds it, carries with one value, each with that value: equal as
+    canonical JSON, never as a place, so two spellings of one path stay
+    apart. A field a row leaves out, or holds empty, is on no fact of every
+    row. Nothing for fewer than two rows."""
+    if len(rows) < 2:
+        return {}
+    found: dict[str, Any] = {}
+    for name in EVERY_ROW_FIELDS:
+        value = rows[0].get(name)
+        if says_nothing(value):
+            continue
+        held = canonical_json(value)
+        if all(
+            not says_nothing(row.get(name)) and canonical_json(row.get(name)) == held
+            for row in rows[1:]
+        ):
+            found[name] = value
+    return found
+
+
+def _state_once(data: dict[str, Any], facts: Mapping[str, Any]) -> None:
+    """State once what a reply about a job would repeat: ``facts``
+    (:func:`facts_on_every_row` of its rows) under ``runs.every_row``, each
+    left out of every row, and, in each whole ``lint`` entry whose findings
+    all name one file, that file as the entry's ``file``."""
+    runs = data.get("runs")
+    if facts and isinstance(runs, dict):
+        stated: dict[str, Any] = {}
+        for name, value in runs.items():
+            if name == "items":
+                value = [
+                    {key: held for key, held in row.items() if key not in facts} for row in value
+                ]
+            stated[name] = value
+            if name == "items":
+                stated["every_row"] = dict(facts)
+        data["runs"] = stated
+    lint = data.get("lint")
+    if isinstance(lint, list):
+        data["lint"] = [_file_once(entry) for entry in lint]
+
+
+def _file_once(entry: Any) -> Any:
+    """A lint entry with the file every finding names said once, as its
+    ``file``; as it is when its findings name two files or none, or it was
+    sent by its circuit alone (``said_before``)."""
+    findings = entry.get("findings") if isinstance(entry, dict) else None
+    if not findings:
+        return entry
+    files = {
+        at.get("file") if isinstance(at := finding.get("at"), dict) else None
+        for finding in findings
+    }
+    if len(files) != 1 or not isinstance(file := next(iter(files)), str):
+        return entry
+    stated: dict[str, Any] = {}
+    for name, value in entry.items():
+        if name == "findings":
+            stated["file"] = file
+            value = [
+                {
+                    **finding,
+                    "at": {key: held for key, held in finding["at"].items() if key != "file"},
+                }
+                for finding in value
+            ]
+        stated[name] = value
+    return stated
+
+
 def _run_identity(index: int, row: Mapping[str, Any]) -> dict[str, Any]:
     """What names a run in ``runs_not_shown``: its case and run index."""
     return {"case_id": str(row.get("case_id")), "run_index": int(row.get("run_index", index))}
@@ -731,19 +1005,31 @@ class RowFacts:
         return cls(not_shown.Facts.of(rows, row_facts, _run_identity))
 
     def not_shown(
-        self, start: int, record: Record | None, *, statuses: bool = True
+        self,
+        start: int,
+        record: Record | None,
+        *,
+        statuses: bool = True,
+        stated: Collection[str] = (),
     ) -> dict[str, Any]:
         """``runs_not_shown`` for the rows from ``start`` on (:func:`runs_not_shown`)."""
-        return runs_not_shown(self, start, record, statuses=statuses)
+        return runs_not_shown(self, start, record, statuses=statuses, stated=stated)
 
-    def reserve(self, start: int, record: Record | None, *, statuses: bool = True) -> int:
+    def reserve(
+        self,
+        start: int,
+        record: Record | None,
+        *,
+        statuses: bool = True,
+        stated: Collection[str] = (),
+    ) -> int:
         """A first estimate of what ``runs_not_shown`` takes in a reply that
         holds rows from ``start - 1`` on: its size when one row is kept, with
         the margin of a longer name, never above :data:`NOT_SHOWN_BOUND_TOKENS`.
         A larger count can take more (the runs left out then name more
         kinds apart), so the presenter measures the whole reply at the count
         it picks and takes rows off while it is over (``presenter._fit``)."""
-        note = self.not_shown(start, record, statuses=statuses)
+        note = self.not_shown(start, record, statuses=statuses, stated=stated)
         if not note:
             return 0
         return min(
@@ -757,14 +1043,21 @@ _RUNS_GROUP = "runs"
 
 
 def runs_not_shown(
-    table: RowFacts, start: int, record: Record | None, *, statuses: bool = True
+    table: RowFacts,
+    start: int,
+    record: Record | None,
+    *,
+    statuses: bool = True,
+    stated: Collection[str] = (),
 ) -> dict[str, Any]:
     """What the runs from ``start`` on carry, by ``lib/not_shown.py``, bounded
     by :data:`NOT_SHOWN_BOUND_TOKENS`: every kind's count, and the first run of
     each of the first :data:`NOT_SHOWN_NAMED` kinds that not every run carries,
     with a record cursor that starts at its row. Rows keep their order, so a
     cursor names a row by its index. ``statuses`` False leaves out the kinds
-    a reply's failures already name (a receipt with no job)."""
+    a reply's failures already name (a receipt with no job). ``stated`` are
+    the kinds the reply states of every row (``runs.every_row``), which every
+    row left out carries, so none is counted."""
     part = not_shown.not_shown(
         {
             _RUNS_GROUP: not_shown.LeftOut(
@@ -776,7 +1069,7 @@ def runs_not_shown(
         bound=NOT_SHOWN_BOUND_TOKENS,
         field="runs_not_shown",
         entries="runs",
-        keep=(lambda _kind: True) if statuses else (lambda kind: not kind.startswith("status.")),
+        keep=lambda kind: kind not in stated and (statuses or not kind.startswith("status.")),
     )
     return part.get(_RUNS_GROUP, {})
 
@@ -822,9 +1115,13 @@ def _say_where_the_runs_are(
         if not table:
             table.append(RowFacts.of(rows()))
         facts = table[0]
-        record = run_rows_record(job_id) if job_id is not None else None
+        record = run_rows_record(job_id, run_fields) if job_id is not None else None
         # A receipt with no job names every failed case in its failures.
         statuses = job_id is not None
+        # What the reply states of every row, every row left out carries.
+        runs_block = _answer.get("runs")
+        every_row = runs_block.get("every_row") if isinstance(runs_block, Mapping) else None
+        stated = frozenset(row_facts(every_row)) if isinstance(every_row, Mapping) else frozenset()
 
         def annotate(
             reply: dict[str, Any], cut: Mapping[str, ListCut], stored: Any, _paged: str | None
@@ -834,34 +1131,114 @@ def _say_where_the_runs_are(
                 return
             runs = reply["runs"]
             runs["returned"] = entry.returned
-            runs["truncated"] = entry.left_out
-            runs["next_cursor"] = entry.next
             if entry.next is None:
                 return
-            said = [_the_rest_of_the_rows(entry, job_id, run_fields, stored)]
+            said: list[str] = []
             if job_id is None:
-                # Rows with no job are stored, and no tool's cursor argument
-                # reads a stored receipt: the stored file is the way to them.
-                runs["next_cursor"] = None
-                runs["hint"] = said[0]
-                reply["cut"][RUN_ROWS].pop("next", None)
-            left_out = facts.not_shown(entry.offset + entry.returned, record, statuses=statuses)
+                # Rows with no job are stored, and no page reader reads a
+                # stored receipt: the stored file is the way to them.
+                rest = _the_rest_of_the_rows(entry, job_id, stored)
+                say_where_the_rest_is(reply, RUN_ROWS, entry, rest)
+            else:
+                said.append(_the_rest_of_the_rows(entry, job_id, stored))
+            left_out = facts.not_shown(
+                entry.offset + entry.returned, record, statuses=statuses, stated=stated
+            )
             if left_out:
                 reply["runs_not_shown"] = left_out
             hint = reply.get("hint")
             if isinstance(hint, str) and hint:
                 said.append(hint)
-            reply["hint"] = " ".join(said)
+            if said:
+                reply["hint"] = " ".join(said)
 
-        reserve = facts.reserve(1, record, statuses=statuses)
-        return annotate, ({"runs_not_shown": reserve} if reserve else {})
+        checks = _say_which_findings_are_left_out(_answer, kept=job_id is not None)
+
+        def annotate_both(
+            reply: dict[str, Any], cut: Mapping[str, ListCut], stored: Any, paged: str | None
+        ) -> None:
+            annotate(reply, cut, stored, paged)
+            checks.annotate(reply, cut)
+
+        reserve = facts.reserve(1, record, statuses=statuses, stated=stated)
+        apart = {"runs_not_shown": reserve} if reserve else {}
+        if checks.reserve:
+            apart[CHECKS_NOT_SHOWN] = checks.reserve
+        return annotate_both, apart
 
     return for_job
 
 
-def _the_rest_of_the_rows(
-    entry: ListCut, job_id: str | None, run_fields: list[str] | None, stored: Any = None
-) -> str:
+@dataclass(frozen=True)
+class _FindingsLeftOut:
+    """The words a receipt adds when its circuit-check findings are cut:
+    how many of each rule were left out, and where every one is read."""
+
+    findings: Sequence[Mapping[str, Any]]
+    #: Whether the findings are kept in a job's record, which the page call
+    #: reads on from; a receipt that names no job has none.
+    kept: bool = True
+
+    @property
+    def reserve(self) -> int:
+        """What a cut of the findings adds at most: every rule's count in
+        ``circuit_checks.not_shown``, and the sentence of the hint."""
+        if len(self.findings) < 2:
+            return 0
+        total = len(self.findings)
+        return estimate_tokens(
+            {"not_shown": {"counts": self._counts(self.findings)}, "hint": self._said(total, total)}
+        )
+
+    def _said(self, left_out: int, total: int) -> str:
+        if not self.kept:
+            return (
+                f"{left_out} of {total} circuit-check findings not shown; "
+                "verify_circuit reports all."
+            )
+        return f"{left_out} of {total} circuit-check findings not shown; read on with {PAGE_CALL}."
+
+    @staticmethod
+    def _counts(findings: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+        return dict(Counter(str(one["rule_id"]) for one in findings))
+
+    def annotate(self, reply: dict[str, Any], cut: Mapping[str, ListCut]) -> None:
+        entry = cut.get(CHECK_ROWS)
+        if entry is None:
+            return
+        shown = entry.offset + entry.returned
+        left_out = entry.total - shown
+        if left_out <= 0:
+            return
+        reply["circuit_checks"]["not_shown"] = {
+            "counts": self._counts(self.findings[shown:])
+        }
+        if not self.kept:
+            # No record holds them, and no call reads a stored receipt: the
+            # cut entry says where they are.
+            say_where_the_rest_is(reply, CHECK_ROWS, entry, self._said(left_out, entry.total))
+            return
+        hint = reply.get("hint")
+        if isinstance(hint, str) and PAGE_CALL in hint:
+            # The run rows' sentence names the page call: a hint names it once.
+            said = (
+                f"{left_out} of {entry.total} circuit-check findings not shown; read them "
+                f"from cut['{CHECK_ROWS}'].next with the call that reads the run rows."
+            )
+        else:
+            said = self._said(left_out, entry.total)
+        reply["hint"] = f"{said} {hint}" if isinstance(hint, str) and hint else said
+
+
+def _say_which_findings_are_left_out(
+    answer: Mapping[str, Any], *, kept: bool = True
+) -> _FindingsLeftOut:
+    checks = answer.get("circuit_checks")
+    findings = checks.get("findings") if isinstance(checks, Mapping) else None
+    return _FindingsLeftOut(findings if isinstance(findings, list) else [], kept)
+
+
+def _the_rest_of_the_rows(entry: ListCut, job_id: str | None, stored: Any = None) -> str:
     """The one sentence a reply cut short of a job's run rows says of the
     rest, on a receipt and a runs page alike. An answer that names no job has
     no record: its rest is in the stored answer."""
@@ -869,32 +1246,127 @@ def _the_rest_of_the_rows(
     if job_id is None:
         where = f" in {stored.path}" if stored is not None else ""
         return f"{left}; the complete receipt is{where} under 'answer'."
-    read_on = call_to_continue("jobs", {"action": "runs", "job_id": job_id, "cursor": entry.next})
-    same = " with the same run_fields" if run_fields else ""
-    return f"{left}; read them from the job's record with {read_on}{same}."
+    return f"{left}; read them from the job's record with {PAGE_CALL}."
+
+
+@dataclass
+class _PageCallNamed:
+    """Whether the receipt's hint names the page call, as its annotation last
+    left it: one cell the receipt's annotation sets and the attached
+    analysis's reads, so one reply names the call once.
+
+    The presenter calls the annotations of a reply's answers outermost first
+    (``presenter._present_lists``), on every reply its fit builds, so the
+    receipt's, at the reply's root, has set the cell for the reply the
+    analysis's annotates. ``tests/test_run_row_facts_stated_once.py`` pins
+    that order."""
+
+    named: bool = False
+
+
+def _telling_the_analysis(
+    annotate: Callable[
+        [str | None, Mapping[str, Any]],
+        tuple[Callable[[dict[str, Any], Mapping[str, ListCut], Any, str | None], None], Any],
+    ],
+    page_call: _PageCallNamed,
+) -> Callable[
+    [str | None, Mapping[str, Any]],
+    tuple[Callable[[dict[str, Any], Mapping[str, ListCut], Any, str | None], None], Any],
+]:
+    """The receipt's ``annotate``, which also sets ``page_call``."""
+
+    def for_job(job_id: str | None, answer: Mapping[str, Any]) -> tuple[Any, Any]:
+        words, apart = annotate(job_id, answer)
+
+        def told(
+            reply: dict[str, Any], cut: Mapping[str, ListCut], stored: Any, paged: str | None
+        ) -> None:
+            words(reply, cut, stored, paged)
+            hint = reply.get("hint")
+            page_call.named = isinstance(hint, str) and PAGE_CALL in hint
+
+        return told, apart
+
+    return for_job
 
 
 def _attached_answer(
-    snapshot: ReceiptSnapshot | None, fields: list[str] | None
-) -> Callable[[Mapping[str, Any], int | None, bool], Answer | None]:
+    snapshot: ReceiptSnapshot | None,
+    fields: list[str] | None,
+    page_call: _PageCallNamed | None = None,
+) -> Callable[[dict[str, Any], int | None, bool, Sequence[Any]], Answer | None]:
     """The attached analysis of a receipt as the second answer under its
     target: an answer of ``analyze_results`` at :data:`ATTACHED_ANALYSIS`,
     with that tool's caps, words and snapshot (``analyze.analysis_answer``),
-    rendered in the row view ``fields`` the delivery asked for."""
+    rendered in the row view ``fields`` the delivery asked for.
 
-    def attached(data: Mapping[str, Any], target: int | None, whole: bool) -> Answer | None:
+    Presented (not ``whole``), it sends an observation equal to one of the
+    receipt's (``built``, before any is sent by its code) by ``in_receipt``,
+    and its hint leaves out the page call when the receipt's names it
+    (``page_call``); its stored copy is the analysis as built."""
+
+    def attached(
+        data: dict[str, Any], target: int | None, whole: bool, built: Sequence[Any]
+    ) -> Answer | None:
         result = _attached_result(data)
         if result is None or snapshot is None or snapshot.analysis_result is None:
             return None
-        return analyze.analysis_answer(
+        complete = dict(result)
+        if not whole:
+            result["observations"] = _in_receipt(result.get("observations"), built)
+        answer = analyze.analysis_answer(
             result,
             analyze.attached_snapshot(snapshot.analysis_result, fields),
             root=ATTACHED_ANALYSIS,
             target=target,
             whole=whole,
         )
+        if whole:
+            return answer
+        return replace(
+            answer,
+            annotate=_without_the_page_call(answer.annotate, page_call),
+            complete=complete,
+        )
 
     return attached
+
+
+def _in_receipt(observations: Any, built: Sequence[Any]) -> Any:
+    """``observations`` with each equal to one of the receipt's (by code and
+    digest) sent by its code and ``in_receipt``."""
+    if not isinstance(observations, list):
+        return observations
+    held = {said_once.digest(item) for item in built if isinstance(item, dict)}
+    return [
+        {"code": item["code"], "kind": item.get("kind", ""), "in_receipt": True}
+        if isinstance(item, dict) and said_once.digest(item) in held
+        else item
+        for item in observations
+    ]
+
+
+def _without_the_page_call(annotate: Any, page_call: _PageCallNamed | None) -> Any:
+    """The analysis's ``annotate``, leaving its page sentence out of its hint
+    when the receipt's hint names the page call."""
+    if annotate is None or page_call is None:
+        return annotate
+
+    def quiet(
+        reply: dict[str, Any], cut: Mapping[str, ListCut], stored: Any, paged: str | None
+    ) -> None:
+        annotate(reply, cut, stored, paged)
+        hint = reply.get("hint")
+        if not page_call.named or not isinstance(hint, str):
+            return
+        rest = hint.replace(analyze.READ_ON_SENTENCE, "", 1).strip()
+        if rest:
+            reply["hint"] = rest
+        else:
+            reply.pop("hint", None)
+
+    return quiet
 
 
 def receipt_parts(
@@ -919,15 +1391,25 @@ def receipt_parts(
             return list(snapshot.runs_by_key.values())
         return rows or ()
 
+    page_call = _PageCallNamed()
     return JobAnswerParts(
         rows=RUN_ROWS,
-        record=run_rows_record,
-        annotate=_say_where_the_runs_are(run_fields, whole),
-        attached=_attached_answer(snapshot, analysis_fields),
+        record=lambda job_id: run_rows_record(job_id, run_fields),
+        annotate=_telling_the_analysis(_say_where_the_runs_are(run_fields, whole), page_call),
+        attached=_attached_answer(snapshot, analysis_fields, page_call),
         series=analyze.SERIES,
-        route=measurements_routes,
-        short_route=_SHORT_MEASUREMENTS_ROUTE,
+        other_records=lambda job_id: {CHECK_ROWS: checks_record(job_id)},
+        every_row=_facts_of_the_rows,
+        state=_state_once,
     )
+
+
+def _facts_of_the_rows(data: Mapping[str, Any]) -> dict[str, Any]:
+    """:func:`facts_on_every_row` of the run rows ``data``, a job's complete
+    answer, holds: the job's whole table (``project_receipt_runs``)."""
+    runs = data.get("runs")
+    rows = runs.get("items") if isinstance(runs, Mapping) else None
+    return facts_on_every_row(rows) if isinstance(rows, list) else {}
 
 
 #: How many assign points an ``identical_samples`` observation names; the
@@ -1012,17 +1494,17 @@ def _sample_observations(cases: Sequence[ExperimentCase]) -> list[dict[str, Any]
         # Each circuit is one of three kinds, and the detail says which.
         every = [c for c in alike if whole[c]]
         everywhere = [
-            c for c, rows in alike.items() if len(rows) == compared_points[c] and not whole[c]
+            c for c, found in alike.items() if len(found) == compared_points[c] and not whole[c]
         ]
-        partly = [c for c, rows in alike.items() if len(rows) < compared_points[c]]
+        partly = [c for c, found in alike.items() if len(found) < compared_points[c]]
         groups: list[dict[str, Any]] = []
         named = 0
         listed = 0
-        for circuit, rows in alike.items():
-            if circuit not in partly and len(rows) > 1:
-                groups.append({"circuit": circuit, "points": len(rows)})
+        for circuit, found in alike.items():
+            if circuit not in partly and len(found) > 1:
+                groups.append({"circuit": circuit, "points": len(found)})
                 continue
-            for row in rows:
+            for row in found:
                 named += 1
                 if listed < _SAMPLE_POINT_CAP:
                     groups.append(row)
@@ -1091,15 +1573,17 @@ def _measurement_observations(cases: Sequence[ExperimentCase]) -> list[dict[str,
     from what each case kept when its run ended (``log_types.given_no_value``)."""
     by_circuit: dict[str, list[dict[str, Any]]] = {}
     for case in cases:
-        facts = case.measurement_facts
-        if _ran(case) and facts is not None and "coverage" not in facts:
+        for facts in _read_facts((case,)):
             by_circuit.setdefault(case.circuit, []).append(facts)
     observations: list[dict[str, Any]] = []
     for circuit, read in by_circuit.items():
         failed = [given_no_value(facts) for facts in read]
         requested = next((facts["requested"] for facts in read if "requested" in facts), None)
         found = measurements_failed_in_every_run(
-            failed, requested, circuit=circuit if len(by_circuit) > 1 else None
+            failed,
+            requested,
+            printed=_printed(read) is True,
+            circuit=circuit if len(by_circuit) > 1 else None,
         )
         if found is not None:
             observations.append(dict(found))
@@ -1153,8 +1637,8 @@ class ReceiptSnapshot:
     The coordinator mutates jobs only on the event loop.  Constructing this
     value is deliberately synchronous, and every mutable leaf is detached from
     the job before control can return to the loop.  Presentation can therefore
-    page, project, and budget-negotiate repeatedly without observing a later
-    job transition.
+    render, project and cut it off the loop without observing a later job
+    transition.
     """
 
     job_id: str
@@ -1164,6 +1648,9 @@ class ReceiptSnapshot:
     control_token: str | None
     sources: tuple[SourceRecord | dict[str, Any], ...]
     lint: tuple[dict[str, Any], ...]
+    circuit_checks: dict[str, list[dict[str, Any]]]
+    """What the run's checks found of each circuit, in request order
+    (:func:`circuit_checks_of`): ``findings`` and ``not_checked``."""
     runs_by_key: dict[tuple[str, int], dict[str, Any]]
     native_by_key: dict[tuple[str, int], NativeCaseRecord]
     completeness: Completeness
@@ -1179,9 +1666,16 @@ class ReceiptSnapshot:
     simulator: JobSimulator = field(default_factory=lambda: JobSimulator(None))
     """The job's simulator as its replies name it (``job_simulator``)."""
     lineage: dict[str, Any] | None = None
+    simulator_class: str | None = None
+    """The class name of the job's simulator as its record keeps it, which
+    says whether this server runs a recoverable job of it."""
     measures: bool = False
     """Whether a finished job's deck requests a ``.meas``, as the runner kept
     it on its cases (:func:`_requests_measures`)."""
+    measurements_read: bool | None = None
+    """Whether the ``measurements`` recipe reads the log of at least one run
+    of a finished job (:func:`_printed`); None where no case's record says,
+    a record written before the server kept it, or the job has not ended."""
     path_denied_hint: str | None = None
     """The session's sandbox guidance, which a ``path_denied`` failure row
     carries as its hint. Not a job fact: the remedy is the sandbox setting as
@@ -1209,7 +1703,7 @@ class ReceiptSnapshot:
         if key not in self._projected:
             said: list[str] = []
             rows = list(self.runs_by_key.values())
-            page = page_of(rows, offset=0, total=len(rows))
+            page = page_of(rows, total=len(rows))
             page["items"] = _project_run_rows(
                 [dict(row) for row in page["items"]],
                 run_fields,
@@ -1221,8 +1715,8 @@ class ReceiptSnapshot:
 
     @functools.cached_property
     def rendered_failures(self) -> tuple[dict[str, Any], ...]:
-        """The failure rows, collapsed once: a budget re-renders the receipt
-        once per limit it tries, and no limit changes these."""
+        """The failure rows, collapsed once: every rendering of the receipt
+        reads the same rows."""
         return tuple(_render_failures(self.failures, self.path_denied_hint))
 
 
@@ -1255,6 +1749,7 @@ def render_receipt_snapshot(
         **snapshot.simulator.fields(),
         "dialect": snapshot.dialect,
         "outcome": snapshot.outcome,
+        "circuit_checks": copy.deepcopy(snapshot.circuit_checks),
         "source": [
             _source_payload(source, provenance=provenance)
             if isinstance(source, SourceRecord)
@@ -1269,8 +1764,9 @@ def render_receipt_snapshot(
         "warnings": run_warnings,
         "artifacts": list(snapshot.artifacts),
         "hint": (
-            f"Experiment {snapshot.job_id} is still running; use jobs(wait) with this "
-            "job_id to continue waiting."
+            f"Experiment {snapshot.job_id} is still running; "
+            f"{mcp_call('jobs', {'action': 'wait', 'job_id': snapshot.job_id})} "
+            "continues waiting."
             if snapshot.status not in TERMINAL_STATUSES
             else _terminal_hint(snapshot)
         ),
@@ -1280,6 +1776,7 @@ def render_receipt_snapshot(
         snapshot.lineage is not None or snapshot.status not in TERMINAL_STATUSES
     ):
         data["control_token"] = emitted_control_token
+    data["hint"] = _with_findings_said(data["hint"], snapshot, data.get("control_token"))
     if snapshot.lineage is not None:
         data["lineage"] = dict(snapshot.lineage)
     if snapshot.analysis_status != "not_requested":
@@ -1332,8 +1829,8 @@ def _render_failures(
 
     A case failure carries a ~20-line log excerpt in its message, and a sweep
     or Monte Carlo that fails for one reason fails that way in every case — a
-    hundred cases is a hundred copies of the same kilobyte in a channel the
-    budget ladder is forbidden to trim. Rows sharing a ``(code, message)`` key
+    hundred cases is a hundred copies of the same kilobyte in a list the
+    presenter never cuts. Rows sharing a ``(code, message)`` key
     therefore become one row naming its cases, exactly as the log reader
     already collapses a repeated diagnostic within one log.
 
@@ -1349,14 +1846,25 @@ def _render_failures(
 
     No fact is dropped: ``count`` is the true number of cases, so a capped
     ``case_ids`` list reports its own shortfall rather than rounding it away.
+
+    A case the stopped process left (``OWNER_STOPPED``) folds only with cases
+    whose evidence is equal too: its evidence says why its run does not count
+    and names the raw it left, which no other case shares. The cases that
+    never launched carry none, and fold into one counted row.
     """
-    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for row in rows:
-        key = (str(row.get("code", "")), diagnostic_collapse_key(str(row.get("message", ""))))
+        code = str(row.get("code", ""))
+        evidence = (
+            json.dumps(row.get("evidence"), sort_keys=True, default=str)
+            if code == OWNER_STOPPED
+            else ""
+        )
+        key = (code, diagnostic_collapse_key(str(row.get("message", ""))), evidence)
         grouped.setdefault(key, []).append(row)
 
     collapsed: list[dict[str, Any]] = []
-    for (code, _message), members in grouped.items():
+    for (code, _message, _evidence), members in grouped.items():
         group = sorted(members, key=lambda item: str(item.get("case_id", "")))
         rendered = dict(group[0])
         if len(group) > 1:
@@ -1548,7 +2056,7 @@ def runs_page(
         native_by_key=native_by_key,
         warnings=warnings,
     )
-    return page_of(rows, offset=0, total=len(cases))
+    return page_of(rows, total=len(cases))
 
 
 def project_receipt_runs(
@@ -1617,7 +2125,17 @@ def _recovery_routes(snapshot: ReceiptSnapshot) -> list[str]:
             "that produced data need no re-run."
         )
     if snapshot.failures:
-        routes.append("Inspect failures and lint findings before retrying omitted cases.")
+        routes.append(say("failures_route", lint=bool(snapshot.lint)))
+    if any(row.get("code") == OWNER_STOPPED for row in snapshot.failures):
+        routes.append(
+            say(
+                "server_restarted",
+                job_id=snapshot.job_id,
+                recoverable=snapshot.lineage is not None,
+                simulator=snapshot.simulator_class,
+            )
+        )
+    read = snapshot.measurements_read
     if any(
         key in row
         for row in snapshot.runs_by_key.values()
@@ -1627,9 +2145,19 @@ def _recovery_routes(snapshot: ReceiptSnapshot) -> list[str]:
             "measurements_not_printed",
         )
     ):
-        routes.append(measurements_route(snapshot.job_id))
+        # The recipe answers only where a run's log printed a measurement
+        # (log_types.measurements_printed); where none did, the simulator's
+        # message on each row is the way on. A record written before the
+        # server kept the fact does not say, so neither is said.
+        if read is not None:
+            routes.append(
+                say("measurements_route", job_id=snapshot.job_id)
+                if read
+                else say("measurements_not_printed", job_id=snapshot.job_id)
+            )
     elif (
-        snapshot.measures
+        read
+        and snapshot.measures
         and not _attaches_measurements(snapshot.analysis_request)
         # A simulator whose measure output the server does not read: the
         # recipe could not read the values either.
@@ -1638,7 +2166,7 @@ def _recovery_routes(snapshot: ReceiptSnapshot) -> list[str]:
             for row in snapshot.runs_by_key.values()
         )
     ):
-        routes.append(measurements_cards_route(snapshot.job_id))
+        routes.append(say("measurements_cards_route", job_id=snapshot.job_id))
     return routes
 
 
@@ -1646,42 +2174,6 @@ def _attaches_measurements(request: Mapping[str, Any] | None) -> bool:
     """Whether the request already attached the ``measurements`` recipe."""
     recipes = (request or {}).get("recipes") or ()
     return any(isinstance(r, Mapping) and r.get("metric") == "measurements" for r in recipes)
-
-
-def measurements_cards_route(job_id: str) -> str:
-    """The sentence of a receipt's hint that routes a deck's ``.meas`` cards
-    to the ``measurements`` recipe: a standing note, said in full once per
-    session (``lib/said_once.py``)."""
-    return (
-        "The deck has .meas cards; read their values with analyze_results("
-        f'sources=[{{"job_id": "{job_id}"}}], recipes=[{{"metric": "measurements"}}]), '
-        "or api.analyze_results in Python."
-    )
-
-
-def measurements_routes(job_id: str) -> tuple[str, ...]:
-    """Every sentence a receipt's hint may route to the ``measurements``
-    recipe with, which said-once shortens alike."""
-    return (measurements_route(job_id), measurements_cards_route(job_id))
-
-
-def measurements_route(job_id: str) -> str:
-    """The sentence of a receipt's hint that routes to the ``measurements``
-    recipe: a standing note, said in full once per session
-    (``lib/said_once.py``)."""
-    return (
-        "A run row names a .meas that gave no value (failed_measurements, "
-        "measurements_not_established, measurements_not_printed); read every value "
-        "with analyze_results("
-        f'sources=[{{"job_id": "{job_id}"}}], recipes=[{{"metric": '
-        '"measurements"}]), or api.analyze_results in Python.'
-    )
-
-
-#: The measurements route once this session was sent it in full.
-_SHORT_MEASUREMENTS_ROUTE = (
-    "The measurements recipe over this job reads every .meas value (said before)."
-)
 
 
 def snapshot_receipt(
@@ -1772,6 +2264,7 @@ def snapshot_receipt(
                 ]
             )
         ),
+        circuit_checks=circuit_checks_of(job),
         runs_by_key=runs_by_key,
         native_by_key=native_by_key,
         completeness=copy.deepcopy(job.completeness),
@@ -1785,7 +2278,9 @@ def snapshot_receipt(
         analysis_request=copy.deepcopy(analysis.request),
         simulator_executable=job.simulator_executable,
         simulator=job_simulator(job, state),
+        simulator_class=job.simulator or None,
         measures=_requests_measures(job),
+        measurements_read=_measurements_read(job),
         lineage=(
             {
                 "root_job_id": job.recovery.root_job_id,
@@ -1802,6 +2297,28 @@ def snapshot_receipt(
             else None
         ),
     )
+
+
+def circuit_checks_of(job: ExperimentJob) -> dict[str, list[dict[str, Any]]]:
+    """Every finding and ``not_checked`` row of the job's circuits, each
+    naming its circuit, in the order the request names the circuits: what
+    each source record stores, or the job for a circuit that failed before it
+    was staged (``circuit_checks.rows_of``). A run stores one or the other
+    for every circuit it checks, so a circuit with neither is of a record
+    written before runs checked their circuits, and is said to be."""
+    stored: dict[str, Mapping[str, Any] | None] = {
+        source.circuit: source.checks for source in job.sources
+    }
+    stored.update(job.unstaged_checks)
+    order = list(dict.fromkeys(case.circuit for case in job.cases))
+    order.extend(circuit for circuit in stored if circuit not in order)
+    findings: list[dict[str, Any]] = []
+    not_checked: list[dict[str, Any]] = []
+    for circuit in order:
+        found, rows = rows_of(circuit, stored.get(circuit))
+        findings.extend(found)
+        not_checked.extend(rows)
+    return copy.deepcopy({"findings": findings, "not_checked": not_checked})
 
 
 async def snapshot_receipt_live(
@@ -1841,6 +2358,33 @@ def _requests_measures(job: ExperimentJob) -> bool:
     )
 
 
+def _read_facts(cases: Iterable[ExperimentCase]) -> list[dict[str, Any]]:
+    """The measurement facts of each case whose run ended and whose
+    measurements were read, as the runner kept them when the run ended."""
+    return [
+        case.measurement_facts
+        for case in cases
+        if _ran(case)
+        and isinstance(case.measurement_facts, dict)
+        and "coverage" not in case.measurement_facts
+    ]
+
+
+def _printed(read: Iterable[Mapping[str, Any]]) -> bool | None:
+    """Whether the log of at least one of these runs printed a measurement
+    (their ``printed`` facts, ``log_types.measurements_printed``): None where
+    no record says, one written before the server kept it. No file is read."""
+    said = [facts["printed"] for facts in read if "printed" in facts]
+    return any(said) if said else None
+
+
+def _measurements_read(job: ExperimentJob) -> bool | None:
+    """:func:`_printed` over a finished job's runs; None before it ends."""
+    if job.status not in TERMINAL_STATUSES:
+        return None
+    return _printed(_read_facts(job.cases))
+
+
 def render_jobs_receipt_snapshot(
     action: Literal["status", "wait"],
     snapshot: ReceiptSnapshot,
@@ -1864,13 +2408,38 @@ def render_jobs_receipt_snapshot(
 
 def _jobs_receipt_hint(snapshot: ReceiptSnapshot, data: dict[str, Any]) -> str:
     """The one next step this jobs receipt offers: continuing the wait for a
-    live job, else whatever the receipt renderer put on ``hint``."""
+    live job, with the remedies of the rules its findings name, else whatever
+    the receipt renderer put on ``hint``. A jobs reply names no cancel call:
+    the call that cancels a job takes its token, which only the run receipt
+    carries."""
     if snapshot.status in NON_TERMINAL_LIVE_STATUSES:
-        return (
+        return _with_findings_said(
             f"Job {snapshot.job_id} is still {snapshot.status}; continue with "
-            f"jobs(action='wait', job_id='{snapshot.job_id}')."
+            f"{mcp_call('jobs', {'action': 'wait', 'job_id': snapshot.job_id})}.",
+            snapshot,
+            None,
         )
     return data.get("hint") or f"Job {snapshot.job_id} is {snapshot.status}."
+
+
+def _with_findings_said(hint: str, snapshot: ReceiptSnapshot, control_token: str | None) -> str:
+    """``hint`` followed by the remedy of each rule the receipt's lint and
+    circuit-check findings name (:func:`pointers.remedies`) and, for a job
+    still running with circuit-check findings whose token this reply carries,
+    the call that cancels it."""
+    findings = snapshot.circuit_checks.get("findings") or []
+    linted = [one for entry in snapshot.lint for one in entry.get("findings") or ()]
+    # A sheet left unchecked for a symbol no part can use is fixed as an
+    # unresolved_symbol finding is, so the hint says that rule's remedy.
+    unusable = [
+        {"rule_id": "unresolved_symbol"}
+        for row in snapshot.circuit_checks.get("not_checked") or ()
+        if row.get("reason") == "symbol_not_found"
+    ]
+    said = [hint, *remedies([*linted, *findings, *unusable])]
+    if control_token is not None and findings and snapshot.status not in TERMINAL_STATUSES:
+        said.append(say("cancel_call", job_id=snapshot.job_id, control_token=control_token))
+    return " ".join(said)
 
 
 def render_runs_envelope(
@@ -1892,7 +2461,7 @@ def render_runs_envelope(
         "progress": progress_from_completeness(snapshot.completeness),
         **snapshot.simulator.fields(),
         "dialect": snapshot.dialect,
-        **page,
+        JOBS_LIST_NAMES["runs"]: page,
         "observations": [],
         "warnings": run_warnings,
         "failures": [],
@@ -1900,12 +2469,19 @@ def render_runs_envelope(
     }
 
 
-#: Where a ``jobs(action="runs")`` answer's rows are, as the presenter names a list.
-RUNS_PAGE_ROWS = "/items"
+#: What a page read from a run-rows cursor that carries no row projection
+#: says: such a cursor was written before the projection travelled in it.
+FIELDS_NOT_CARRIED = (
+    "This cursor is from before run_fields travelled with it; every field is shown."
+)
 
 
 def say_which_rows(
-    snapshot: ReceiptSnapshot, run_fields: list[str] | None, offset: int
+    snapshot: ReceiptSnapshot,
+    run_fields: list[str] | None,
+    offset: int,
+    *,
+    carried: bool = True,
 ) -> tuple[
     Callable[[dict[str, Any], Mapping[str, ListCut], Any, str | None], None], dict[str, int]
 ]:
@@ -1913,20 +2489,20 @@ def say_which_rows(
     cut: its page fields set from the cut, which rows it holds, that they were
     read from the job's record as it stands now, what the rows after it carry
     (``runs_not_shown``), and the call that reads on; and the bound
-    ``runs_not_shown`` reserves of the target for a page from ``offset``."""
+    ``runs_not_shown`` reserves of the target for a page from ``offset``.
+    ``carried`` False says the page was read from a cursor that carried no
+    row projection (:data:`FIELDS_NOT_CARRIED`)."""
     job_id = snapshot.job_id
-    record = run_rows_record(job_id)
+    record = run_rows_record(job_id, run_fields)
     facts = RowFacts.of(list(snapshot.runs_by_key.values()))
 
     def annotate(
         reply: dict[str, Any], cut: Mapping[str, ListCut], _stored: Any, _paged: str | None
     ) -> None:
-        entry = cut.get(RUNS_PAGE_ROWS)
+        entry = cut.get(RUN_ROWS)
         if entry is None:
             return
-        reply["returned"] = entry.returned
-        reply["truncated"] = entry.left_out
-        reply["next_cursor"] = entry.next
+        reply[JOBS_LIST_NAMES["runs"]]["returned"] = entry.returned
         said = [
             f"Run rows {entry.offset + 1} to {entry.offset + entry.returned} of "
             f"{entry.total} of job {job_id}, read from its record now, while it is "
@@ -1934,8 +2510,10 @@ def say_which_rows(
         ]
         if reply.get("status") not in TERMINAL_STATUSES:
             said.append("A row of a job still running may change between pages.")
+        if not carried:
+            said.append(FIELDS_NOT_CARRIED)
         if entry.next is not None:
-            said.append(_the_rest_of_the_rows(entry, job_id, run_fields))
+            said.append(_the_rest_of_the_rows(entry, job_id))
             left_out = facts.not_shown(entry.offset + entry.returned, record)
             if left_out:
                 reply["runs_not_shown"] = left_out
@@ -1950,9 +2528,35 @@ def say_which_rows(
 NOT_SHOWN_BOUND_TOKENS: int = not_shown.worst_bound(
     _kind_vocabulary(),
     identity={"case_id": "c" * 48, "run_index": 999_999},
-    cursor=record_cursor(Record(JOB_RUNS, "j" * 48), 999_999),
+    cursor=record_cursor(run_rows_record("j" * 48), 999_999),
     field="runs_not_shown",
     entries="runs",
     group=_RUNS_GROUP,
     folded=False,
 )
+
+
+def say_which_findings(
+    findings: Sequence[Mapping[str, Any]], job_id: str
+) -> tuple[
+    Callable[[dict[str, Any], Mapping[str, ListCut], Any, str | None], None], dict[str, int]
+]:
+    """The words a page of a job's circuit-check findings carries: which
+    findings it holds, that they were read from the job's record, how many of
+    each rule come after it and the call that reads on; and what those words
+    take at most, reserved of the target."""
+    words = _FindingsLeftOut(findings)
+
+    def annotate(
+        reply: dict[str, Any], cut: Mapping[str, ListCut], _stored: Any, _paged: str | None
+    ) -> None:
+        entry = cut.get(CHECK_ROWS)
+        if entry is None:
+            return
+        reply["hint"] = (
+            f"Circuit-check findings {entry.offset + 1} to {entry.offset + entry.returned} "
+            f"of {entry.total} of job {job_id}, read from its record."
+        )
+        words.annotate(reply, cut)
+
+    return annotate, ({CHECKS_NOT_SHOWN: words.reserve} if words.reserve else {})

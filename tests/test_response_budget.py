@@ -1,4 +1,4 @@
-"""Contracts for the caller-set response budget and its degradation ladder.
+"""Contracts for the caller-set response budget.
 
 Four claims are worth a test each and are the reason this file exists: a
 budget never costs the caller a fact, a budget never changes what a result IS,
@@ -8,7 +8,6 @@ experiment receipt costs the same however many cases the job ran.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import copy
 import json
@@ -19,11 +18,12 @@ from typing import Any
 import jsonschema
 import pytest
 
+from ltspice_mcp.config import ServerConfig
 from ltspice_mcp.lib import response_budget
-from ltspice_mcp.lib.response_budget import Rung
+from ltspice_mcp.lib.continuation import PAGE_CALL
+from ltspice_mcp.server import GUIDE_REMINDER
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools import analyze as analyze_mod
-from ltspice_mcp.tools import inspect_tools as insp
 from ltspice_mcp.tools import receipts as receipts_mod
 from ltspice_mcp.tools.analyze import (
     OUTPUT_SCHEMA,
@@ -40,86 +40,15 @@ from ltspice_mcp.tools.jobs import (
 from tests.conftest import (
     LIVENESS_S,
     SyncApi,
+    dispatched,
+    job_done,
     make_experiment_job,
+    read_page_entry,
     recorded_fixture_simulator,
     stage_recorded_fixture,
     submit_experiment,
 )
 from tests.test_analyze_results import _analyze
-
-# Every rung-0 allowlist the package declares, paired with the schema node whose
-# keys it names. Listed rather than derived, because the pairing is the point:
-# the coverage test below fails on any `_TRIM_*` constant declared anywhere in
-# the package that is not here, so a new allowlist cannot slip in unpinned.
-_TRIM_ALLOWLISTS: list[tuple[Any, str, dict[str, Any]]] = [
-    (insp, "_TRIM_REMOVE_EXHAUSTED", insp._OUTPUT_SCHEMA["properties"]["results"]["items"]),
-]
-
-
-def _declared_trim_allowlists() -> set[tuple[str, str]]:
-    """Every module-level ``_TRIM_*`` name assigned anywhere in the package,
-    as ``(module, name)``. Read off the source with ``ast`` so nothing has to
-    be imported for its constants to be seen."""
-    package = Path(response_budget.__file__).resolve().parents[1]
-    declared: set[tuple[str, str]] = set()
-    for path in sorted(package.rglob("*.py")):
-        relative = path.relative_to(package.parent).with_suffix("")
-        module = ".".join(relative.parts)
-        for node in ast.parse(path.read_text(encoding="utf-8")).body:
-            if isinstance(node, ast.Assign):
-                targets = node.targets
-            elif isinstance(node, ast.AnnAssign):
-                targets = [node.target]
-            else:
-                continue
-            declared.update(
-                (module, target.id)
-                for target in targets
-                if isinstance(target, ast.Name) and target.id.startswith("_TRIM_")
-            )
-    return declared
-
-
-class TestRungZeroAllowlists:
-    """Rung 0 against the schemas it edits.
-
-    It is the one rung that exempts content, so its keys are declared as data
-    and checked here rather than reasoned about at the call site. A ``REMOVE``
-    key must be optional — deleting a required key would make the emission fail
-    the tool's own schema — and so must an ``EMPTY`` key, a block the rung
-    empties of content, because the reply then leaves the empty block out.
-    """
-
-    @pytest.mark.parametrize(
-        ("module", "name", "schema"),
-        _TRIM_ALLOWLISTS,
-        ids=[
-            f"{module.__name__.rsplit('.', 1)[-1]}.{name}" for module, name, _ in _TRIM_ALLOWLISTS
-        ],
-    )
-    def test_key_classification_matches_the_schema(self, module, name, schema):
-        keys = getattr(module, name)
-        assert keys, f"{name} is empty; delete it rather than declaring a no-op allowlist"
-        required = set(schema.get("required", ()))
-        for key in keys:
-            assert key in schema["properties"], f"{name} names {key!r}, absent from the schema"
-            assert key not in required, f"{name} would leave out required key {key!r}"
-            if "_EMPTY_" in name:
-                kind = schema["properties"][key].get("type")
-                assert kind in ("array", "object"), f"{name} empties {key!r}, which holds no block"
-
-    def test_every_declared_allowlist_is_pinned(self):
-        """The fail-closed half: a rung-0 list declared anywhere in the package
-        and not listed above is an exemption nothing checks.
-
-        Discovered from the source rather than from a list of modules: the
-        receipt's allowlist lives in ``receipts``, which no tool registers in,
-        so a hand-kept module list is exactly what would miss the next one.
-        """
-        assert _declared_trim_allowlists() == {
-            (module.__name__, name) for module, name, _ in _TRIM_ALLOWLISTS
-        }
-
 
 # A .step AC sweep: 45 attributed rows off one raw, which is the shape a budget
 # has anything to say about.
@@ -191,8 +120,8 @@ _SURFACE_RECIPES: list[dict[str, Any]] = [
 
 
 # Fractions of an undegraded response's own size, spanning a met budget down
-# past the floor. A rung that only misbehaves partway down the ladder is
-# invisible to a floor-only probe, so every walk in this file covers the spread.
+# past the floor. A cut that only misbehaves partway down is invisible to a
+# floor-only probe, so every walk in this file covers the spread.
 _WALK_DIVISORS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64)
 
 
@@ -230,136 +159,22 @@ def _stable(data: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# The ladder's primitives
+# The measure and the hint
 # ---------------------------------------------------------------------------
 
 
-class TestLadderPrimitives:
-    def test_estimate_is_the_serializer_over_four(self):
-        payload = {"a": [1, 2, 3], "b": "xyz"}
-        expected = len(json.dumps(payload, separators=(",", ":"))) // 4
-        assert response_budget.estimate_tokens(payload) == expected
+def test_estimate_is_the_serializer_over_four():
+    payload = {"a": [1, 2, 3], "b": "xyz"}
+    expected = len(json.dumps(payload, separators=(",", ":"))) // 4
+    assert response_budget.estimate_tokens(payload) == expected
 
-    def test_fit_limit_never_grows_and_never_reaches_zero(self):
-        rows = [{"a": "x" * 40} for _ in range(20)]
-        rung = Rung(level=response_budget.RUNG_SHRINK, budget=500, measured=0)
-        generous = response_budget.RowMeasure.of([rows], page=0)
-        assert generous.fit_limit(20, rung) == 20
-        starved = response_budget.RowMeasure.of([rows], page=100_000)
-        assert starved.fit_limit(20, rung) == 1
 
-    def test_a_limit_is_priced_on_every_surface_it_caps(self):
-        surface = [{"a": "x" * 30} for _ in range(10)]
-        rows = response_budget.estimate_tokens(surface)
-        fixed = 100
-        apart = response_budget.RowMeasure.of([surface] * 3, page=fixed + 3 * rows)
-        pooled = response_budget.RowMeasure.of([surface * 3], page=fixed + 3 * rows)
-        # Room for half of every surface's rows, and not one row more.
-        room = 3 * rows // 2 + 1
-        rung = Rung(
-            level=response_budget.RUNG_SHRINK,
-            budget=fixed + room + response_budget.NOTE_RESERVE_TOKENS,
-            measured=0,
-        )
-        assert apart.affordable(rung) == 5
-        # One pool of thirty rows affords fifteen, which as each surface's own
-        # cap cuts none of them: the budget's rows, three times over.
-        assert pooled.affordable(rung) > 10
+def test_append_hint_preserves_the_route_and_deduplicates_detail():
+    data = {"hint": "keep me"}
+    response_budget.append_hint(data, "continue here")
+    response_budget.append_hint(data, "continue here")
 
-    def test_largest_fitting_lands_on_a_limit_it_saw_fit(self):
-        seen: list[int] = []
-
-        def fits_up_to(bound: int):
-            def fits(limit: int) -> bool:
-                seen.append(limit)
-                return limit <= bound
-
-            return fits
-
-        assert response_budget.largest_fitting(50, fits_up_to(17)) == 17
-        assert 17 in seen
-        assert response_budget.largest_fitting(50, fits_up_to(99)) == 50
-        # Nothing fits: the floor, which is the one limit it may return unseen.
-        assert response_budget.largest_fitting(50, fits_up_to(-1), floor=1) == 1
-
-    def test_rung_zero_empties_only_the_blocks_it_names(self):
-        container = {"named": [1, 2], "kept": [1]}
-        response_budget.apply_trim(container, ("named",))
-        assert container["kept"] == [1]
-        assert container["named"] == []
-
-    def test_rung_zero_reports_only_what_it_emptied_of_content(self):
-        """A block that was already empty carried nothing, so it is not reported as cut."""
-        container = {"named": [1, 2], "already": []}
-        emptied = response_budget.apply_trim(container, ("named", "already"))
-        assert emptied == ["named"]
-        assert response_budget.apply_trim(container, ("named",)) == []
-
-    def test_a_trim_that_emptied_nothing_is_not_a_degraded_response(self):
-        """The note says presentation was reduced; with nothing removed it
-        would be false, and its route would send the caller after nothing."""
-        tidied = response_budget.Negotiated(
-            data={"observations": []},
-            rung=Rung(level=response_budget.RUNG_TRIM, budget=600, measured=900),
-            estimate=900,
-            max_rung=response_budget.RUNG_TRIM,
-        )
-        response_budget.attach_notes(tidied, response_budget.Notes(cut="cut", route="route"))
-        assert tidied.data["observations"] == []
-
-        cut = Rung(level=response_budget.RUNG_TRIM, budget=600, measured=900, cut=["echo"])
-        emptied = response_budget.Negotiated(
-            data={"observations": []},
-            rung=cut,
-            estimate=900,
-            max_rung=response_budget.RUNG_TRIM,
-        )
-        notes = response_budget.Notes(cut="cut", route="raise budget", default_route="see rows")
-        response_budget.attach_notes(emptied, notes)
-        (note,) = emptied.data["observations"]
-        assert "Emptied: echo." in note["detail"]
-        # The caller set no budget, so the note sends them to none.
-        assert note["detail"].endswith("see rows")
-        assert "raise budget" not in note["detail"]
-
-    def test_notes_extend_observations_rather_than_replacing_them(self):
-        """A budget cuts presentation, so it may never overwrite a fact channel
-        a tool already filled — the epilogue appends, on every tool."""
-        rung = Rung(level=response_budget.RUNG_SHRINK, budget=600, measured=99_999)
-        result = response_budget.Negotiated(
-            data={"observations": [{"code": "prior"}], "hint": "keep me"},
-            rung=rung,
-            estimate=99_999,
-        )
-        notes = response_budget.Notes(cut="cut", route="route")
-        response_budget.attach_notes(result, notes)
-        codes = [o["code"] for o in result.data["observations"]]
-        assert codes == ["prior", "budget_truncated", "budget_not_met"]
-        # The note is structured content already; a hint copy would repeat it.
-        assert result.data["hint"] == "keep me"
-
-    def test_append_hint_preserves_the_route_and_deduplicates_detail(self):
-        data = {"hint": "keep me"}
-        response_budget.append_hint(data, "continue here")
-        response_budget.append_hint(data, "continue here")
-
-        assert data["hint"] == "keep me continue here"
-
-    async def test_ladder_terminates_and_reports_a_budget_it_cannot_meet(self):
-        """A budget under the floor gets the floor, not an endless descent."""
-        rungs: list[int] = []
-
-        async def render(rung: Rung) -> dict[str, Any]:
-            rungs.append(rung.level)
-            return {"failures": ["x" * 4000]}
-
-        result = await response_budget.negotiate(1, render)
-        assert rungs == list(response_budget.LADDER)
-        assert result.met is False
-        assert result.rung.level == response_budget.RUNG_SHRINK
-        assert (
-            "could not be met" in response_budget.not_met_observation(result.rung, 999)["detail"]
-        )
+    assert data["hint"] == "keep me continue here"
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +189,7 @@ class TestAnalysisBudget:
         is a ceiling, not a rendering mode.
 
         The server's own default is switched off here so 'absent' means what it
-        says — with it on, a large default response is trimmed at rung 0 and the
+        says — with it on, a large default response is cut to the default and the
         two are legitimately different (TestServerDefaultBudget covers that)."""
         raw = stage_recorded_fixture(work_dir, "ltspice_step_ac")
         state_no_sim.config.default_budget = 0
@@ -408,15 +223,13 @@ class TestAnalysisBudget:
     async def test_a_cursor_minted_under_a_budget_resumes_without_one(
         self, state_no_sim: SessionState, work_dir: Path
     ):
-        """The per_run cursor is checked against the request hash; a budget
-        outside that hash is what lets these two calls be the same request."""
+        """A page is read from the cursor alone, so a cursor minted under a
+        budget reads on with none."""
         raw = stage_recorded_fixture(work_dir, "ltspice_step_ac")
         first = await _analysis(state_no_sim, raw, budget=900, include={"per_run": {"limit": 20}})
-        cursor = first["results"]["loop"]["per_run"].get("next_cursor")
+        cursor = first["cut"]["/results/loop/per_run/items"].get("next")
         assert cursor is not None
-        resumed = await _analysis(
-            state_no_sim, raw, include={"per_run": {"limit": 20, "cursor": cursor}}
-        )
+        resumed = await read_page_entry(state_no_sim, cursor)
         assert resumed["results"]["loop"]["per_run"]["returned"] > 0
 
     async def test_facts_survive_the_smallest_budget(
@@ -443,7 +256,7 @@ class TestAnalysisBudget:
         assert data["failures"], "a failing recipe's record is a fact, not presentation"
         assert data["coverage"]["runs_requested"] == 1
         assert data["coverage"]["runs_analyzed"] == 1
-        # A cut is said by cut, not by a ladder's note; the identity echo is a
+        # A cut is said by cut, not by a budget_truncated note; the identity echo is a
         # list like any other, cut to what fits and never below one entry.
         assert _observation(data, "budget_truncated") is None
         assert data["source_hashes"]
@@ -472,8 +285,8 @@ class TestAnalysisBudget:
     async def test_every_budget_in_the_walk_stays_inside_the_schema(
         self, state_no_sim: SessionState, work_dir: Path
     ):
-        """The ladder has no rung that can emit something this tool's own schema
-        rejects — walked from a met budget down to the floor."""
+        """No budget yields a reply this tool's own schema rejects — walked from
+        a met budget down to the floor."""
         raw = stage_recorded_fixture(work_dir, "ltspice_step_ac")
         plain = await _analysis(state_no_sim, raw, include={"per_run": {"limit": 45}})
         for budget in _budget_walk(response_budget.estimate_tokens(plain)):
@@ -502,7 +315,7 @@ class TestAnalysisBudget:
         page = data["results"]["loop"]["per_run"]
         assert page["returned"] < plain["results"]["loop"]["per_run"]["returned"]
         assert page["returned"] == len(page["items"])
-        assert page["next_cursor"] == data["cut"]["/results/loop/per_run/items"]["next"]
+        assert data["cut"]["/results/loop/per_run/items"]["next"]
 
     async def test_shrunk_pages_still_reach_every_row(
         self, state_no_sim: SessionState, work_dir: Path
@@ -516,54 +329,29 @@ class TestAnalysisBudget:
         expected = [(row["source"], row["step_index"]) for row in page["items"]]
         assert page["total"] == len(expected) > 40
 
+        pointer = "/results/loop/per_run/items"
         seen: list[tuple[Any, Any]] = []
+        page_data = await _analysis(
+            state_no_sim,
+            raw,
+            budget=response_budget.BUDGET_MIN_TOKENS,
+            include={"per_run": {"limit": 45}},
+        )
         cursor: str | None = None
         for _ in range(400):
-            per_run: dict[str, Any] = {"limit": 45}
-            if cursor is not None:
-                per_run["cursor"] = cursor
-            page_data = await _analysis(
-                state_no_sim,
-                raw,
-                budget=response_budget.BUDGET_MIN_TOKENS,
-                include={"per_run": per_run},
-            )
             page = page_data["results"]["loop"]["per_run"]
             rows = page["items"]
             assert rows, "a shrunk page must still carry at least one row"
             assert page["returned"] < 45, "this budget is supposed to shrink the page"
             seen.extend((row["source"], row["step_index"]) for row in rows)
-            cursor = page.get("next_cursor")
+            cursor = page_data["cut"][pointer].get("next")
             if cursor is None:
                 break
+            page_data = await read_page_entry(
+                state_no_sim, cursor, budget=response_budget.BUDGET_MIN_TOKENS
+            )
         assert cursor is None, "the shrunk page chain never terminated"
         assert seen == expected
-
-    async def test_the_continuation_cursor_agrees_with_the_shrunk_page(
-        self, state_no_sim: SessionState, work_dir: Path
-    ):
-        """A shrunk page mints TWO resume tokens — the per_run cursor and the
-        call-level 'next'. Both have to point at the same next row, or the
-        caller's choice of route decides how many rows it silently loses."""
-        raw = stage_recorded_fixture(work_dir, "ltspice_step_ac")
-        include = {"per_run": {"limit": 45}}
-        plain = await _analysis(state_no_sim, raw, include=include)
-        expected = plain["results"]["loop"]["per_run"]["items"]
-
-        first = await _analysis(
-            state_no_sim, raw, budget=response_budget.BUDGET_MIN_TOKENS, include=include
-        )
-        shown = first["results"]["loop"]["per_run"]["returned"]
-        assert 0 < shown < len(expected)
-        assert first["next"] is not None
-
-        resumed = await handle_analyze_results(
-            AnalyzeResultsInput.model_validate({"continue": first["next"]}),
-            state_no_sim,
-        )
-        assert resumed.structured_content is not None
-        rows = resumed.structured_content["results"]["loop"]["per_run"]["items"]
-        assert rows[0] == expected[shown], "the continuation skipped rows the page never showed"
 
     async def test_the_same_budget_gives_the_same_bytes(
         self, state_no_sim: SessionState, work_dir: Path
@@ -576,9 +364,9 @@ class TestAnalysisBudget:
     async def test_a_spec_heavy_call_shrinks_its_fail_cases(
         self, state_no_sim: SessionState, work_dir: Path
     ):
-        """spec.fail_cases used to sit at a fixed cap the ladder never touched,
-        so a call whose size driver was its failing cases had nothing to give and
-        degraded to budget_not_met. The page shrinks; the fail COUNT does not."""
+        """A call whose size is mostly its failing cases is cut in spec.fail_cases
+        rather than going out over budget_not_met. The page shrinks; the fail
+        COUNT does not."""
         state_no_sim.config.default_budget = 0
         raw = stage_recorded_fixture(work_dir, "ltspice_step_tran")
         plain = await _spec_analysis(state_no_sim, raw)
@@ -615,11 +403,10 @@ class TestAnalysisBudget:
     async def test_several_row_surfaces_share_the_budget_instead_of_each_taking_it(
         self, state_no_sim: SessionState, work_dir: Path
     ):
-        """The shrink rung measured the rows every surface showed as one pool,
-        and the count it afforded became each surface's own cap, so three
-        recipes' value lists each took the whole allowance: the response came
-        back budget_not_met, telling the caller to narrow a request whose
-        smaller page would have fitted."""
+        """Three recipes' value lists share one budget: each is cut so that the
+        reply fits, rather than each taking the whole allowance and the reply
+        coming back budget_not_met for a request whose smaller page would have
+        fitted."""
         state_no_sim.config.default_budget = 0
         raw = stage_recorded_fixture(work_dir, "ltspice_step_tran")
         full = response_budget.estimate_tokens(
@@ -627,7 +414,7 @@ class TestAnalysisBudget:
         )
 
         # A sixth of the whole is below the floor now that the identity echo
-        # keeps one entry where the trim rung emptied it.
+        # keeps one entry of its list where it once was emptied.
         for divisor in (2, 3, 4):
             budget = full // divisor
             data = await _analysis(state_no_sim, raw, recipes=_SURFACE_RECIPES, budget=budget)
@@ -636,7 +423,7 @@ class TestAnalysisBudget:
             assert all(entry.get("values") for entry in data["results"].values()), budget
 
     async def test_a_budget_below_the_floor_is_refused_at_the_edge(self):
-        """Not a silent clamp: a number the ladder could never negotiate is a
+        """Not a silent clamp: a number no cut could ever meet is a
         request error, so the caller learns the floor instead of guessing."""
         with pytest.raises(Exception, match="greater than or equal to 500"):
             AnalyzeResultsInput.model_validate(
@@ -660,19 +447,14 @@ async def test_a_receipts_cursor_starts_after_the_rows_it_holds(
     page = data["runs"]
     cut = data["cut"]["/runs/items"]
     assert 1 <= page["returned"] == cut["returned"] < 80
-    assert page["next_cursor"] == cut["next"]
     assert [row["case_id"] for row in page["items"]] == [
         case.case_id for case in job.cases[: page["returned"]]
     ]
-    follow = await _jobs(
-        state_no_sim,
-        action="runs",
-        job_id=job.job_id,
-        cursor=cut["next"],
-        budget=response_budget.BUDGET_MIN_TOKENS,
+    follow = await read_page_entry(
+        state_no_sim, cut["next"], budget=response_budget.BUDGET_MIN_TOKENS
     )
-    assert follow["cut"]["/items"]["offset"] == page["returned"]
-    assert follow["items"][0]["case_id"] == job.cases[page["returned"]].case_id
+    assert follow["cut"]["/runs/items"]["offset"] == page["returned"]
+    assert follow["runs"]["items"][0]["case_id"] == job.cases[page["returned"]].case_id
 
 
 # ---------------------------------------------------------------------------
@@ -697,11 +479,10 @@ async def _jobs(state: SessionState, **values: Any) -> dict[str, Any]:
 class TestServerDefaultBudget:
     """The budget that runs when the caller sets none.
 
-    The ladder used to be entirely opt-in, and opting in requires already
-    knowing the response is too big — which a caller learns by receiving it. The
-    server therefore applies its own budget, but only at rung 0: that rung
-    removes empty presentation blocks and the identity echo, and nothing else,
-    so it can cut no fact and revoke no detail the caller asked for.
+    Opting in to a budget requires already knowing the response is too big —
+    which a caller learns by receiving it. The server therefore applies its own
+    target, which cuts lists and no fact, and revokes no detail the caller asked
+    for.
     """
 
     async def test_a_large_default_response_is_cut_with_a_cursor(
@@ -718,7 +499,7 @@ class TestServerDefaultBudget:
         self, state_no_sim: SessionState, work_dir: Path
     ):
         """The same number from the config or the call gives the same reply:
-        there is no rung for the default to stop at."""
+        the default is the same target, not a milder one."""
         raw = stage_recorded_fixture(work_dir, "ltspice_step_ac")
         state_no_sim.config.default_budget = 500
         defaulted = await _analysis(state_no_sim, raw, include={"per_run": {"limit": 20}})
@@ -780,10 +561,9 @@ def _thinning_warnings(entry: dict[str, Any]) -> list[str]:
 
 @pytest.mark.asyncio
 class TestWaveformSamplesFitTheBudget:
-    """An inline waveform's samples were the one part of a reply no rung could
-    reduce, so five traces of a 221-point transient came back several times
-    over the budget. The samples are already a bounded min/max decimation, so
-    the ladder thins them further to fit, keeping each bucket's extremes."""
+    """Five traces of a 221-point transient fit the budget: the samples, a
+    bounded min/max decimation, are thinned further to fit, keeping each
+    bucket's extremes."""
 
     async def test_the_server_default_thins_an_unsized_waveform_to_fit(
         self, state_no_sim: SessionState, work_dir: Path
@@ -806,8 +586,18 @@ class TestWaveformSamplesFitTheBudget:
             assert min(after["y"]) == min(before["y"])
             assert max(after["y"]) == max(before["y"])
         (warning,) = _thinning_warnings(thinned["results"]["w"])
-        assert "budget" in warning and "csv" in warning
+        # The warning says what was done; the cut entry says where every point is.
+        rest = thinned["cut"]["/results/w/values/0/value/x"]["rest"]
+        assert rest not in warning
+        assert rest.endswith(" sends every point; format 'csv' writes every sample to a file")
         assert _observation(thinned, "budget_not_met") is None
+        # The call the rest names sends every point.
+        called = re.fullmatch(r"analyze_results\(\.\.\., budget=(\d+)\) sends .*", rest)
+        assert called is not None, rest
+        again = await _waveform_reply(state_no_sim, raw, budget=int(called.group(1)))
+        (every,) = _inline_values(again["results"]["w"])
+        assert every["points_returned"] == whole["points_returned"]
+        assert "/results/w/values/0/value/x" not in again.get("cut", {})
 
     async def test_a_reply_too_long_thins_an_explicit_max_points_too(
         self, state_no_sim: SessionState, work_dir: Path
@@ -824,11 +614,10 @@ class TestWaveformSamplesFitTheBudget:
         cut = data["cut"]["/results/w/values/0/value/x"]
         assert (cut["total"], cut["returned"]) == (value["points_total"], len(value["x"]))
         assert "next" not in cut
-        (warning,) = _thinning_warnings(data["results"]["w"])
-        assert "csv" in warning
-        # The budget the warning names sends every point the caller asked for.
-        named = re.search(r"budget (\d+) sends every point", warning)
-        assert named is not None, warning
+        assert "csv" in cut["rest"]
+        # The budget the cut entry names sends every point the caller asked for.
+        named = re.search(r"analyze_results\(\.\.\., budget=(\d+)\)", cut["rest"])
+        assert named is not None, cut
         every = await _waveform_reply(
             state_no_sim, raw, budget=int(named.group(1)), max_points=2000
         )
@@ -846,8 +635,8 @@ class TestWaveformSamplesFitTheBudget:
         assert response_budget.estimate_tokens(data) <= 2000
         (value,) = _inline_values(data["results"]["w"])
         assert value["points_returned"] < value["points_total"]
-        (warning,) = _thinning_warnings(data["results"]["w"])
-        assert "budget" in warning
+        assert _thinning_warnings(data["results"]["w"])
+        assert "budget" in data["cut"]["/results/w/values/0/value/x"]["rest"]
         assert _observation(data, "budget_truncated") is None
 
     async def test_receipts_thin_their_attached_waveform_to_fit(
@@ -871,7 +660,159 @@ class TestWaveformSamplesFitTheBudget:
             for value in values:
                 assert value["points_returned"] == len(value["x"]) < value["points_total"]
             (warning,) = _thinning_warnings(entry)
-            assert "analyze_results with budget" in warning
+            result_cut = data["analysis"]["result"]["cut"]
+            rests = [
+                cut_entry["rest"]
+                for pointer, cut_entry in result_cut.items()
+                if pointer.endswith("/value/x")
+            ]
+            assert rests and all("analyze_results(..., budget=" in rest for rest in rests)
+            assert not any(rest in warning for rest in rests)
+
+
+def _named_budget(data: dict[str, Any]) -> int:
+    """The budget the cut entry of every thinned series names as sending every
+    point: one number for the reply."""
+    named = {
+        int(match.group(1))
+        for pointer, entry in data["cut"].items()
+        if pointer.endswith(("/value/x", "/value/series"))
+        and (match := re.search(r"analyze_results\(\.\.\., budget=(\d+)\)", entry["rest"]))
+    }
+    assert len(named) == 1, data["cut"]
+    return named.pop()
+
+
+def _thinned_series(data: dict[str, Any]) -> list[str]:
+    return [
+        pointer
+        for pointer in data.get("cut", {})
+        if pointer.endswith(("/value/x", "/value/series"))
+    ]
+
+
+_FIVE_TRACE_REQUEST: dict[str, Any] = {
+    "recipes": [{"key": "w", "metric": "waveform", "signals": _FIVE_TRACES}]
+}
+
+
+@pytest.mark.asyncio
+class TestTheNamedBudgetSendsEveryPoint:
+    """The budget a thinned series names is the one at which the reply is
+    whole, through the tool door, in every state of a session: the
+    read-the-guide reminder the door closes a session's first reply with is
+    counted, so the named call sent as the first call of a session (a
+    restarted server) is whole too."""
+
+    async def test_sent_in_a_session_that_has_not_read_the_guide(
+        self, config: ServerConfig, work_dir: Path
+    ):
+        raw = stage_recorded_fixture(work_dir, "ltspice_tran_rc")
+        request = {**_FIVE_TRACE_REQUEST, "sources": [{"path": str(raw)}]}
+        config.default_budget = 2000
+        first = SessionState.create(config, available={})
+        thinned = await dispatched(first, "analyze_results", **request)
+        assert _thinned_series(thinned), "the premise: the default thins the series"
+        assert GUIDE_REMINDER in thinned["hint"], "the premise: the first reply holds it"
+        budget = _named_budget(thinned)
+
+        # The same session, whose reminder is spent, and a new one that has
+        # not read the guide, whose first reply carries it.
+        for state in (first, SessionState.create(config, available={})):
+            again = await dispatched(state, "analyze_results", **request, budget=budget)
+            assert _thinned_series(again) == [], again.get("cut")
+            (value,) = _inline_values(again["results"]["w"])
+            assert value["points_returned"] == value["points_total"] == len(value["x"])
+        # The Python API driving its own pages takes the same budget. It
+        # closes no reply with the reminder, so this leg guards that door
+        # against a budget it does not apply as named.
+        api = SyncApi(SessionState.create(config, available={}))
+        page = await asyncio.to_thread(
+            api.analyze_results, raw_page=True, budget=budget, **request
+        )
+        assert _thinned_series(page) == [], page.get("cut")
+
+    async def test_in_a_session_that_has_read_the_guide_it_is_not_far_above_the_need(
+        self, config: ServerConfig, work_dir: Path
+    ):
+        """The named budget counts the reminder this session no longer gets,
+        so it is above what this session needs by at most the reminder's
+        tokens as a ``hint`` of its own: one budget below that thins. Fails on
+        a margin that counts more than the reminder."""
+        raw = stage_recorded_fixture(work_dir, "ltspice_tran_rc")
+        request = {**_FIVE_TRACE_REQUEST, "sources": [{"path": str(raw)}]}
+        config.default_budget = 2000
+        state = SessionState.create(config, available={})
+        await dispatched(state, "inspect", queries=[{"kind": "guide"}])
+        thinned = await dispatched(state, "analyze_results", **request)
+        budget = _named_budget(thinned)
+        whole = await dispatched(state, "analyze_results", **request, budget=budget)
+        assert _thinned_series(whole) == []
+        # The reply holds no hint, so the reminder would be one: the
+        # characters of ',"hint":"<reminder>"', in tokens of four characters
+        # rounded up.
+        assert "hint" not in whole
+        margin = -(-len(',"hint":' + json.dumps(GUIDE_REMINDER)) // 4)
+        below = await dispatched(state, "analyze_results", **request, budget=budget - margin - 1)
+        assert _thinned_series(below), "the named budget is further above the need"
+
+    async def test_a_page_names_the_budget_of_the_whole_answer(
+        self, state_with_sim: SessionState, grid_deck: Path
+    ):
+        """A page of a cut reply, read with the page call, names for its
+        thinned series the budget at which the first call sends the whole
+        answer. Guards against measuring the page in place of the answer as
+        analyze_results sends it."""
+        receipt = await _grid_receipt(
+            state_with_sim,
+            grid_deck,
+            8,
+            10**6,
+            recipes=[{"key": "m", "metric": "signal_stats", "signal": "V(out)"}],
+        )
+        request = {
+            "sources": [{"job_id": receipt["job_id"], "runs": "all"}],
+            "recipes": [{"key": "w", "metric": "waveform", "signals": ["V(in)", "V(out)"]}],
+        }
+        first = await dispatched(state_with_sim, "analyze_results", **request, budget=2000)
+        page = await read_page_entry(
+            state_with_sim, first["cut"]["/results/w/values"]["next"], budget=2000
+        )
+        assert _thinned_series(page), "the premise: the page thins its series"
+        whole = await dispatched(
+            state_with_sim, "analyze_results", **request, budget=_named_budget(page)
+        )
+        assert _thinned_series(whole) == [] and "cut" not in whole, whole.get("cut")
+
+    async def test_the_call_a_receipt_names_is_not_enough_and_its_reply_names_one_that_is(
+        self, state_with_sim: SessionState, grid_deck: Path
+    ):
+        """The analysis attached to a receipt is not the reply a later
+        analyze_results call gives (its source is the experiment, not the
+        job), so the budget it names is short of the later reply's need: the
+        named call thins again. The budget that reply names sends every
+        point, so a caller following the names arrives in two calls."""
+        request = {"recipes": [{"key": "w", "metric": "waveform", "signals": ["V(in)", "V(out)"]}]}
+        receipt = await _grid_receipt(state_with_sim, grid_deck, 4, None, **request)
+        attached = receipt["analysis"]["result"]
+        assert _thinned_series(attached), "the premise: the receipt thins its series"
+        sources = [{"job_id": receipt["job_id"], "runs": "all"}]
+        first = await dispatched(
+            state_with_sim,
+            "analyze_results",
+            sources=sources,
+            **request,
+            budget=_named_budget(attached),
+        )
+        assert _thinned_series(first), "the receipt's named budget now sends every point"
+        second = await dispatched(
+            state_with_sim,
+            "analyze_results",
+            sources=sources,
+            **request,
+            budget=_named_budget(first),
+        )
+        assert _thinned_series(second) == [] and "cut" not in second, second.get("cut")
 
 
 @pytest.mark.asyncio
@@ -890,30 +831,32 @@ class TestJobsBudget:
     ):
         job = _batch_with_runs(state_no_sim, 60)
         plain = await _jobs(state_no_sim, action="runs", job_id=job.job_id)
-        assert plain["total"] == 60
+        assert plain["runs"]["total"] == 60
         expected = [f"case-{index:04d}" for index in range(60)]
 
         seen: list[str] = []
         cursor: str | None = None
+        page = await _jobs(
+            state_no_sim,
+            action="runs",
+            job_id=job.job_id,
+            budget=response_budget.BUDGET_MIN_TOKENS,
+        )
         for _ in range(200):
-            page = await _jobs(
-                state_no_sim,
-                action="runs",
-                job_id=job.job_id,
-                budget=response_budget.BUDGET_MIN_TOKENS,
-                **({"cursor": cursor} if cursor is not None else {}),
-            )
-            rows = page["items"]
+            rows = page["runs"]["items"]
             assert rows
-            assert page["returned"] < 50, "this budget is supposed to shrink the page"
+            assert page["runs"]["returned"] < 50, "this budget is supposed to shrink the page"
             seen.extend(row["case_id"] for row in rows)
-            cursor = page.get("next_cursor")
+            cursor = page["cut"]["/runs/items"].get("next")
             if cursor is None:
                 break
+            page = await read_page_entry(
+                state_no_sim, cursor, budget=response_budget.BUDGET_MIN_TOKENS
+            )
         assert cursor is None
         assert seen == expected
 
-    async def test_rows_keep_their_keys_at_every_rung(
+    async def test_rows_keep_their_keys_at_every_budget(
         self, state_no_sim: SessionState, work_dir: Path
     ):
         """A budget shrinks the page, never a row: a produced run's paths
@@ -924,7 +867,7 @@ class TestJobsBudget:
         job.cases[7].raw_file = None
         job.cases[7].log_file = None
         plain = await _jobs(state_no_sim, action="runs", job_id=job.job_id)
-        assert "raw" in plain["items"][0]
+        assert "raw" in plain["runs"]["items"][0]
 
         page = await _jobs(
             state_no_sim,
@@ -932,9 +875,9 @@ class TestJobsBudget:
             job_id=job.job_id,
             budget=response_budget.BUDGET_MIN_TOKENS,
         )
-        rows = page["items"]
-        assert page["returned"] < 60, "this budget is supposed to shrink the page"
-        assert all(set(row) == set(plain["items"][0]) for row in rows)
+        rows = page["runs"]["items"]
+        assert page["runs"]["returned"] < 60, "this budget is supposed to shrink the page"
+        assert all(set(row) == set(plain["runs"]["items"][0]) for row in rows)
 
     async def test_facts_and_handles_survive(self, state_no_sim: SessionState, work_dir: Path):
         job = _batch_with_runs(state_no_sim, 60)
@@ -948,7 +891,7 @@ class TestJobsBudget:
         assert data["job_id"] == job.job_id
         assert data["status"] == job.status
         # The cut says what the page holds; no note claims nothing was cut.
-        cut = data["cut"]["/items"]
+        cut = data["cut"]["/runs/items"]
         assert cut["total"] == 60 and 1 <= cut["returned"] < 60
         assert _observation(data, "budget_truncated") is None
 
@@ -1013,6 +956,11 @@ async def _grid_receipt(
     if budget is not None:
         payload["budget"] = budget
     _is_error, data = await submit_experiment(state, payload)
+    if data["status"] != "completed":
+        # The call's own wait can end before a slow runner finishes the job:
+        # wait for the job, then replay its request_id for the finished receipt.
+        assert await job_done(state, state.all_jobs[data["job_id"]])
+        _is_error, data = await submit_experiment(state, payload)
     assert data["status"] == "completed", data["hint"]
     assert data["completeness"]["produced"] == cases
     return data
@@ -1072,23 +1020,21 @@ class TestReceiptFloor:
         assert len(large["analysis"]["result"]["source_hashes"]) == 1
         assert large["analysis"]["result"]["coverage"]["runs_analyzed"] == 64
         assert _observation(large, "budget_truncated") is None
-        assert 'jobs(action="runs"' in large["hint"]
+        assert large["hint"].count(PAGE_CALL) == 1
 
         # The cursor is the route back to every row, in order.
         seen = [row["case_id"] for row in large["runs"]["items"]]
-        cursor = large["runs"].get("next_cursor")
+        cursor = large["cut"]["/runs/items"].get("next")
         while cursor is not None:
-            page = await _jobs(
-                state_with_sim, action="runs", job_id=large["job_id"], cursor=cursor
-            )
-            seen.extend(row["case_id"] for row in page["items"])
-            cursor = page.get("next_cursor")
+            page = await read_page_entry(state_with_sim, cursor)
+            seen.extend(row["case_id"] for row in page["runs"]["items"])
+            cursor = page["cut"]["/runs/items"].get("next")
         assert seen == [f"dut-case-{index:04d}" for index in range(64)]
 
     async def test_a_recipe_failing_on_every_run_is_one_counted_row(
         self, state_with_sim: SessionState, grid_deck: Path
     ):
-        """Failures are a fact channel no rung trims, so a failure per run kept
+        """Failures are a fact channel no budget cuts, so a failure per run kept
         the floor growing with the job: a signal no run carries is one message
         per run, identical but for ``where``. It is one reason, so one row,
         counted — on the receipt and on analyze_results over the job alike."""
@@ -1102,6 +1048,13 @@ class TestReceiptFloor:
             f"experiment:dut-case-{index:04d}" for index in range(analyze_mod._FAILURE_WHERE_CAP)
         ]
 
+        # A session sends a pointer once, and says once that it shortened
+        # one: two receipts before the measured ones say both, so the two
+        # measured differ by their counts alone.
+        for cases in (4, 8):
+            await _grid_receipt(
+                state_with_sim, grid_deck, cases, floor, recipes=[_ABSENT_SIGNAL_RECIPE]
+            )
         receipts = {
             cases: await _grid_receipt(
                 state_with_sim, grid_deck, cases, floor, recipes=[_ABSENT_SIGNAL_RECIPE]
@@ -1138,10 +1091,9 @@ class TestReceiptFloor:
     async def test_a_budget_the_rows_can_share_keeps_as_many_as_fit(
         self, state_with_sim: SessionState, grid_deck: Path
     ):
-        """The shrink rung's estimate counts every surface's rows but caps each
-        surface at the one limit it returns, so for a receipt with several row
-        surfaces it priced a page that cut nothing as one that fit. The rung
-        settles on a measured page instead."""
+        """A receipt with several row surfaces keeps as many rows as fit its
+        budget, measured on the reply itself rather than priced as one page
+        that cuts nothing."""
         budget = 6000
 
         data = await _grid_receipt(state_with_sim, grid_deck, 24, budget)
@@ -1215,7 +1167,7 @@ async def _inspect(state: SessionState, queries: list[dict[str, Any]], **extra: 
 
 
 def test_the_api_automatic_door_gets_no_server_default(state_no_sim: SessionState, work_dir: Path):
-    """The interface that promises complete results runs no presentation ladder.
+    """The interface that promises complete results gets no server default target.
 
     It refuses ``budget`` outright, so a response degraded there would route the
     caller at the one field that interface rejects — and its promise of complete
@@ -1285,17 +1237,35 @@ class TestInspectBudget:
         batch = [{"kind": "components", "path": str(path)} for _ in range(3)]
         full = response_budget.estimate_tokens(await _inspect(state_no_sim, batch))
 
-        for divisor in (2, 3, 4):
-            budget = full // divisor
+        # The floor: every list held at one row, which no target goes under.
+        least = await _inspect(state_no_sim, batch, budget=response_budget.BUDGET_MIN_TOKENS)
+        assert _observation(least, "budget_not_met") is not None
+        # The floor is that reply without the words saying it is over its
+        # target, which a reply that meets its target does not carry.
+        floor = response_budget.estimate_tokens(
+            {
+                **least,
+                "observations": [
+                    o for o in least["observations"] if o.get("code") != "budget_not_met"
+                ],
+            }
+        )
+        for budget in range(full - 1, response_budget.BUDGET_MIN_TOKENS, -(full // 8)):
             data = await _inspect(state_no_sim, batch, budget=budget)
-            assert _observation(data, "budget_not_met") is None, budget
-            assert response_budget.estimate_tokens(data) <= budget
+            if budget >= floor:
+                assert response_budget.estimate_tokens(data) <= budget, budget
+                assert _observation(data, "budget_not_met") is None, budget
+            else:
+                assert _observation(data, "budget_not_met") is not None, budget
             assert all(item["data"]["components"] for item in data["results"]), budget
+            assert any("cut" in item for item in data["results"]), budget
+        # Just under the whole reply, the three cut answers fit it together.
+        data = await _inspect(state_no_sim, batch, budget=full - 1)
+        assert _observation(data, "budget_not_met") is None
 
     async def test_shrunk_pages_reach_every_component(
-        self, state_no_sim: SessionState, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+        self, state_no_sim: SessionState, work_dir: Path
     ):
-        monkeypatch.setattr(insp, "_PAGE_SIZE", 250)
         path = _many_component_netlist(work_dir, 250)
         plain = await _inspect(state_no_sim, [{"kind": "components", "path": str(path)}])
         expected = plain["results"][0]["data"]["components"]
@@ -1303,21 +1273,24 @@ class TestInspectBudget:
 
         seen: list[Any] = []
         cursor: str | None = None
-        for _ in range(200):
-            query: dict[str, Any] = {"kind": "components", "path": str(path)}
-            if cursor is not None:
-                query["cursor"] = cursor
-            data = await _inspect(state_no_sim, [query], budget=response_budget.BUDGET_MIN_TOKENS)
-            item = data["results"][0]
-            assert item["ok"] is True
-            payload = item["data"]
-            rows = payload["components"]
+        data = await _inspect(
+            state_no_sim,
+            [{"kind": "components", "path": str(path)}],
+            budget=response_budget.BUDGET_MIN_TOKENS,
+        )
+        item = data["results"][0]
+        assert item["ok"] is True
+        for _ in range(250):  # every page holds a row at least
+            rows = item["data"]["components"]
             assert rows
             assert len(rows) < 250, "this budget is supposed to shrink the page"
             seen.extend(rows)
-            cursor = item.get("next_cursor")
+            cursor = item["cut"]["/data/components"].get("next")
             if cursor is None:
                 break
+            item = await read_page_entry(
+                state_no_sim, cursor, budget=response_budget.BUDGET_MIN_TOKENS
+            )
         assert cursor is None
         assert seen == expected
 
@@ -1340,8 +1313,8 @@ class TestInspectBudget:
         assert failed["ok"] is False
         assert failed["error"]["code"]
         assert failed["error"]["message"]
-        assert _observation(data, "budget_truncated") is not None
-        # The note is on observations; the hint stays the batch's own.
+        assert "cut" in data["results"][0]
+        # The cut is said on its entry; the hint stays the batch's own.
         assert data["hint"] == (
             "1 of 2 queries failed; see each result's 'error.code'. Other queries "
             "returned normally."
@@ -1365,18 +1338,20 @@ class TestInspectBudget:
                 over_and_silent.append((budget, estimate))
         assert not over_and_silent, f"over cap, flagged only truncated: {over_and_silent}"
 
-    async def test_the_answer_rung_falls_back_to_the_component_list(
+    async def test_a_tight_budget_cuts_the_rows_and_keeps_the_detail_asked_for(
         self, state_no_sim: SessionState, work_dir: Path
     ):
-        """detail='full' is the one opt-in inspect has, so it is what the answer
-        rung revokes — and the response says which detail it actually rendered."""
+        """A reply too long for its budget sends fewer rows, each as asked:
+        detail='full' is never traded for the shorter list."""
         path = _many_component_netlist(work_dir, 90)
         data = await _inspect(
             state_no_sim,
             [{"kind": "components", "path": str(path), "detail": "full"}],
             budget=response_budget.BUDGET_MIN_TOKENS,
         )
-        assert data["results"][0]["data"]["detail"] == "list"
+        (item,) = data["results"]
+        assert item["data"]["detail"] == "full"
+        assert item["cut"]["/data/components"]["returned"] == len(item["data"]["components"]) < 90
 
 
 # ---------------------------------------------------------------------------
@@ -1415,10 +1390,10 @@ def _assert_object_rows(rows: list[Any], within: set[str], *, where: str) -> Non
 
 @pytest.mark.asyncio
 class TestRowsKeepTheirShape:
-    """A row is an object at every rung of the ladder.
+    """A row is an object at every budget.
 
-    The ladder once carried a rung that re-rendered row surfaces positionally —
-    a column list plus arrays of values — so a row's shape depended on how tight
+    Row surfaces were once re-rendered positionally under a tight budget — a
+    column list plus arrays of values — so a row's shape depended on how tight
     the budget was. That made the caller branch on the shape of what came back,
     so it was removed before 0.6.0. A smaller response now comes from a smaller
     page, which pages on through the same cursors.
@@ -1427,9 +1402,9 @@ class TestRowsKeepTheirShape:
     async def test_analysis_rows_stay_objects_at_every_budget(
         self, state_no_sim: SessionState, work_dir: Path
     ):
-        """Swept rather than spot-checked: the deepest rung shrinks the page to
-        a row or two, and it was the budgets ABOVE the floor that rendered a
-        wide page positionally."""
+        """Swept rather than spot-checked: the floor cuts the page to a row or
+        two, and it was the budgets ABOVE the floor that rendered a wide page
+        positionally."""
         raw = stage_recorded_fixture(work_dir, "ltspice_step_ac")
         include = {"per_run": {"limit": 45}}
         plain = await _analysis(state_no_sim, raw, include=include)
@@ -1446,7 +1421,7 @@ class TestRowsKeepTheirShape:
         self, state_no_sim: SessionState, work_dir: Path
     ):
         """The row surface beside per_run — a spec's failing cases — keeps its
-        shape too, at every budget the ladder can be handed."""
+        shape too, at every budget."""
         raw = stage_recorded_fixture(work_dir, "ltspice_step_tran")
         plain = await _spec_analysis(state_no_sim, raw)
         keys = set(plain["results"]["vout"]["spec"]["fail_cases"]["items"][0])
@@ -1481,7 +1456,7 @@ class TestRowsKeepTheirShape:
     ):
         job = _batch_with_runs(state_no_sim, 60)
         plain = await _jobs(state_no_sim, action="runs", job_id=job.job_id)
-        keys = set(plain["items"][0])
+        keys = set(plain["runs"]["items"][0])
 
         data = await _jobs(
             state_no_sim,
@@ -1490,12 +1465,9 @@ class TestRowsKeepTheirShape:
             budget=response_budget.BUDGET_MIN_TOKENS,
         )
         assert _columns_siblings(data) == []
-        _assert_object_rows(data["items"], keys, where="jobs runs")
+        _assert_object_rows(data["runs"]["items"], keys, where="jobs runs")
 
-    async def test_inspect_rows_stay_objects(
-        self, state_no_sim: SessionState, work_dir: Path, monkeypatch: pytest.MonkeyPatch
-    ):
-        monkeypatch.setattr(insp, "_PAGE_SIZE", 250)
+    async def test_inspect_rows_stay_objects(self, state_no_sim: SessionState, work_dir: Path):
         path = _many_component_netlist(work_dir, 250)
         query = {"kind": "components", "path": str(path)}
         plain = await _inspect(state_no_sim, [query])
@@ -1508,30 +1480,23 @@ class TestRowsKeepTheirShape:
         )
 
 
-async def test_a_budget_shrinks_a_reference_lookup_instead_of_giving_up(
+async def test_a_budget_cuts_a_reference_lookup_and_says_how_to_read_on(
     state_no_sim: SessionState,
 ):
-    """The reference kind reads no file, so it has no page and no cursor — but
-    it does have a caller-visible size lever in ``limit``. The shrink rung
-    reaches it, so a tight budget returns fewer branches rather than reporting
-    a floor it could not meet, and the match count still says how many there
+    """A tight budget sends fewer branches of a lookup, the closest first,
+    and says how to read the rest; the match count still says how many there
     were."""
-    query = {"kind": "reference", "query": "gain", "limit": insp.REFERENCE_LIMIT_CAP}
-    plain = await _inspect(state_no_sim, [query])
+    query = {"kind": "reference", "query": "gain", "limit": 20}
+    plain = await _inspect(state_no_sim, [query], budget=1_000_000)
     tight = await _inspect(state_no_sim, [query], budget=response_budget.BUDGET_MIN_TOKENS)
 
-    full_matches = plain["results"][0]["data"]["matches"]
-    cut_matches = tight["results"][0]["data"]["matches"]
-    assert len(full_matches) > 1
-    assert len(cut_matches) < len(full_matches)
+    full = plain["results"][0]["data"]
+    cut = tight["results"][0]
+    assert len(full["matches"]) > 1
+    assert len(cut["data"]["matches"]) < len(full["matches"])
     # The number that matched is a fact and is not cut with the rows.
-    assert tight["results"][0]["data"]["total_matches"] == len(full_matches)
-    # Best-first ordering survives the shrink: what is dropped is the tail.
-    assert [m["name"] for m in cut_matches] == [
-        m["name"] for m in full_matches[: len(cut_matches)]
-    ]
-    # And the hint names the lever that moved. The caller asked for the cap, so
-    # telling it to raise 'limit' would send it back to a knob it already
-    # maxed out over a page the budget cut.
-    hint = tight["results"][0]["data"]["hint"]
-    assert "budget" in hint and "Raise 'limit'" not in hint
+    assert cut["data"]["total_matches"] == full["total_matches"]
+    # Best-first ordering survives the cut: what is left out is the tail.
+    assert cut["data"]["matches"] == full["matches"][: len(cut["data"]["matches"])]
+    assert cut["cut"]["/data/matches"]["next"] not in cut["data"]["hint"]
+    assert cut["data"]["hint"].count(PAGE_CALL) == 1

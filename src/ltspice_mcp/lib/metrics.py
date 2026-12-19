@@ -38,6 +38,7 @@ import numpy as np
 from ltspice_mcp.errors import (
     LTSpiceMCPError,
     NoAxisError,
+    ResultCountNotWrittenError,
     ResultError,
     ResultHoldsNoPointError,
     ResultHoldsNoSignalError,
@@ -51,7 +52,7 @@ from ltspice_mcp.lib.ac_analysis import (
     compute_resonances,
     compute_return_loss,
     compute_roll_off,
-    compute_stability_metrics,
+    compute_stability_metrics,  # noqa: TID251 - the stability recipe
     find_crossings_any_quantity,
     gain_at_frequencies,
     integrate_noise,
@@ -92,6 +93,7 @@ from ltspice_mcp.lib.log_types import (
     MeasurementsOutput,
     measurement_failed,
     measurement_named,
+    measurements_printed,
     no_number_reasons,
     result_numbers,
 )
@@ -152,21 +154,25 @@ from ltspice_mcp.lib.result_observations import (
 )
 from ltspice_mcp.lib.signal_analysis import (
     THD_HARMONICS_CAP,
+    BandOf,
     UnorderedAxisError,
-    analyze_disturbance_response,
+    analyze_disturbance_response,  # noqa: TID251 - the transient_response recipe
     analyze_edge,
     analyze_periodic,
     analyze_pulse_response,
     analyze_thd,
     analyze_timing_between,
     analyze_tone,
+    checked_event,
     compute_measurement_stats,
     compute_signal_stats,
+    event_at_window_start,
     time_weighted_quantiles,
     window_and_clean,
     window_span,
 )
 from ltspice_mcp.lib.trace_names import (
+    SignalExpression,
     ambiguous_candidates,
     find_trace,  # noqa: TID251 - an op-point value's name, read against the .log's names
     is_input_noise,
@@ -507,7 +513,13 @@ async def load_real_signal(
     """Load ``(axis, wave)`` for a transient signal, rejecting AC/complex data."""
     raw = await services.load_raw(source, state)
     reject_non_transient(raw)
-    resolved = services.resolve_signal(raw, signal)
+    return _real_wave(raw, services.resolve_signal(raw, signal), step)
+
+
+def _real_wave(
+    raw: DecodedRaw, resolved: services.Signal, step: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(axis, wave)`` of ``resolved`` at ``step`` of a transient result."""
     services.validate_step(raw, step)
     axis = guarded_axis(raw, step)
     wave = resolved.wave(raw, step)
@@ -519,121 +531,40 @@ async def load_real_signal(
     return axis, wave
 
 
-@dataclass(frozen=True)
-class SignalExpression:
-    """What a recipe's ``signal`` names: ``numerator / denominator``, negated
-    or not. ``numerator`` None is the constant 1 (``1/A``); ``denominator``
-    None divides by nothing (``A``). Each operand is one signal as the raw
-    names it, a node pair included."""
-
-    numerator: str | None
-    denominator: str | None = None
-    negated: bool = False
-
-    @property
-    def operands(self) -> tuple[str, ...]:
-        return tuple(name for name in (self.numerator, self.denominator) if name is not None)
-
-    @property
-    def unsigned(self) -> str:
-        """The expression without its sign, as a caller writes it."""
-        if self.denominator is None:
-            return self.numerator or "1"
-        return f"{self.numerator or '1'}/{self.denominator}"
-
-    @property
-    def text(self) -> str:
-        return f"-{self.unsigned}" if self.negated else self.unsigned
-
-    def forms(self) -> list[SignalExpression]:
-        """This expression, its negative, its reciprocal and its negative
-        reciprocal: the four ways a gain measured facing either way can be
-        written, in that order."""
-        reciprocal = SignalExpression(self.denominator, self.numerator, self.negated)
-        return [
-            self,
-            replace(self, negated=not self.negated),
-            reciprocal,
-            replace(reciprocal, negated=not reciprocal.negated),
-        ]
-
-
-def signal_expression(signal: str) -> SignalExpression:
-    """Read a recipe's ``signal``: ``A``, ``A/B`` or ``1/A``, each optionally
-    under one leading ``-`` that negates the whole expression. ``A`` and ``B``
-    are signals as the raw names them (``V(out)``, ``V(inp,inn)``,
-    ``gain_1``); SPICE node names hold no ``/``, so the operator is
-    unambiguous.
-
-    The one reader of these operators: every recipe that reads a ratio asks
-    here, so each reads the same forms the same way. No other operator is
-    read; a ``/`` that does not give two operands, a second ``-``, or a ``-``
-    on the denominator alone is refused rather than read as a trace name.
-    """
-    text = signal.strip()
-    negated = text.startswith("-")
-    if negated:
-        text = text[1:].lstrip()
-    if not text:
-        raise ResultError(
-            f"Signal {signal!r} names nothing; expected 'A', 'A/B' or '1/A', each "
-            "optionally with one leading '-'."
-        )
-    if text.startswith("-"):
-        raise ResultError(
-            f"Signal {signal!r} has more than one leading '-'; one '-' negates the "
-            "whole expression."
-        )
-    if "/" not in text:
-        return SignalExpression(text, None, negated)
-    parts = [part.strip() for part in text.split("/")]
-    if len(parts) != 2 or not all(parts):
-        raise ResultError(
-            f"A ratio signal is 'A/B' or '1/A', two operands and one '/'; got {signal!r}."
-        )
-    numerator, denominator = parts
-    if denominator.startswith("-"):
-        raise ResultError(
-            f"Signal {signal!r} negates its denominator; only a '-' leading the whole "
-            f"signal negates it: write '-{numerator}/{denominator[1:].lstrip()}'."
-        )
-    if denominator == "1":
-        raise ResultError(
-            f"Signal {signal!r} divides by 1; name {numerator!r} alone.", show_hint=False
-        )
-    return SignalExpression(None if numerator == "1" else numerator, denominator, negated)
-
-
-def _singular_ratio(expression: SignalExpression, denominator: str, where: str) -> ResultError:
-    """The refusal of a ratio whose denominator is zero where it is read: a
-    pole of the requested transfer function, which a recipe reports rather
-    than read around."""
-    return ResultError(
-        f"Ratio {expression.unsigned} is singular {where}: the denominator "
-        f"{denominator} is ~0 there, so the transfer function has a pole. Narrow the "
-        "window to exclude the null, or pick a denominator that does not cross zero."
-    )
-
-
 async def load_ac_signal(
     source: services.AnalysisSource,
     signal: str,
     step: int,
     state: SessionState,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load ``(freqs, H)`` for an AC signal. Rejects transient data.
+    """Load ``(freqs, H)`` for an AC signal (:func:`load_ac_response`)."""
+    _, freqs, h = await load_ac_response(source, signal, step, state)
+    return freqs, h
 
-    ``signal`` is read by :func:`signal_expression`: a single trace (``V(out)``), a
-    transfer-function ratio of two traces (``V(out)/V(mid)``), whose two
-    complex AC waves are divided element-wise, or a reciprocal (``1/V(out)``).
-    A ratio is the way to express an inter-stage gain, loop gain or PSRR that
-    the simulator never stores as its own trace, and either side may be a node
-    pair, so an open-loop gain reads as ``V(out)/V(inp,inn)``. A leading ``-``
-    negates the whole expression: a 180° phase flip, so a loop gain probed with
-    an inverting sense reads in its natural convention without a behavioral
-    inverter node in the deck.
+
+async def load_ac_response(
+    source: services.AnalysisSource,
+    signal: str,
+    step: int,
+    state: SessionState,
+) -> tuple[services.Signal, np.ndarray, np.ndarray]:
+    """The signal ``signal`` reads and its ``(freqs, H)`` on an AC result.
+    Rejects transient data.
+
+    ``signal`` is read by the one reader of a signal string
+    (``trace_names.read_name``), forms included: a single trace
+    (``V(out)``), a transfer-function ratio of two traces (``V(out)/V(mid)``),
+    whose two complex AC waves are divided element-wise, or a reciprocal
+    (``1/V(out)``). A ratio is the way to express an inter-stage gain, loop
+    gain or PSRR that the simulator never stores as its own trace, and either
+    side may be a node pair, so an open-loop gain reads as
+    ``V(out)/V(inp,inn)``. A leading ``-`` negates the whole expression: a
+    180° phase flip, so a loop gain probed with an inverting sense reads in
+    its natural convention without a behavioral inverter node in the deck.
+    A ratio whose denominator is ~0 at a frequency is refused
+    (``Signal.checked_wave``): a pole of the requested transfer function,
+    which every metric would otherwise read around.
     """
-    expression = signal_expression(signal)
     raw = await services.load_raw(source, state)
     if not is_ac_analysis(raw):
         # show_hint=False: precise redirect; the generic hint would misdirect.
@@ -642,39 +573,12 @@ async def load_ac_signal(
             "Use signal_stats (transient) or run a .AC sweep first.",
             show_hint=False,
         )
+    resolved = services.resolve_signal(raw, signal, expressions=True)
     services.validate_step(raw, step)
     axis = guarded_axis(raw, step)
-
-    numerator = (
-        None
-        if expression.numerator is None
-        else services.resolve_signal(raw, expression.numerator).wave(raw, step)
-    )
-    if expression.denominator is None:
-        assert numerator is not None
-        wave = numerator
-    else:
-        den_signal = services.resolve_signal(raw, expression.denominator)
-        den = den_signal.wave(raw, step)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            wave = (1.0 if numerator is None else numerator) / den
-        # A null (or non-finite) denominator makes the ratio singular at those
-        # bins — a genuine pole of the requested transfer function.
-        # prepare_ac_arrays would silently drop them and analyze the rest,
-        # hiding the pole and skewing every metric. Surface the singularity
-        # (which frequencies, how many) instead of fabricating clean numbers.
-        singular = ~np.isfinite(wave)
-        if singular.any():
-            example = float(np.real(axis)[int(np.argmax(singular))])
-            raise _singular_ratio(
-                expression,
-                den_signal.name,
-                f"at {int(singular.sum())} of {singular.size} frequencies (e.g. {example:.6g} Hz)",
-            )
-    if expression.negated:
-        wave = -wave
+    wave = resolved.checked_wave(raw, step, axis)
     try:
-        return prepare_ac_arrays(axis, wave)
+        return resolved, *prepare_ac_arrays(axis, wave)
     except ValueError as e:
         raise ResultError(str(e)) from e
 
@@ -814,7 +718,7 @@ def aggregate_log_measurements(
     for a single-sample read whose result is its value.
     """
     measurements = meas_data.get("measurements", {})
-    if not measurements:
+    if not measurements_printed(meas_data):
         # Surface BOTH errors and warnings — the reason measurements are
         # missing is often a warning (e.g. ngspice "No .measure possible in
         # batch mode"), not an error. Reporting "no diagnostics" while every
@@ -1058,15 +962,21 @@ async def summary(
     plot to summarize, so the summary is what the run's log says, with
     ``results_hold_no_point`` and, when no log is beside the file,
     ``log_not_found``. A results file whose plot declares no variable holds no
-    signal and is summarized the same way, with ``results_hold_no_signal``.
+    signal and is summarized the same way, with ``results_hold_no_signal``;
+    an LTspice file whose plot declares no point but holds bytes after its
+    header is too, with ``results_not_read`` giving the refusal's code and
+    those bytes.
     """
     raw: DecodedRaw | None = None
     holds_no_signal = False
+    count_not_written: ResultCountNotWrittenError | None = None
     if source.raw is not None:
         try:
             raw = await services.load_raw(source, state)
         except ResultHoldsNoSignalError:
             holds_no_signal = True
+        except ResultCountNotWrittenError as exc:
+            count_not_written = exc
         except ResultHoldsNoPointError:
             pass
     # Honor ``step`` for the summary itself (range/point_count), not just for
@@ -1145,7 +1055,15 @@ async def summary(
     # ac_bandwidth_metrics leaves the caller wondering why their AC summary had
     # no metrics. A device parameter (ngspice's v(@m1[vth])) is none.
     if raw is None:
-        facts["results_hold_no_signal" if holds_no_signal else "results_hold_no_point"] = True
+        if count_not_written is not None:
+            # The file holds bytes after its header, so it is not said to
+            # hold no point: its points were not read.
+            facts["results_not_read"] = {
+                "code": count_not_written.code,
+                "bytes_after_header": count_not_written.held_bytes,
+            }
+        else:
+            facts["results_hold_no_signal" if holds_no_signal else "results_hold_no_point"] = True
         if "log" in logs.captured.absent:
             facts["log_not_found"] = True
         return {**facts, **said}
@@ -1785,12 +1703,17 @@ async def pulse_response(
     step: int,
     state: SessionState,
     *,
+    before: float | None = None,
     initial_value: float | None = None,
     final_value: float | None = None,
-    settling_tolerance_pct: float = 2.0,
+    event_time: float | None = None,
+    band: float | None = None,
+    band_pct: float | None = None,
+    band_of: BandOf | None = None,
 ) -> MetricValue:
-    axis, wave = await load_real_signal(source, signal, step, state)
-    t, y, _ = apply_window(axis, wave, t_start, t_end)
+    """:func:`analyze_pulse_response` over ``signal`` in the window, on the
+    samples before ``before`` when it is given."""
+    t, y = await _windowed_signal(source, signal, t_start, t_end, step, state, before)
     data = await run_metric(
         source,
         state,
@@ -1799,7 +1722,10 @@ async def pulse_response(
         y,
         initial_value=initial_value,
         final_value=final_value,
-        settling_tolerance_pct=settling_tolerance_pct,
+        event_time=event_time,
+        band=band,
+        band_pct=band_pct,
+        band_of=band_of,
     )
     data["signal"] = signal
     return await relay_solve_failures(source, data, state)
@@ -1813,24 +1739,198 @@ async def disturbance_response(
     step: int,
     state: SessionState,
     *,
-    baseline: float | None = None,
-    settle_band: float | None = None,
-    settle_band_pct: float = 2.0,
+    before: float | None = None,
+    event_time: float | None = None,
+    band: float | None = None,
+    band_pct: float | None = None,
+    band_of: BandOf | None = None,
 ) -> MetricValue:
-    axis, wave = await load_real_signal(source, signal, step, state)
-    t, y, _ = apply_window(axis, wave, t_start, t_end)
+    """:func:`analyze_disturbance_response` over ``signal`` in the window, on
+    the samples before ``before`` when it is given."""
+    t, y = await _windowed_signal(source, signal, t_start, t_end, step, state, before)
     data = await run_metric(
         source,
         state,
         analyze_disturbance_response,
         t,
         y,
-        baseline=baseline,
-        settle_band=settle_band,
-        settle_band_pct=settle_band_pct,
+        event_time=event_time,
+        band=band,
+        band_pct=band_pct,
+        band_of=band_of,
     )
     data["signal"] = signal
     return await relay_solve_failures(source, data, state)
+
+
+async def _windowed_signal(
+    source: services.AnalysisSource,
+    signal: str,
+    t_start: str | None,
+    t_end: str | None,
+    step: int,
+    state: SessionState,
+    before: float | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    axis, wave = await load_real_signal(source, signal, step, state)
+    t, y, _ = apply_window(axis, wave, t_start, t_end)
+    if before is not None:
+        kept = t < before
+        t, y = t[kept], y[kept]
+    return t, y
+
+
+#: An edge of an input is an event when it swings at least this fraction of the
+#: input's largest edge in the window, so ripple on a step is not one.
+_EVENT_SWING_FRACTION = 0.5
+#: An event's time is when its input has moved this fraction of the edge's swing.
+_EVENT_MOVED_FRACTION = 0.01
+#: Two times this close, as a fraction of the window's span, are one time: far
+#: below any simulator's time step, above the rounding of a time read as text.
+_SAME_TIME_FRACTION = 1e-9
+
+
+@dataclass(frozen=True)
+class EventReading:
+    """Where a transient reading starts and ends.
+
+    ``time`` is the event (``None``: the first sample of the window, a step
+    reading with no event), ``source`` where it came from. ``next_time`` is the
+    input's next event after it, and ``next_start`` the time its edge starts:
+    the reading uses only the samples before ``next_start``."""
+
+    time: float | None
+    source: Literal["input", "event_time", "window_start"]
+    next_time: float | None = None
+    next_start: float | None = None
+
+
+def _input_events(t: np.ndarray, x: np.ndarray, start: float) -> list[tuple[float, float]]:
+    """The events of an input whose edges reach past ``start`` (the window's
+    first sample), as ``(time the edge starts, time of the event)``. ``t`` and
+    ``x`` run from the record's start, so an edge that began before the window
+    is seen whole.
+
+    An edge is a monotonic run of the input. A pause inside it shorter than the
+    run on either side (flat samples, or a reversal under 1% of the largest
+    run's swing) does not end it. An edge is an event when its swing is at
+    least half the largest edge's in the window, each measured by its part
+    inside the window. Its time is when it has moved 1% of its swing beyond its
+    ripple, the swing of a run of the other sign directly before it and under
+    half its swing, so the ripple's own rise at the start of the edge
+    does not time it.
+    """
+    sign = np.sign(np.diff(x))
+    breaks = np.flatnonzero(np.diff(sign) != 0) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [len(sign)]))
+    first = int(np.searchsorted(t, start))
+    # From a few runs before the one the window opens in: enough for the run
+    # before an edge and a pause inside it.
+    keep = max(int(np.searchsorted(starts, first, side="right")) - 4, 0)
+    segments = [
+        [int(s), int(e), int(sign[s])] for s, e in zip(starts[keep:], ends[keep:], strict=True)
+    ]
+
+    def swing(run: list[int]) -> float:
+        return abs(float(x[run[1]] - x[run[0]]))
+
+    def duration(run: list[int]) -> float:
+        return float(t[run[1]] - t[run[0]])
+
+    def in_window(run: list[int]) -> float:
+        """The swing of the part of a run inside the window: an edge begun
+        before it counts for the window by what it still moves there, so a
+        slow tail settling into the window is not an edge of it."""
+        if run[2] == 0 or run[1] <= first:
+            return 0.0
+        return abs(float(x[run[1]] - x[max(run[0], first)]))
+
+    largest = max((in_window(seg) for seg in segments), default=0.0)
+    if largest == 0.0:
+        return []
+    runs: list[list[int]] = []
+    for seg in segments:
+        if len(runs) >= 2 and seg[2] != 0:
+            before, pause = runs[-2], runs[-1]
+            if (
+                before[2] == seg[2]
+                and (pause[2] == 0 or swing(pause) < _EVENT_MOVED_FRACTION * largest)
+                and duration(pause) < min(duration(before), duration(seg))
+            ):
+                runs.pop()
+                before[1] = seg[1]
+                continue
+        runs.append(seg)
+
+    largest = max(in_window(run) for run in runs)
+    events: list[tuple[float, float]] = []
+    for i, run in enumerate(runs):
+        s, e, direction = run
+        size = swing(run)
+        if in_window(run) < _EVENT_SWING_FRACTION * largest:
+            continue
+        previous = runs[i - 1] if i else None
+        ripple = (
+            swing(previous)
+            if previous is not None
+            and previous[2] == -direction
+            and swing(previous) < _EVENT_SWING_FRACTION * size
+            else 0.0
+        )
+        level = min(ripple + _EVENT_MOVED_FRACTION * size, size)
+        moved = (x[s : e + 1] - x[s]) * direction
+        k = int(np.argmax(moved >= level))
+        frac = (level - moved[k - 1]) / (moved[k] - moved[k - 1])
+        events.append((float(t[s]), float(t[s + k - 1] + frac * (t[s + k] - t[s + k - 1]))))
+    return events
+
+
+def event_reading(
+    t: np.ndarray | None,
+    x: np.ndarray | None,
+    input_name: str | None,
+    event_time: float | None,
+    window_start: float | None = None,
+) -> EventReading:
+    """The event a transient reading counts from, and where the reading ends.
+
+    The one answer to "when is the event": ``event_time`` when given, else the
+    first event of the input ``x`` (sampled at ``t``, from the record's start
+    to the window's end) whose edge reaches into the window that starts at
+    ``window_start`` (``t[0]`` when ``None``). The input's next event after it
+    ends the reading. With neither there is no event: the reading counts from
+    the window start.
+    """
+    if x is None or t is None:
+        if event_time is None:
+            return EventReading(None, "window_start")
+        return EventReading(event_time, "event_time")
+    start = float(t[0]) if window_start is None else window_start
+    events = _input_events(t, x, start)
+    if not events:
+        raise ResultError(
+            f"input {input_name!r} is constant over the window; pass event_time or name "
+            "the source that steps"
+        )
+    if event_time is None:
+        first_time = events[0][1]
+        if first_time <= start:
+            # The edge began before the window and had made its event by the
+            # window's first sample.
+            raise ResultError(str(event_at_window_start(start, first_time)))
+        reading = EventReading(first_time, "input")
+    else:
+        try:
+            reading = EventReading(checked_event(t[t >= start], event_time), "event_time")
+        except ValueError as e:
+            raise ResultError(str(e)) from e
+    assert reading.time is not None
+    after = reading.time + _SAME_TIME_FRACTION * float(t[-1] - start)
+    for edge_start, time in events:
+        if edge_start > after:
+            return replace(reading, next_time=time, next_start=edge_start)
+    return reading
 
 
 async def transient_response(
@@ -1839,39 +1939,41 @@ async def transient_response(
     step: int,
     state: SessionState,
 ) -> MetricValue:
-    """Step-settling or disturbance-recovery metrics off a transient trace.
-
-    In ``disturbance`` mode with no window start, the window opens at the
-    largest transition of the named reference input — the load step itself —
-    and the value says so, because a recovery time measured from the start of
-    the run answers a different question than the one that was asked.
-    """
+    """Step-settling or disturbance metrics off a transient trace, read from
+    the event :func:`event_reading` finds."""
     t_start, t_end = window_bounds(recipe.window)
-    reference_observation: str | None = None
-    if recipe.mode == "disturbance":
-        assert recipe.input is not None
-        raw = await services.load_raw(source, state)
-        reference = services.resolve_signal(raw, recipe.input)
-        if t_start is None:
-            axis = guarded_axis(raw, step)
-            wave = reference.wave(raw, step)
-            if np.iscomplexobj(wave) or len(wave) < 2:
-                raise ResultError(
-                    "The disturbance reference input must be a real trace "
-                    "with at least two samples."
-                )
-            edge_index = int(np.argmax(np.abs(np.diff(wave)))) + 1
-            t_start = spice_text(float(axis[edge_index]))
-            reference_observation = (
-                f"Disturbance window starts at {t_start}s, the largest transition "
-                f"in reference input {reference.name!r}."
-            )
+    event_time = parse_time(spice_text(recipe.event_time), "event_time")
+    t_in = x_in = window_start = None
+    if recipe.input:
+        in_axis, in_wave = await load_real_signal(source, recipe.input, step, state)
+        window_start = float(apply_window(in_axis, in_wave, t_start, t_end)[0][0])
+        # The input from the record's start, so an edge begun before the
+        # window is seen whole.
+        t_in, x_in, _ = apply_window(in_axis, in_wave, None, t_end)
+    reading = await asyncio.to_thread(
+        event_reading, t_in, x_in, recipe.input, event_time, window_start
+    )
+    common: dict[str, Any] = {
+        "before": reading.next_start,
+        "event_time": reading.time,
+        "band": recipe.band,
+        "band_pct": recipe.band_pct,
+        "band_of": recipe.band_of,
+    }
     if recipe.mode == "step":
-        data = await pulse_response(source, recipe.signal, t_start, t_end, step, state)
+        data = await pulse_response(source, recipe.signal, t_start, t_end, step, state, **common)
     else:
-        data = await disturbance_response(source, recipe.signal, t_start, t_end, step, state)
-    if reference_observation is not None:
-        data.setdefault("warnings", []).append(reference_observation)
+        data = await disturbance_response(
+            source, recipe.signal, t_start, t_end, step, state, **common
+        )
+    data["event_from"] = reading.source
+    if reading.next_time is not None:
+        data["next_event_time"] = reading.next_time
+        data.setdefault("warnings", []).append(
+            f"The input {recipe.input!r} has its next event at {reading.next_time:.12g} s, so the "
+            "reading ends where that edge starts. To read that event, pass "
+            f"event_time={reading.next_time:.12g} or a window that starts after this one's edge."
+        )
     return data
 
 
@@ -2121,55 +2223,57 @@ async def tone(
 ) -> MetricValue:
     """Amplitude and phase of one frequency over the window's whole periods.
 
-    A ratio (``A/B``, ``1/A``, read by :func:`signal_expression`) is the phasor of
-    ``A`` divided by that of ``B``, both taken over the same whole periods of
-    the same samples: the gain and phase shift from ``B`` to ``A`` at that
-    frequency, with no ``dc``.
+    A ratio (``A/B``, ``1/A``, read by the one reader of a signal string,
+    ``trace_names.read_name``) is the phasor of ``A`` divided by that of
+    ``B``, both taken over the same whole periods of the same samples: the
+    gain and phase shift from ``B`` to ``A`` at that frequency, with no
+    ``dc``. ``-A`` negates the phasor.
     """
-    expression = signal_expression(recipe.signal)
+    raw = await services.load_raw(source, state)
+    reject_non_transient(raw)
+    resolved = services.resolve_signal(raw, recipe.signal, expressions=True)
     frequency = await tone_frequency(source, recipe, step, state)
     t_start, t_end = window_bounds(recipe.window)
 
-    async def one(signal: str) -> tuple[MetricValue, float]:
-        axis, wave = await load_real_signal(source, signal, step, state)
+    async def one(signal: services.Signal) -> tuple[MetricValue, float]:
+        axis, wave = _real_wave(raw, signal, step)
         t, y, _ = apply_window(axis, wave, t_start, t_end)
         found = await run_metric(source, state, analyze_tone, t, y, frequency)
         return found, float(np.max(np.abs(y))) if y.size else 0.0
 
-    if expression.denominator is None:
-        assert expression.numerator is not None
-        data, _ = await one(expression.numerator)
-        if expression.negated:
+    if resolved.denominator is None:
+        data, _ = await one(resolved.numerator or resolved)
+        if resolved.negated:
             for key in ("sin_component", "cos_component", "dc"):
                 data[key] = -data[key]
             data["phase_deg"] = _wrapped_degrees(data["phase_deg"] + 180.0)
         data["signal"] = recipe.signal
-        await _label_unit(source, expression.numerator, data, state)
+        unit = services.stated_unit(raw, resolved)
+        if unit:
+            data["unit"] = unit
         return await relay_solve_failures(source, data, state)
 
-    den, den_peak = await one(expression.denominator)
+    den, den_peak = await one(resolved.denominator)
     den_phasor = _tone_phasor(den)
     if abs(den_phasor) <= 1e-9 * den_peak:
-        raw = await services.load_raw(source, state)
-        raise _singular_ratio(
-            expression,
-            services.resolve_signal(raw, expression.denominator).name,
+        raise services.singular_ratio(
+            resolved,
             f"at {frequency:g} Hz (the denominator's amplitude there is "
             f"{abs(den_phasor):.3g} against a peak of {den_peak:.3g})",
         )
-    num = None if expression.numerator is None else (await one(expression.numerator))[0]
+    num = None if resolved.numerator is None else (await one(resolved.numerator))[0]
     ratio = (1.0 if num is None else _tone_phasor(num)) / den_phasor
-    if expression.negated:
+    if resolved.negated:
         ratio = -ratio
     warnings = [
-        f"{name}: {warning}"
-        for name, found in ((expression.numerator, num), (expression.denominator, den))
-        if found is not None
+        f"{operand.name}: {warning}"
+        for operand, found in ((resolved.numerator, num), (resolved.denominator, den))
+        if operand is not None and found is not None
         for warning in found.get("warnings", [])
     ]
     if abs(den_phasor) < _SMALL_DENOMINATOR * den_peak:
         warnings.append(
-            f"The denominator {expression.denominator} has an amplitude of "
+            f"The denominator {resolved.denominator.name} has an amplitude of "
             f"{abs(den_phasor):.3g} at {frequency:g} Hz, {abs(den_phasor) / den_peak:.2g} of "
             "its peak: little of it is at that frequency, so the ratio is that of a small "
             "component and solver noise in it is magnified. Check that the run injects "
@@ -2187,7 +2291,7 @@ async def tone(
         "warnings": warnings,
         "signal": recipe.signal,
     }
-    unit = await _ratio_unit(source, expression, state)
+    unit = services.stated_unit(raw, resolved)
     if unit:
         data["unit"] = unit
     return await relay_solve_failures(source, data, state)
@@ -2200,33 +2304,14 @@ def _wrapped_degrees(degrees: float) -> float:
     return wrapped - 180.0
 
 
-async def _ratio_unit(
-    source: services.AnalysisSource, expression: SignalExpression, state: SessionState
-) -> str | None:
-    """The unit of a ratio of two signals: none when both share one or either
-    is not known, else ``num/den`` (``1/den`` for a reciprocal)."""
-    units = []
-    for operand in (expression.numerator, expression.denominator):
-        found: MetricValue = {}
-        if operand is not None:
-            await _label_unit(source, operand, found, state)
-        units.append(found.get("unit"))
-    numerator_unit, denominator_unit = units
-    if denominator_unit is None or (expression.numerator is not None and numerator_unit is None):
-        return None  # an operand's unit is not known, so neither is the ratio's
-    if numerator_unit == denominator_unit:
-        return None
-    return f"{numerator_unit or '1'}/{denominator_unit}"
-
-
 async def _label_unit(
     source: services.AnalysisSource, signal: str, data: MetricValue, state: SessionState
 ) -> None:
-    """The signal's native unit, which a spectral metric's amplitudes are in.
-    A differential signal takes its unit from its resolved voltage trace."""
+    """The signal's native unit, which a spectral metric's amplitudes are in,
+    as every reply states a signal's unit (``services.stated_unit``): a node
+    pair's where both its sides declare it."""
     raw = await services.load_raw(source, state)
-    resolved = services.resolve_signal(raw, signal)
-    unit = trace_unit(raw, resolved.trace)
+    unit = services.stated_unit(raw, services.resolve_signal(raw, signal))
     if unit:
         data["unit"] = unit
 
@@ -2452,7 +2537,7 @@ async def stability(
     On a frequency response analysis's results, the margin is checked against
     the one LTspice printed for the same analyzer (:func:`_fra_margin_check`).
     """
-    freqs, h = await load_ac_signal(source, recipe.signal, step, state)
+    resolved, freqs, h = await load_ac_response(source, recipe.signal, step, state)
     data = await run_metric(
         source,
         state,
@@ -2466,7 +2551,7 @@ async def stability(
     if raw.descriptor.analysis == "fra":
         check = await _fra_margin_check(
             source,
-            signal_expression(recipe.signal),
+            resolved.form,
             data,
             (freqs, h),
             step,
