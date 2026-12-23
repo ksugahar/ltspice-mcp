@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable, Collection, Mapping, MutableMapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field, fields, replace
-from pathlib import Path, PurePath
+from pathlib import Path
 from stat import S_ISREG
 from typing import Annotated, Any, Final, NamedTuple
 from weakref import WeakValueDictionary
@@ -36,8 +36,8 @@ from ltspice_mcp.errors import (
     AnalysisDeadlineExceeded,
     LTSpiceMCPError,
     PathSecurityError,
+    ResultCountNotWrittenError,
     ResultError,
-    ResultFileNotFoundError,
     ResultHoldsNoPointError,
     python_route_text,
     recovery_hint,
@@ -189,11 +189,6 @@ def _no_rows_warning(failures: Sequence[Failure]) -> str:
     return _NO_ROWS_WARNING.format(places=shown + more)
 
 
-def _names_a_log(path: str) -> bool:
-    """A source path ending ``.log``, in any case, is a log read alone."""
-    return PurePath(path).suffix.casefold() == ".log"
-
-
 class AnalyzeSourceInput(OptionalRawSelectionFields, OtherRawFields, NotedModel):
     job_id: str | None = Field(
         default=None,
@@ -208,8 +203,8 @@ class AnalyzeSourceInput(OptionalRawSelectionFields, OtherRawFields, NotedModel)
         default=None,
         min_length=1,
         description=(
-            "Analyze a file this server did not run: a .raw, read with the .log "
-            "of its name, or a .log alone for its .meas results. Its rows carry "
+            "Analyze a file this server did not run: a .raw, read with its .log, "
+            "or a .log/.fail alone for its .meas results. Its rows carry "
             "deck_sha256: null. Exactly one of job_id or path."
         ),
     )
@@ -234,14 +229,14 @@ class AnalyzeSourceInput(OptionalRawSelectionFields, OtherRawFields, NotedModel)
     def is_log(self) -> bool:
         """``path`` names a log, read alone; any other path names a RAW, read
         with the ``.log`` of its name."""
-        return self.path is not None and _names_a_log(self.path)
+        return self.path is not None and services.names_a_log(self.path)
 
     @model_validator(mode="after")
     def _one_source(self) -> AnalyzeSourceInput:
         if (self.job_id is None) == (self.path is None):
             raise ValueError("provide exactly one of job_id or path")
         if self.is_log and self.plot_index is not None:
-            raise ValueError("a .log path does not select a RAW plot")
+            raise ValueError(f"a {Path(str(self.path)).suffix} path does not select a RAW plot")
         check_runs(self)
         # Beside a path, other_raw and a case selection are refused as every
         # reader of a path refuses them. A list of runs is not: a run the file
@@ -947,9 +942,16 @@ def _row_renderer(
 
     def render(row: dict[str, Any]) -> dict[str, Any]:
         if plan is None:
-            return _lean_row(row, lean_value)
-        projected = project_row(row, plan)
-        return _with_facts(projected, row)
+            rendered = _lean_row(row, lean_value)
+        else:
+            rendered = _with_facts(project_row(row, plan), row)
+        if row.get("value") == {}:
+            # A summary of a log that says nothing has no value to give: the
+            # row leaves it out, as a reply leaves out any empty field, and
+            # still says whose it is where the projection named nothing else.
+            rendered.pop("value", None)
+            return rendered or {"source": row["source"]}
+        return rendered
 
     return render
 
@@ -1063,19 +1065,23 @@ def _unresolved_source(
 
 def _resolve_imported(source: AnalyzeSourceInput, state: SessionState) -> services.AnalysisSource:
     """The files a ``path`` source names and is read with: the one
-    resolution that both the evaluation reads and the answer's pages stamp."""
+    resolution that both the evaluation reads and the answer's pages stamp.
+    A path that names no file is refused (``services.source_for_path``)."""
     assert source.path is not None
-    return services.resolve_analysis_source(
+    return services.source_for_path(
         state,
-        raw_file=None if source.is_log else source.path,
-        log_file=source.path if source.is_log else None,
+        source.path,
         plot_index=source.plot_index or 0,
         dialect=source.dialect,
     )
 
 
 async def _resolve_sources(
-    inputs: list[AnalyzeSourceInput], state: SessionState, *, summary_only: bool = False
+    inputs: list[AnalyzeSourceInput],
+    state: SessionState,
+    *,
+    summary_only: bool = False,
+    left_out: list[_ResolvedRun] | None = None,
 ) -> tuple[list[_ResolvedRun], list[dict[str, Any]], dict[str, str | None], list[Observation]]:
     runs: list[_ResolvedRun] = []
     missing: list[dict[str, Any]] = []
@@ -1101,19 +1107,6 @@ async def _resolve_sources(
                 resolved = await asyncio.to_thread(_resolve_imported, source_input, state)
             except (LTSpiceMCPError, OSError) as exc:
                 missing.append(_unresolved_source(source_input.label, 0, exc, state))
-                continue
-            # The file the source names, not only one read with it: a .raw path
-            # whose .log is there still names nothing to read signals from.
-            named = resolved.raw if resolved.raw is not None else resolved.log
-            if named is not None and not await asyncio.to_thread(os.path.isfile, named):
-                missing.append(
-                    _unresolved_source(
-                        source_input.label,
-                        0,
-                        ResultFileNotFoundError(f"No result file at {named}"),
-                        state,
-                    )
-                )
                 continue
             source = replace(
                 resolved,
@@ -1168,8 +1161,9 @@ async def _resolve_sources(
             for run in unmatched
         )
         for case in selected:
-            # A call of summaries alone reads what a failed run's log says of
-            # why it ended; any other recipe has nothing of such a run to read.
+            # A call of summaries alone reads what the log says of a run whose
+            # results file holds no point; any other recipe has nothing of
+            # such a run to read.
             ctx = await services.read_selected_case(
                 job,
                 case,
@@ -1189,6 +1183,15 @@ async def _resolve_sources(
                 if ctx.evidence is not None:
                     row["evidence"] = ctx.evidence
                 missing.append(row)
+                if ctx.log is not None and left_out is not None:
+                    left_out.append(
+                        _ResolvedRun(
+                            f"{source_input.label}:{case.case_id}",
+                            source_input.label,
+                            ctx.log,
+                            job.job_id,
+                        )
+                    )
                 continue
             resolved = services.source_for_run(
                 ctx, plot_index=source_input.plot_index or 0, dialect=source_input.dialect
@@ -1367,7 +1370,15 @@ async def _run_end_observations(
                 source = await _captured_source(run.source, state, captures, require_raw=True)
                 assert source.captured is not None
                 raw = services.select_raw(source.captured, source.plot_index)
-            except ResultError:
+            except ResultError as exc:
+                if isinstance(exc, ResultCountNotWrittenError) and read.status in (
+                    "unknown",
+                    "not_produced",
+                ):
+                    # What the refusal found says it, as a raw it reads does.
+                    read = await services.result_run_end(
+                        run.source, logs, state, count_not_written=True
+                    )
                 if read.reason == "raw_not_read":
                     continue
             else:
@@ -1418,7 +1429,9 @@ def _run_end_group(
     shared = replace(
         read, log=None, case_id=None, line=read.line if len(lines) == 1 else None
     )
-    found = shared.observation(None, runs=len(members))
+    found = shared.observation(
+        None, runs=len(members), files_read=any(item for _, _, item in members)
+    )
     assert found is not None
     each = [
         {
@@ -1608,16 +1621,31 @@ def _include_of(inputs: Mapping[str, Any]) -> AnalyzeInclude:
     return AnalyzeInclude.model_validate(include)
 
 
+_INITIALIZATION_EXCEEDED = (
+    "Analysis initialization exceeded its deadline; no result set was created. "
+    "Retry the original request with fewer sources or a larger "
+    "[analysis] analysis_budget_s."
+)
+
+
 async def _create_result_set(args: AnalyzeResultsInput, state: SessionState, deadline: float):
     assert args.sources is not None and args.recipes is not None
     loop = asyncio.get_running_loop()
     initialization_deadline = max(deadline, loop.time() + _MIN_ITEM_DEADLINE_S)
     work = _work_items(args.recipes)
-    runs, missing, source_jobs, observations = await _resolve_sources(
-        args.sources,
-        state,
-        summary_only=all(item["recipe"].get("metric") == "summary" for item in work),
-    )
+    # The cases a summary leaves out whose logs say how their runs ended.
+    left_out: list[_ResolvedRun] = []
+    try:
+        # Selecting a failed case for a summary can read its results file.
+        with services.analysis_deadline(initialization_deadline):
+            runs, missing, source_jobs, observations = await _resolve_sources(
+                args.sources,
+                state,
+                summary_only=all(item["recipe"].get("metric") == "summary" for item in work),
+                left_out=left_out,
+            )
+    except AnalysisDeadlineExceeded as exc:
+        raise AnalysisDeadlineExceeded(_INITIALIZATION_EXCEEDED) from exc
     manifests: list[dict[str, Any]] = []
     captured_logs: dict[str, DecodedLog] = {}
     captures: dict[_CaptureKey, ParsedArtifacts] = {}
@@ -1661,11 +1689,7 @@ async def _create_result_set(args: AnalyzeResultsInput, state: SessionState, dea
                 ),
             )
         except AnalysisDeadlineExceeded as exc:
-            raise AnalysisDeadlineExceeded(
-                "Analysis initialization exceeded its deadline; no result set was created. "
-                "Retry the original request with fewer sources or a larger "
-                "[analysis] analysis_budget_s."
-            ) from exc
+            raise AnalysisDeadlineExceeded(_INITIALIZATION_EXCEEDED) from exc
         except (LTSpiceMCPError, OSError) as exc:
             manifests.append(
                 {
@@ -1682,9 +1706,18 @@ async def _create_result_set(args: AnalyzeResultsInput, state: SessionState, dea
                     "digest_error": str(exc),
                 }
             )
-    run_ends, quoted = await _run_end_observations(runs, captured_logs, captures, state)
+    for run in left_out:
+        try:
+            with services.analysis_deadline(initialization_deadline):
+                captured_logs[run.manifest_id] = await services.load_logs(run.source, state)
+        except AnalysisDeadlineExceeded as exc:
+            raise AnalysisDeadlineExceeded(_INITIALIZATION_EXCEEDED) from exc
+        except (LTSpiceMCPError, OSError):
+            continue  # _relay_solve_failures says the log was not read
+    ended = [*runs, *left_out]
+    run_ends, quoted = await _run_end_observations(ended, captured_logs, captures, state)
     observations.extend(run_ends)
-    observations.extend(_relay_solve_failures(runs, captured_logs, quoted))
+    observations.extend(_relay_solve_failures(ended, captured_logs, quoted))
     observations.extend(
         await asyncio.to_thread(_measurements_failed_everywhere, runs, captured_logs)
     )
@@ -1736,6 +1769,7 @@ def _relays_solve_failures(logs: DecodedLog) -> bool:
 
 
 async def _log_pairing_of_rows(
+    recipe: Recipe,
     runs: list[_ResolvedRun],
     records: list[Record],
     captures: Mapping[_CaptureKey, ParsedArtifacts],
@@ -1743,11 +1777,13 @@ async def _log_pairing_of_rows(
 ) -> list[Observation]:
     """Whether the log of each run a recipe gave rows for is that run's: a
     row takes the run's log warnings, and its steps' values, from the log. A
-    run the recipe gave no row for says nothing of a log it did not use."""
+    run the recipe gave no row for says nothing of a log it did not use, but
+    for a ``measurements`` recipe, which read the log to find no value in it."""
+    reads_every_log = isinstance(recipe, MeasurementsRecipe)
     with_rows = {record.manifest_id for record in records}
     observations: list[Observation] = []
     for run in runs:
-        if run.manifest_id not in with_rows:
+        if run.manifest_id not in with_rows and not reads_every_log:
             continue
         artifacts = captures.get(_capture_key(run.source))
         if artifacts is not None:
@@ -3092,8 +3128,8 @@ async def _evaluate_item(
                             run.source, state, captures, require_raw=True
                         )
                 if captured is None:
-                    # No point to step through, in a results file or in a job's
-                    # case that kept none: the summary is what the run's log
+                    # No point to step through, in a results file or in a log
+                    # read without one: the summary is what the run's log
                     # says, once for the run (``metrics.summary``).
                     held.note(run.label, dimensions_of(assigned, ()), group_by, steps, 1)
                     records.append(
@@ -4653,7 +4689,7 @@ async def _evaluate_unit(
         )
         await asyncio.to_thread(_remove_pending, pending)
         records, pending = [], []
-    observations.extend(await _log_pairing_of_rows(eligible_runs, records, captures, state))
+    observations.extend(await _log_pairing_of_rows(recipe, eligible_runs, records, captures, state))
     observations.extend(_absence_observations(recipe, key, records))
     observations.extend(_value_observations(key, records))
     observations.extend(_log_precision_observations(records))

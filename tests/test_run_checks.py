@@ -9,9 +9,9 @@ checks (``dangling_node``, ``floating_net``) on the deck that runs
 The sheets are ``inputs/run_checks/ldo.asc`` and ``ldo_open.asc``: an LDO
 regulator, and the same with one wire end a grid step short of the ESR
 resistor's pin. Every expected value of a deck finding on them reads
-LTspice's own export of the sheet; until that recording exists, those
-assertions skip, and the tests here use :data:`_LDO_OPEN_STAND_IN` only so
-that the run goes on, asserting nothing that depends on its text.
+LTspice's own export of the sheet (``run-checks-ldo``); the other tests use
+:data:`_LDO_OPEN_STAND_IN` only so that the run goes on, asserting nothing
+that depends on its text.
 """
 
 from __future__ import annotations
@@ -41,10 +41,12 @@ from ltspice_mcp.lib.sheet_findings import RULES
 from ltspice_mcp.lib.store import Store
 from ltspice_mcp.state import SessionState
 from ltspice_mcp.tools import receipts
+from tests import _ltspice_recorded as rec
 from tests._asc_ops import apply_ops
 from tests._fake_netlister import install_fixed_exporter, netlist_text
 from tests.conftest import (
     LIVENESS_S,
+    FakeSim,
     SyncApi,
     dispatched,
     fake_simulator,
@@ -59,8 +61,24 @@ _BLOCKS = _RECORDED / "inputs" / "blocks"
 
 _LDO_OPEN_RECORDING = _RECORDED / "ltspice26" / "run_checks" / "ldo_open.net"
 _LDO_RECORDING = _RECORDED / "ltspice26" / "run_checks" / "ldo.net"
-_NEEDS_RECORDING = "needs the recorded export of ldo_open.asc (inputs/cases.toml, run-checks-ldo)"
-_NEEDS_CLEAN_RECORDING = "needs the recorded export of ldo.asc (inputs/cases.toml, run-checks-ldo)"
+
+#: Where a recorded export names the build's own library: the recorder writes
+#: a neutral home folder in place of the recording user's.
+_RECORDED_LIBRARY = "C:\\Users\\user\\AppData\\Local\\LTspice\\lib\\cmp"
+
+
+def _recorded_export(recording: Path, folder: Path) -> str:
+    """LTspice's recorded export, with its ``.lib`` of the build's own
+    ``standard.mos`` naming a copy in ``folder``: the neutral folder the
+    recording names is on no machine, and a run stages each file a deck
+    names. Every card and line number is LTspice's."""
+    library = folder / "ltspice-library" / "cmp"
+    library.mkdir(parents=True, exist_ok=True)
+    (library / "standard.mos").write_text("* stands in for the build's standard.mos\n")
+    text = recording.read_bytes().decode("utf-8")
+    assert _RECORDED_LIBRARY in text
+    return text.replace(_RECORDED_LIBRARY, str(library))
+
 
 # A stand-in for LTspice's export of ldo_open.asc, so that a run of the
 # sheet goes on. No expected value reads it.
@@ -214,13 +232,12 @@ async def test_a_run_reports_the_open_pin_and_the_loose_wire_end_of_its_sheet(ld
     assert data["outcome"] == "complete"
 
 
-@pytest.mark.skipif(not _LDO_OPEN_RECORDING.exists(), reason=_NEEDS_RECORDING)
 async def test_a_run_reports_the_floating_net_of_the_open_pin_s_resistor(ldo_open):
     """On LTspice's own export, the sheet's two findings and the floating net
     of the node between Resr and Cout, placed on Resr's pin 2; no dangling
     node for the open pin's node, which the floating pin already names."""
     state, sheet = ldo_open
-    install_fixed_exporter(state, _LDO_OPEN_RECORDING.read_bytes().decode("utf-8"))
+    install_fixed_exporter(state, _recorded_export(_LDO_OPEN_RECORDING, sheet.parent))
     data = await _run(state, sheet)
     (floating,) = data["circuit_checks"]["findings"][2:]
     assert data["circuit_checks"]["findings"][:2] == _open_pin_and_wire_end(sheet)
@@ -235,21 +252,23 @@ async def test_a_run_reports_the_floating_net_of_the_open_pin_s_resistor(ldo_ope
     assert data["runs"]["items"][0]["status"] == "produced"
 
 
-@pytest.mark.skipif(not _LDO_RECORDING.exists(), reason=_NEEDS_CLEAN_RECORDING)
 async def test_a_clean_sheet_s_run_has_no_circuit_checks(
     config: ServerConfig, project_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
     fake_simulator(monkeypatch)
     state = _state(config)
-    install_fixed_exporter(state, _LDO_RECORDING.read_bytes().decode("utf-8"))
     sheet = _sheet(project_dir, "ldo")
+    install_fixed_exporter(state, _recorded_export(_LDO_RECORDING, sheet.parent))
     data = await _run(state, sheet)
     assert "circuit_checks" not in data
+    # The receipt: the checks are made when the circuit is submitted, and a
+    # wait for the run would block on a loop that SyncApi throws away.
     api = await asyncio.to_thread(
         lambda: SyncApi(state).run_experiments(
-            circuits=[{"path": str(sheet), "id": "ldo"}], request_id="clean-api"
+            circuits=[{"path": str(sheet), "id": "ldo"}], request_id="clean-api", wait=False
         )
     )
+    assert api["job_id"]
     assert "circuit_checks" not in api
 
 
@@ -855,10 +874,9 @@ async def test_suppress_leaves_a_circuit_check_out(ldo_open):
     assert [row["rule_id"] for row in _sheet_rows(data)] == ["dangling_wire_end"]
 
 
-@pytest.mark.skipif(not _LDO_OPEN_RECORDING.exists(), reason=_NEEDS_RECORDING)
 async def test_suppressing_the_open_pin_does_not_bring_back_its_node_s_dangling_node(ldo_open):
     state, sheet = ldo_open
-    install_fixed_exporter(state, _LDO_OPEN_RECORDING.read_bytes().decode("utf-8"))
+    install_fixed_exporter(state, _recorded_export(_LDO_OPEN_RECORDING, sheet.parent))
     data = await _run(state, sheet, suppress=["floating_pin"])
     assert [row["rule_id"] for row in data["circuit_checks"]["findings"]] == [
         "dangling_wire_end",
@@ -1267,10 +1285,9 @@ async def test_verify_circuit_finds_what_the_run_finds_on_the_sheet(ldo_open):
     assert theirs == ours
 
 
-@pytest.mark.skipif(not _LDO_OPEN_RECORDING.exists(), reason=_NEEDS_RECORDING)
 async def test_verify_circuit_finds_the_run_s_deck_findings_on_the_sheet(ldo_open):
     state, sheet = ldo_open
-    install_fixed_exporter(state, _LDO_OPEN_RECORDING.read_bytes().decode("utf-8"))
+    install_fixed_exporter(state, _recorded_export(_LDO_OPEN_RECORDING, sheet.parent))
     data = await _run(state, sheet)
     verified = await dispatched(
         state, "verify_circuit", path=str(sheet), checks=["layout", "quality", "export"]
@@ -1318,13 +1335,12 @@ async def test_verify_circuit_places_a_subcircuit_not_read_on_the_sheet_by_its_c
     assert row["evidence"]["refs"] == ["XU9"]
 
 
-@pytest.mark.skipif(not _LDO_OPEN_RECORDING.exists(), reason=_NEEDS_RECORDING)
 async def test_a_part_whose_symbol_is_not_found_has_its_nodes_placed_by_the_export(ldo_open):
     """With Resr's symbol not found, the open pin's node is a dangling node
     placed by the export's line, and the floating net is placed at the first
     pin that maps, Cout.1."""
     state, sheet = ldo_open
-    install_fixed_exporter(state, _LDO_OPEN_RECORDING.read_bytes().decode("utf-8"))
+    install_fixed_exporter(state, _recorded_export(_LDO_OPEN_RECORDING, sheet.parent))
     text = sheet.read_text(encoding="latin-1")
     sheet.write_text(
         text.replace("SYMBOL res 672 224 R0", "SYMBOL myres 672 224 R0"), encoding="latin-1"
@@ -1337,10 +1353,9 @@ async def test_a_part_whose_symbol_is_not_found_has_its_nodes_placed_by_the_expo
     assert deck[1]["at"] == {"file": str(sheet), "x": 672, "y": 320}
 
 
-@pytest.mark.skipif(not _LDO_OPEN_RECORDING.exists(), reason=_NEEDS_RECORDING)
 async def test_a_value_sweep_reports_the_floating_net_once(ldo_open):
     state, sheet = ldo_open
-    install_fixed_exporter(state, _LDO_OPEN_RECORDING.read_bytes().decode("utf-8"))
+    install_fixed_exporter(state, _recorded_export(_LDO_OPEN_RECORDING, sheet.parent))
     data = await _run(
         state, sheet, variations=[{"kind": "assign", "assign": {"Resr": [0.5, 1, 2]}}]
     )
@@ -1373,3 +1388,268 @@ async def test_a_native_pdk_run_checks_each_case(
     receipt = await dispatched(state, "run_experiments", **_payload("checked", "mismatch", runs=2))
     assert len(receipt["runs"]["items"]) == 2
     assert len(calls) == 3
+
+
+# ---------------------------------------------------------------------------
+# Why a subcircuit's body was not read
+# ---------------------------------------------------------------------------
+
+
+def _ltspice_state(config: ServerConfig, build: str) -> SessionState:
+    """A session whose LTspice is ``build``, known by its executable's path."""
+    path = {
+        "ltspice26": "C:\\fake\\ADI\\LTspice\\LTspice.exe",
+        "ltspice17": "C:\\fake\\LTC\\LTspiceXVII\\XVIIx64.exe",
+    }[build]
+    program = type("LTspice", (FakeSim,), {"spice_exe": [path]})
+    return _state(config, "ltspice", program)
+
+
+def _recorded_deck(case_id: str, folder: Path) -> Path:
+    """A recorded deck's input with the files it includes, in ``folder``."""
+    case = rec.CASES.case(case_id)
+    for source, name in case.copies.items():
+        (folder / name).write_bytes((_RECORDED / "inputs" / source).read_bytes())
+    return folder / Path(case.source).name
+
+
+async def _run_not_read(state: SessionState, deck: Path) -> list[tuple[list[str], str]]:
+    """The subcircuits a run of ``deck`` says it did not read, with what it
+    says of them: the same from the receipt, ``jobs`` and the Python API."""
+    receipt = await _run(state, deck, lint="off")
+    api = SyncApi(state)
+    job_id = receipt["job_id"]
+    replies = [
+        receipt,
+        await dispatched(state, "jobs", action="status", job_id=job_id),
+        await asyncio.to_thread(lambda: api.jobs(action="status", job_id=job_id)),
+    ]
+    first, *rest = [
+        [
+            (list(row["subcircuits"]), row["detail"])
+            for row in reply.get("circuit_checks", {}).get("not_checked", [])
+            if row["reason"] == "subcircuit_not_read"
+        ]
+        for reply in replies
+    ]
+    assert rest == [first, first]
+    return first
+
+
+async def _verified_not_read(state: SessionState, deck: Path) -> list[tuple[list[str], str]]:
+    """The same of ``verify_circuit``, by MCP and by the Python API."""
+    api = SyncApi(state)
+    first, second = [
+        [
+            ([finding["evidence"]["subcircuit"]], finding["evidence"]["detail"])
+            for finding in reply.get("findings", [])
+            if finding["rule_id"] == "subcircuit_not_read"
+        ]
+        for reply in (
+            await dispatched(state, "verify_circuit", path=str(deck)),
+            await asyncio.to_thread(lambda: api.verify_circuit(path=str(deck))),
+        )
+    ]
+    assert first == second
+    return first
+
+
+def _several(name: str) -> list[tuple[list[str], str]]:
+    return [
+        (
+            [name],
+            f"{name} is defined more than once and this check read none of the definitions, "
+            "so no floating net is reported through it: it may tie any of its ports to "
+            "ground. Rename or delete all but one.",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("case_id", "name", "xvii_reads_the_last"),
+    [
+        # LTspice 26 refuses the deck and XVII runs the last of two at the top
+        # level, so on XVII the last is read and there is nothing to say.
+        ("deck/subckt_defined_twice", "amp", True),
+        ("deck/subckt_twice_inside_body", "twice", False),
+        ("deck/subckt_three_times", "twice", False),
+    ],
+)
+@pytest.mark.parametrize("build", rec.BUILDS)
+async def test_a_subcircuit_the_deck_defines_more_than_once_is_said_to_be(
+    config: ServerConfig,
+    project_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    build: str,
+    case_id: str,
+    name: str,
+    xvii_reads_the_last: bool,
+):
+    """Not that its definition is in no file: the deck holds them all."""
+    fake_simulator(monkeypatch)
+    state = _ltspice_state(config, build)
+    deck = _recorded_deck(case_id, project_dir)
+    expected = [] if build == "ltspice17" and xvii_reads_the_last else _several(name)
+    assert await _verified_not_read(state, deck) == expected
+    assert await _run_not_read(state, deck) == expected
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    [
+        "deck/subckt_twice_in_library",
+        "deck/subckt_twice_deck_then_include",
+        "deck/subckt_twice_include_then_deck",
+        "deck/subckt_twice_nested_include",
+    ],
+)
+@pytest.mark.parametrize("build", rec.BUILDS)
+async def test_a_run_says_a_subcircuit_its_includes_define_again_is_defined_more_than_once(
+    config: ServerConfig,
+    project_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    build: str,
+    case_id: str,
+):
+    """A run reads the staged includes, so it sees both definitions.
+    ``verify_circuit`` reads the deck alone: of the one whose definitions are
+    all in the library it says that no file it read holds one."""
+    fake_simulator(monkeypatch)
+    state = _ltspice_state(config, build)
+    deck = _recorded_deck(case_id, project_dir)
+    assert await _run_not_read(state, deck) == ([] if build == "ltspice17" else _several("twice"))
+    in_no_file = [
+        (
+            ["twice"],
+            "The definition of twice is in no file this check read, so no floating net is "
+            "reported through it: it may tie any of its ports to ground.",
+        )
+    ]
+    assert await _verified_not_read(state, deck) == (
+        in_no_file if case_id == "deck/subckt_twice_in_library" else []
+    )
+
+
+_THREE_CAUSES = """\
+* one subcircuit missing, one doubled, one with a card that cannot be read
+V1 in 0 1
+X1 in missing
+X2 in doubled
+X3 in broken
+X4 in gone
+.subckt doubled p
+R1 p 0 1k
+.ends
+.subckt doubled p
+R1 p 0 2k
+.ends
+.subckt broken p
+R1 p 0 {1k
+.ends
+.op
+.end
+"""
+
+
+async def test_each_cause_of_a_subcircuit_not_read_has_its_own_row(
+    config: ServerConfig, project_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    fake_simulator(monkeypatch)
+    state = _ltspice_state(config, "ltspice26")
+    deck = project_dir / "causes.cir"
+    deck.write_text(_THREE_CAUSES, encoding="utf-8")
+    unreadable = (
+        ["broken"],
+        "A card in the definition of broken could not be read, so no floating net is "
+        "reported through it: it may tie any of its ports to ground.",
+    )
+    assert await _run_not_read(state, deck) == [
+        (
+            ["missing", "gone"],
+            "The definitions of missing, gone are in no file this check read, so no "
+            "floating net is reported through them: each may tie any of its ports to ground.",
+        ),
+        *_several("doubled"),
+        unreadable,
+    ]
+    assert unreadable in await _verified_not_read(state, deck)
+
+
+async def test_a_repeated_reply_tells_the_causes_of_subcircuits_not_read_apart(
+    config: ServerConfig, project_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    fake_simulator(monkeypatch)
+    state = _ltspice_state(config, "ltspice26")
+    deck = project_dir / "causes.cir"
+    deck.write_text(_THREE_CAUSES, encoding="utf-8")
+    receipt = await _run(state, deck, lint="off")
+    waited = await dispatched(state, "jobs", action="wait", job_id=receipt["job_id"], wait_s=0)
+    first, again = (
+        [
+            row
+            for row in reply["circuit_checks"]["not_checked"]
+            if row["reason"] == "subcircuit_not_read"
+        ]
+        for reply in (receipt, waited)
+    )
+    assert len(first) == 3
+    assert again == first
+
+
+async def test_a_subcircuit_of_an_include_read_live_is_in_no_file_the_check_read(
+    config: ServerConfig, project_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The run reads the include where it is and the check does not, so the
+    reply does not say that no file of the run defines the subcircuit."""
+    fake_simulator(monkeypatch)
+    outside = tmp_path / "outside" / "s.lib"
+    outside.parent.mkdir()
+    outside.write_text(".subckt s p\nR1 p 0 1k\n.ends\n", encoding="utf-8")
+    config.allowed_paths = [project_dir]
+    state = _ltspice_state(config, "ltspice26")
+    deck = project_dir / "live.cir"
+    deck.write_text(f'* t\nV1 in 0 1\nX1 in s\n.include "{outside}"\n.op\n.end\n', "utf-8")
+    receipt = await _run(state, deck, allow_live_includes=True)
+    assert "will be read live" in json.dumps(receipt)
+    (row,) = [
+        row
+        for row in receipt["circuit_checks"]["not_checked"]
+        if row["reason"] == "subcircuit_not_read"
+    ]
+    assert row["detail"] == (
+        "The definition of s is in no file this check read, so no floating net is reported "
+        "through it: it may tie any of its ports to ground."
+    )
+
+
+async def test_a_doubled_subcircuit_named_beyond_ascii_is_said_to_be(
+    config: ServerConfig, project_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The micro sign has another code point once its case is folded, and the
+    definitions and the calls are compared folded."""
+    fake_simulator(monkeypatch)
+    state = _ltspice_state(config, "ltspice26")
+    deck = project_dir / "micro.cir"
+    body = ".subckt \u00b5A741 p\nR1 p 0 1k\n.ends\n"
+    deck.write_text(f"* t\nV1 in 0 1\nX1 in \u00b5A741\n{body}{body}.op\n.end\n", "utf-8")
+    assert await _run_not_read(state, deck) == _several("\u00b5A741")
+    assert await _verified_not_read(state, deck) == _several("\u00b5A741")
+
+
+async def test_a_subcircuit_two_decks_of_a_circuit_leave_unread_is_named_once(
+    config: ServerConfig, project_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Each case that sets X1's model is checked on its own, and it and the
+    circuit's deck both call the missing s9."""
+    fake_simulator(monkeypatch)
+    state = _state(config)
+    deck = project_dir / "bodies.cir"
+    deck.write_text(_TWO_BODIES.replace(".op\n", "X9 in s9\n.op\n"), encoding="utf-8")
+    data = await _run(
+        state,
+        deck,
+        variations=[{"kind": "assign", "assign": {"X1@model": ["s1", "s2"]}}],
+        lint="off",
+    )
+    (row,) = data["circuit_checks"]["not_checked"]
+    assert row["subcircuits"] == ["s9"]

@@ -44,6 +44,7 @@ from ltspice_mcp.lib.continuation import (
     inspect_call,
     mcp_call,
 )
+from ltspice_mcp.lib.log_pairing import LogPairing
 from ltspice_mcp.lib.sheet import SYMBOLS_CALL
 
 #: The scope a session pointer is remembered under, in place of a job id.
@@ -211,6 +212,17 @@ def _dialect_not_named(path: str | Unfilled = _THE_PATH, **_facts: Any) -> str:
     )
 
 
+def _results_log_missing(plot_chosen: bool = False, **_facts: Any) -> str:
+    """The way on where no log is at the name a results file's log is read
+    under. A copy, not a move: the path the caller named may be the log."""
+    alone = ", without plot_index" if plot_chosen else ""
+    return (
+        "A path that does not end in .log or .fail is read as a results file, with "
+        "the log of its run: put a copy of the run's log at that name, or give the log "
+        f"by a path that ends in .log or .fail{alone}."
+    )
+
+
 def _run_end_call(path: str | Unfilled) -> str:
     """The read of a result file by path that says whether its run ended,
     from its log where its results cannot be read."""
@@ -222,7 +234,7 @@ def _run_end_call(path: str | Unfilled) -> str:
 
 def _count_not_written(path: str | Unfilled = _THE_PATH, **_facts: Any) -> str:
     return (
-        "analyze_results with this path says whether its log shows the run ended: "
+        "analyze_results with this path says whether its files show the run ended: "
         f"{_run_end_call(path)}."
     )
 
@@ -595,6 +607,18 @@ POINTERS: Final[Mapping[str, Pointer]] = {
             "reply",
             _dialect_not_named,
             calls=lambda path=_THE_PATH, **_: (_dialect_call(path),),
+        ),
+        # A results file read by its path for what its run's log holds, with no
+        # log at the name looked for, which the refusal names before this
+        # (``services._absent_log_detail``).
+        Pointer("results_log_missing", "reply", _results_log_missing),
+        # A log that is another run's than the raw beside it. The worker that
+        # decodes the log writes the same sentence into its sections, so the
+        # pairing holds the wording.
+        Pointer(
+            "log_read_anyway",
+            "reply",
+            lambda plot_chosen=False, **_: LogPairing.read_anyway(plot_chosen=plot_chosen),
         ),
         # A results file whose plot declares no point and holds bytes after
         # its header (``raw_header.RawCountNotWrittenError``), read by path or
@@ -1324,9 +1348,7 @@ _RUN_FAILURES: Final[Mapping[str, tuple[Way, str]]] = {
 _CIRCUIT_CHECKS: Final[Mapping[str, tuple[Way, str]]] = {
     "dangling_node": _own("wire the node to a second terminal"),
     "floating_net": _own("add a resistive or voltage path from the node to ground"),
-    "subcircuit_not_read": _ends(
-        "Says which subcircuit bodies the check did not read; a run reads them."
-    ),
+    "subcircuit_not_read": _ends("Says which subcircuit bodies the check did not read, and why."),
     "undefined_reference": _own("correct the name, or label the net"),
 }
 
